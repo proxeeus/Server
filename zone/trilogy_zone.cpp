@@ -1640,12 +1640,12 @@ static int TrilogyWireSlotToEmuSlot(uint32_t wire, int cursor_from_db)
 }
 
 // ============================================================
-// EncryptProfilePacket — rolling-key stream cipher applied
+// EncryptTrilogyProfilePacket — rolling-key stream cipher applied
 // to the zlib-compressed PlayerProfile buffer (EQClassic
 // packet_functions.cpp :: EncryptProfilePacket).
 // 'size' must be padded to a multiple of 4 before calling.
 // ============================================================
-static void EncryptProfilePacket(uint8_t* buf, uint32_t size)
+static void EncryptTrilogyProfilePacket(uint8_t* buf, uint32_t size)
 {
 	int32_t* data  = reinterpret_cast<int32_t*>(buf);
 	int32_t  crypt = 0x65e7;
@@ -1665,12 +1665,12 @@ static void EncryptProfilePacket(uint8_t* buf, uint32_t size)
 }
 
 // ============================================================
-// EncryptZoneSpawnPacket — cipher applied to the zlib-compressed
+// EncryptTrilogyZoneSpawnPacket — cipher applied to the zlib-compressed
 // OP_ZoneSpawns payload (EQClassic packet_functions.cpp :: EncryptZoneSpawnPacket).
-// Same stream as EncryptSpawnPacket but with an initial dword swap.
+// Same stream as EncryptNewSpawnPacket but with an initial dword swap.
 // 'size' must be a multiple of 4 before calling.
 // ============================================================
-static void EncryptZoneSpawnPacket(uint8_t* buf, uint32_t size)
+static void EncryptTrilogyZoneSpawnPacket(uint8_t* buf, uint32_t size)
 {
 	int32_t* data  = reinterpret_cast<int32_t*>(buf);
 	int32_t  crypt = 0;
@@ -1689,7 +1689,7 @@ static void EncryptZoneSpawnPacket(uint8_t* buf, uint32_t size)
 }
 
 // EncryptNewSpawnPacket — cipher for individual OP_NewSpawn (0x4921) packets.
-// Same stream as EncryptZoneSpawnPacket but WITHOUT the initial dword swap.
+// Same stream as EncryptTrilogyZoneSpawnPacket but WITHOUT the initial dword swap.
 // Named differently from EncryptSpawnPacket to avoid the macro in packet_functions.h:
 //   #define EncryptSpawnPacket EncryptZoneSpawnPacket
 static void EncryptNewSpawnPacket(uint8_t* buf, uint32_t size)
@@ -7055,10 +7055,10 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 		return;
 	}
 
-	// Pad to multiple of 4 (EncryptProfilePacket operates on int32 values)
+	// Pad to multiple of 4 (EncryptTrilogyProfilePacket operates on int32 values)
 	while (clen % 4 != 0) cbuf[clen++] = 0;
 
-	EncryptProfilePacket(cbuf.data(), clen);
+	EncryptTrilogyProfilePacket(cbuf.data(), clen);
 
 	LogInfo("[TrilogyZone] SendPlayerProfile | char [{}] raw={} compressed={}", s.char_name, sizeof(pp), clen);
 
@@ -14203,7 +14203,7 @@ void TrilogyZoneServer::HandleTranslocateResponse(const std::string& addr, int p
 // Wire format (per EQClassic Zone Source EntityList::SendZoneSpawnsBulk):
 //   raw: NewSpawn_Struct[] (168 bytes per NPC: 4-byte ns_unknown1 + 164-byte Spawn_Struct)
 //   then: DeflatePacket (zlib) on the raw array
-//   then: EncryptZoneSpawnPacket cipher on the compressed bytes
+//   then: EncryptTrilogyZoneSpawnPacket cipher on the compressed bytes
 //
 // The client decrypts → decompresses → parses 168-byte NewSpawn_Struct entries.
 // ns_unknown1 is always 0 and is skipped by the client.
@@ -14261,9 +14261,9 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 			chunk_entries = 0;
 			return;
 		}
-		// Pad to multiple of 4 (EncryptZoneSpawnPacket operates on int32 values)
+		// Pad to multiple of 4 (EncryptTrilogyZoneSpawnPacket operates on int32 values)
 		while (clen % 4 != 0) cbuf[clen++] = 0;
-		EncryptZoneSpawnPacket(cbuf.data(), clen);
+		EncryptTrilogyZoneSpawnPacket(cbuf.data(), clen);
 		++chunk_packets;
 		LogInfo("[TrilogyZone] SendZoneSpawns chunk {}: {} entries → raw={} compressed={} (~{} fragments)",
 		        chunk_packets, chunk_entries, raw.size(), clen, clen >> 9);
@@ -14778,7 +14778,7 @@ void TrilogyZoneServer::SendPlayerSpawnPermanent(uint64_t session_key, Client* c
 	);
 	if (clen == 0) return;
 	while (clen % 4 != 0) cbuf[clen++] = 0;
-	EncryptZoneSpawnPacket(cbuf.data(), clen);
+	EncryptTrilogyZoneSpawnPacket(cbuf.data(), clen);
 
 	SendToSession(session_key, ZN_OP_ZoneSpawns, cbuf.data(), clen);
 
@@ -14908,7 +14908,7 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 	);
 	if (clen == 0) return;
 	while (clen % 4 != 0) cbuf[clen++] = 0;
-	EncryptZoneSpawnPacket(cbuf.data(), clen);
+	EncryptTrilogyZoneSpawnPacket(cbuf.data(), clen);
 
 	SendToSession(session_key, ZN_OP_ZoneSpawns, cbuf.data(), clen);
 
@@ -15008,7 +15008,7 @@ void TrilogyZoneServer::SendCorpseSpawnPermanent(uint64_t session_key, Corpse* c
 	);
 	if (clen == 0) return;
 	while (clen % 4 != 0) cbuf[clen++] = 0;
-	EncryptZoneSpawnPacket(cbuf.data(), clen);
+	EncryptTrilogyZoneSpawnPacket(cbuf.data(), clen);
 
 	SendToSession(session_key, ZN_OP_ZoneSpawns, cbuf.data(), clen);
 

@@ -102,12 +102,12 @@ std::string TrilogyItemIDFile(const char* idfile, uint32_t item_id, int item_typ
 }
 
 // ============================================================
-// EncryptSpawnPacket — cipher for single OP_NewSpawn (0x4921).
-// Same stream as EncryptZoneSpawnPacket in trilogy_zone.cpp but
+// EncryptNewSpawnPacket — cipher for single OP_NewSpawn (0x4921).
+// Same stream as EncryptTrilogyZoneSpawnPacket in trilogy_zone.cpp but
 // without the initial dword-swap (which is ZoneSpawns-specific).
 // 'size' must be a multiple of 4.
 // ============================================================
-static void EncryptSpawnPacket(uint8_t* buf, uint32_t size)
+static void EncryptNewSpawnPacket(uint8_t* buf, uint32_t size)
 {
 	int32_t* data  = reinterpret_cast<int32_t*>(buf);
 	int32_t  crypt = 0;
@@ -2212,7 +2212,7 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 	// Seed the client-known-material model BEFORE the encryption below.
 	//
 	// sp is a reference into `out` (see its declaration at the top of this
-	// function) and EncryptSpawnPacket works IN PLACE, so every read of sp
+	// function) and EncryptNewSpawnPacket works IN PLACE, so every read of sp
 	// after that call returns ciphertext.  This seed used to run after the
 	// send and was therefore filling m_client_known_material with 9 random
 	// bytes per spawn.
@@ -2258,7 +2258,7 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 	CRC32::SetEQChecksum(reinterpret_cast<unsigned char*>(&out), sizeof(out));
 
 	// Encrypt in-place; 168 bytes is already a multiple of 4.
-	EncryptSpawnPacket(reinterpret_cast<uint8_t*>(&out), static_cast<uint32_t>(sizeof(out)));
+	EncryptNewSpawnPacket(reinterpret_cast<uint8_t*>(&out), static_cast<uint32_t>(sizeof(out)));
 
 	if (m_is_zoning) {
 		if (m_deferred_spawns.size() < kMaxDeferredSpawns) {
