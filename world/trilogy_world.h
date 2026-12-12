@@ -76,6 +76,10 @@ private:
 		uint32_t        account_id   = 0;
 		char            account_name[32] = {};
 		ClientListEntry *cle         = nullptr;
+		// When world itself last moved the CLE to Zoning / CharSelect.  A zone
+		// change does that on a session the client may not have used for hours, so
+		// last_pkt alone would make it look abandoned — see ExpireQuietCLE.
+		std::time_t     cle_status_time = 0;
 
 		// enter-world state
 		char            char_name[30] = {};
@@ -154,6 +158,14 @@ private:
 	void SendClose(const std::string& addr, int port, Session& s);
 
 	static uint64_t SessionKey(const std::string& addr, int port);
+
+	// The session the client is using now for this character, or nullptr.
+	Session* FindCurrentSession(const char* char_name);
+
+	// Marks a CLE offline when its client vanished at char select or on the way
+	// into a zone.
+	void ExpireQuietCLE(Session& s, std::time_t now);
+	static constexpr std::time_t kQuietCLESecs = 120;
 
 	std::map<uint64_t, Session> m_sessions;
 
