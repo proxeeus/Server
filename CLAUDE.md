@@ -7,11 +7,17 @@ that predates every client EQEmu officially supports.
 
 ---
 
-## ⛔ Never build this project
+## Building
 
-**Do NOT run CMake, MSBuild, `make`, or any compile/link step.** The user (proxeeus) compiles
-locally and will report errors back. Do not attempt to "verify it builds." Just write correct
-code and explain it. Build commands below are documentation only — for the user, not for you.
+You may compile this project whenever it helps, for example to check that a change builds.
+
+- **On the Mac (Docker):** this repo is the `server/` folder of `eqemu-docker`. Run `./eqctl build`
+  from that parent folder. It compiles the working tree, uncommitted edits included, with GCC on
+  Linux, and puts the result in the `eqemu-trilogy` image.
+- Building doesn't touch running servers. `docker compose up -d` is what restarts them on the new
+  image and disconnects anyone playing, so ask before running it.
+- GCC and MSVC each accept things the other rejects. A Docker build doesn't prove that the Windows
+  build works; say which one you tested.
 
 ---
 
@@ -31,7 +37,7 @@ Other targets: `ucs/` (universal chat), `queryserv/` (query/logging), `eqlaunch/
 launcher), `hc/` (headless client). DB is MySQL/MariaDB (200+ tables). Quests run in **Perl**
 (`embparser*`, `perl_*.cpp`) and **Lua** (`lua_*.cpp`).
 
-### Build (reference only — do not run)
+### Build (plain CMake, e.g. on Windows)
 ```
 mkdir build && cd build
 cmake -G "..." -DEQEMU_BUILD_TESTS=ON -DEQEMU_BUILD_LOGIN=ON ..   # see BUILD.md

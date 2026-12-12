@@ -1188,6 +1188,7 @@ void TrilogyWorldServer::SendZoneServerInfo(const std::string& addr, int port, S
 	if (s.cle) {
 		s.cle->SetChar(s.char_id, s.char_name);
 		s.cle->SetOnline(CLE_Status::Zoning);
+		s.cle_status_time = std::time(nullptr);
 	}
 
 	// Authorise this character, from this IP, on the destination zone — before
@@ -1268,6 +1269,7 @@ void TrilogyWorldServer::SendZoneUnavailable(const std::string& addr, int port,
 
 	if (s.cle) {
 		s.cle->SetOnline(CLE_Status::CharSelect);
+		s.cle_status_time = std::time(nullptr);
 	}
 
 	SendApp(addr, port, s, TRI_OP_ZoneUnavail,
@@ -1290,12 +1292,66 @@ bool TrilogyWorldServer::TellClientZoneUnavailable(const char* char_name, const 
 {
 	if (!char_name || !char_name[0]) return false;
 
+	Session* s = FindCurrentSession(char_name);
+	if (!s) return false; // not a Trilogy client
+
+	SendZoneUnavailable(s->source_addr, s->source_port, *s, reason);
+	return true;
+}
+
+// ============================================================
+// FindCurrentSession — the world session a character is using now
+//
+// World sessions are never removed, and v29c opens a new port for every login
+// and every zone line, so one character usually matches several.  Only the one
+// heard from last is the client's.  Taking the first match instead put an old
+// login's CLE in Zoning at a zone line; the zone then attached the character to
+// that CLE, and the current login's CLE stayed counted as a player after camp.
+// It also sent ZoneAuth with the old session's IP.
+// ============================================================
+
+TrilogyWorldServer::Session* TrilogyWorldServer::FindCurrentSession(const char* char_name)
+{
+	Session* current = nullptr;
 	for (auto& [key, s] : m_sessions) {
 		if (s.account_id == 0 || strcmp(s.char_name, char_name) != 0) continue;
-		SendZoneUnavailable(s.source_addr, s.source_port, s, reason);
-		return true;
+		if (!current || s.last_pkt > current->last_pkt) current = &s;
 	}
-	return false; // not a Trilogy client
+	return current;
+}
+
+// ============================================================
+// ExpireQuietCLE — stop counting a client that vanished while world owned it
+//
+// Quit at char select sends OP_WorldLogout and camping goes through the zone,
+// but a client that is killed, crashes or loses its link at char select (or
+// between world and zone) tells us nothing.  Tick's KeepAlive also keeps
+// CLCheckStale from ever noticing, so each one stayed in numplayers, and on the
+// server-select screen, until world restarted.
+//
+// InZone is left alone: the zone has its own linkdead and timeout handling.
+//
+// Only the status changes.  The CLE and the session stay, because silence does
+// not prove the client is gone: if it was just idle, EnterWorld puts the CLE
+// back online, and later zone lines can still re-auth against its LS key.
+// ============================================================
+
+void TrilogyWorldServer::ExpireQuietCLE(Session& s, std::time_t now)
+{
+	const CLE_Status status = s.cle->Online();
+	if (status != CLE_Status::CharSelect && status != CLE_Status::Zoning) return;
+
+	// Sessions from one login share its CLE (a zone line re-auths with the same
+	// LS key on a new port), so it is only quiet when all of them are.
+	for (const auto& [key, other] : m_sessions) {
+		if (other.cle != s.cle) continue;
+		if (other.pending_zone_entry) return; // zone still booting; has its own timeout
+		if (now - std::max(other.last_pkt, other.cle_status_time) <= kQuietCLESecs) return;
+	}
+
+	LogInfo("[TrilogyWorld] Nothing from account [{}] for over {}s at [{}] — marking offline",
+	        s.account_name, kQuietCLESecs, CLEStatusString[status]);
+	s.cle->SetOnline(CLE_Status::Offline);
 }
 
 // ============================================================
@@ -1306,6 +1362,8 @@ bool TrilogyWorldServer::TellClientZoneUnavailable(const char* char_name, const 
 
 void TrilogyWorldServer::Tick()
 {
+	const std::time_t now = std::time(nullptr);
+
 	for (auto& kv : m_sessions) {
 		Session& s = kv.second;
 
@@ -1316,6 +1374,7 @@ void TrilogyWorldServer::Tick()
 		// intervals) which turns s.cle into a dangling pointer.
 		if (s.cle) {
 			s.cle->KeepAlive();
+			ExpireQuietCLE(s, now);
 		}
 
 		if (!s.pending_zone_entry) continue;
@@ -2335,24 +2394,23 @@ void TrilogyWorldServer::SendZoneServerInfoForChar(const char* char_name, uint32
 		m_recent_zone_transfers[char_name] = now;
 	}
 
-	for (auto& [key, s] : m_sessions) {
-		if (s.account_id != 0 && strcmp(s.char_name, char_name) == 0) {
-			if (!zs) {
-				s.pending_zone_entry = true;
-				s.pending_zone_id    = zone_id;
-				s.pending_zone_time  = std::time(nullptr);
-				LogInfo("[TrilogyWorld] ZoneToZone: char [{}] zone [{}] not yet registered, deferring ZoneServerInfo",
-				        char_name, zone_id);
-				return;
-			}
-			// Send immediately even if IsBootingUp() — the zone's UDP port is live
-			// from startup.  Deferring until boot-complete would race with the 0xa320
-			// the egress zone sends after its ZTZ reply, causing the Trilogy client to
-			// dereference a stale freed pointer → crash at 0x004c7752 / 0xff000082.
-			s.zone_id = zone_id;
-			SendZoneServerInfo(s.source_addr, s.source_port, s, zs);
+	if (Session* current = FindCurrentSession(char_name)) {
+		Session& s = *current;
+		if (!zs) {
+			s.pending_zone_entry = true;
+			s.pending_zone_id    = zone_id;
+			s.pending_zone_time  = std::time(nullptr);
+			LogInfo("[TrilogyWorld] ZoneToZone: char [{}] zone [{}] not yet registered, deferring ZoneServerInfo",
+			        char_name, zone_id);
 			return;
 		}
+		// Send immediately even if IsBootingUp() — the zone's UDP port is live
+		// from startup.  Deferring until boot-complete would race with the 0xa320
+		// the egress zone sends after its ZTZ reply, causing the Trilogy client to
+		// dereference a stale freed pointer → crash at 0x004c7752 / 0xff000082.
+		s.zone_id = zone_id;
+		SendZoneServerInfo(s.source_addr, s.source_port, s, zs);
+		return;
 	}
 	// No Trilogy session found — not a Trilogy client, ignore.
 }
