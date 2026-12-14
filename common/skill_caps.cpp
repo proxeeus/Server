@@ -1,5 +1,8 @@
 #include "skill_caps.h"
+#include "races.h"
 #include "timer.h"
+
+#include <algorithm>
 
 // cache the skill cap max level in the database
 std::map<uint8_t, int32_t> skill_max_level = {};
@@ -46,6 +49,22 @@ SkillCapsRepository::SkillCaps SkillCaps::GetSkillCap(uint8 class_id, EQ::skills
 	}
 
 	return SkillCapsRepository::NewEntity();
+}
+
+// The class cap with the race's own skills on top, as the v29c client applies them.  skill_caps
+// is per class only, so a Dark Elf Wizard's Hide has a class cap of 0.
+uint16 SkillCaps::GetSkillCapForRace(uint16 race, uint8 class_id, EQ::skills::SkillType skill_id, uint8 level)
+{
+	uint16 cap = GetSkillCap(class_id, skill_id, level).cap;
+
+	// Iksar learn Swimming 19 levels ahead of everyone else, up to the same maximum
+	// (eqgame.exe 0x480f3b), so their starting 100 can rise from level 1.
+	if (race == Race::Iksar && skill_id == EQ::skills::SkillSwimming) {
+		const uint16 highest = GetSkillCap(class_id, skill_id, RuleI(Character, MaxLevel)).cap;
+		cap = std::min<uint16>((level + 20) * 5, highest);
+	}
+
+	return std::max(cap, EQ::skills::GetRacialSkill(race, skill_id));
 }
 
 uint8 SkillCaps::GetSkillTrainLevel(uint8 class_id, EQ::skills::SkillType skill_id, uint8 level)

@@ -362,10 +362,11 @@ void SetSkills(PlayerProfile_Struct &pp)
 	for (int i = 0; i < EQ::skills::SkillCount && i < MAX_PP_SKILL; ++i) {
 		const auto skill = static_cast<EQ::skills::SkillType>(i);
 		if (EQ::skills::IsTradeskill(skill)) {
+			pp.skills[i] = EQ::skills::GetRacialSkill(pp.race, skill); // Gnome Tinkering
 			continue;
 		}
 
-		uint32 cap = skill_caps.GetSkillCap(pp.class_, skill, pp.level).cap;
+		uint32 cap = skill_caps.GetSkillCapForRace(pp.race, pp.class_, skill, pp.level);
 		if (EQ::skills::IsSpecializedSkill(skill)) {
 			cap = std::min(cap, kMaxSpecialized);
 		}

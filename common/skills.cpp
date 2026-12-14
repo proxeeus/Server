@@ -19,7 +19,9 @@
 
 #include "skills.h"
 #include "classes.h"
+#include "races.h"
 
+#include <limits>
 #include <string.h>
 
 bool EQ::skills::IsTradeskill(SkillType skill)
@@ -255,6 +257,38 @@ const std::vector<EQ::skills::SkillType>& EQ::skills::GetExtraDamageSkills()
 	};
 
 	return v;
+}
+
+uint16 EQ::skills::GetRacialSkill(uint16 race, SkillType skill)
+{
+	switch (race) {
+		case Race::WoodElf:
+			return skill == SkillForage || skill == SkillHide ? 50 : 0;
+		case Race::DarkElf:
+			return skill == SkillHide ? 50 : 0;
+		case Race::Dwarf:
+			return skill == SkillSenseHeading ? 50 : 0;
+		case Race::Halfling:
+			return skill == SkillHide || skill == SkillSneak ? 50 : 0;
+		case Race::Gnome:
+			return skill == SkillTinkering ? 50 : 0;
+		case Race::Iksar:
+			if (skill == SkillSwimming) {
+				return 100;
+			}
+			return skill == SkillForage ? 50 : 0;
+		default:
+			return 0;
+	}
+}
+
+uint16 EQ::skills::GetSkillGainLimit(SkillType skill, uint8 level, uint8 first_level)
+{
+	if (skill != SkillAlchemy && skill != SkillResearch) {
+		return std::numeric_limits<uint16>::max();
+	}
+
+	return level < first_level ? 0 : (level - first_level + 1) * 5;
 }
 
 std::string EQ::skills::GetSkillName(SkillType skill)

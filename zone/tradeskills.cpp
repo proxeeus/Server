@@ -1244,7 +1244,7 @@ void Client::CheckIncreaseTradeskill(int16 bonusstat, int16 stat_modifier, float
 
 	if(!CanIncreaseTradeskill(tradeskill))
 		return;	//not allowed to go higher.
-	uint16 maxskill = MaxSkill(tradeskill);
+	uint16 maxskill = MaxSkillGain(tradeskill);
 
 	float chance_stage2 = 0;
 
@@ -1814,7 +1814,7 @@ int8 ZoneDatabase::GetRecipeComponentCount(RecipeCountType count_type, uint32 re
 
 bool Client::CanIncreaseTradeskill(EQ::skills::SkillType tradeskill) {
 	uint32 rawskill = GetRawSkill(tradeskill);
-	uint16 maxskill = MaxSkill(tradeskill);
+	uint16 maxskill = MaxSkillGain(tradeskill);
 
 	if (rawskill >= maxskill) //Max skill sanity check
 		return false;

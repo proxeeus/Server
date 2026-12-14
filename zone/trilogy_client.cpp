@@ -206,8 +206,8 @@ TrilogyClient::TrilogyClient(
 	// client_packet.cpp:1431 in Handle_Connect_OP_ZoneEntry.  The Client ctor
 	// sets every slot to InnateDisabled (client.cpp:362), so without this a
 	// Troll or Iksar regenerated HP at the non-racial rate (client_mods.cpp
-	// CalcHPRegen doubles base on InnateRegen) and the Iksar Forage seed that
-	// lives inside InitInnates never ran.  It reads GetRace()/GetClass(), so it
+	// CalcHPRegen doubles base on InnateRegen) and the racial skill minimums that
+	// live inside InitInnates never ran.  It reads GetRace()/GetClass(), so it
 	// must come after ChangeRace()/SetClass() above — not in InitTrilogyFields,
 	// which runs before race is known.
 	InitInnates();

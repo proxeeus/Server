@@ -20,6 +20,7 @@
 #define __EQEMU_TESTS_SKILLS_UTILS_H
 
 #include "cppunit/cpptest.h"
+#include "../common/races.h"
 #include "../common/skills.h"
 
 class SkillsUtilsTest: public Test::Suite {
@@ -28,6 +29,8 @@ public:
 	SkillsUtilsTest() {
 		TEST_ADD(SkillsUtilsTest::IsTradeskill);
 		TEST_ADD(SkillsUtilsTest::IsSpecializedSkill);
+		TEST_ADD(SkillsUtilsTest::GetRacialSkill);
+		TEST_ADD(SkillsUtilsTest::GetSkillGainLimit);
 	}
 
 	~SkillsUtilsTest() {
@@ -42,6 +45,23 @@ public:
 	void IsSpecializedSkill() {
 		TEST_ASSERT(EQ::skills::IsSpecializedSkill(EQ::skills::SkillSpecializeConjuration));
 		TEST_ASSERT(!EQ::skills::IsSpecializedSkill(EQ::skills::SkillConjuration))
+	}
+
+	void GetRacialSkill() {
+		TEST_ASSERT(EQ::skills::GetRacialSkill(Race::DarkElf, EQ::skills::SkillHide) == 50);
+		TEST_ASSERT(EQ::skills::GetRacialSkill(Race::WoodElf, EQ::skills::SkillForage) == 50);
+		TEST_ASSERT(EQ::skills::GetRacialSkill(Race::Iksar, EQ::skills::SkillSwimming) == 100);
+		TEST_ASSERT(EQ::skills::GetRacialSkill(Race::DarkElf, EQ::skills::SkillSneak) == 0);
+		TEST_ASSERT(EQ::skills::GetRacialSkill(Race::Human, EQ::skills::SkillHide) == 0);
+	}
+
+	void GetSkillGainLimit() {
+		// Shaman Alchemy (from level 25) and caster Research (from level 16)
+		TEST_ASSERT(EQ::skills::GetSkillGainLimit(EQ::skills::SkillAlchemy, 24, 25) == 0);
+		TEST_ASSERT(EQ::skills::GetSkillGainLimit(EQ::skills::SkillAlchemy, 25, 25) == 5);
+		TEST_ASSERT(EQ::skills::GetSkillGainLimit(EQ::skills::SkillAlchemy, 50, 25) == 130);
+		TEST_ASSERT(EQ::skills::GetSkillGainLimit(EQ::skills::SkillResearch, 50, 16) == 175);
+		TEST_ASSERT(EQ::skills::GetSkillGainLimit(EQ::skills::SkillBaking, 1, 1) > 250);
 	}
 };
 
