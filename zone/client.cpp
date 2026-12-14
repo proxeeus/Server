@@ -3188,7 +3188,7 @@ bool Client::CheckIncreaseSkill(EQ::skills::SkillType skillid, Mob *against_who,
 	}
 
 	auto skillval = GetRawSkill(skillid);
-	auto maxskill = GetMaxSkillAfterSpecializationRules(skillid, MaxSkill(skillid));
+	auto maxskill = GetMaxSkillAfterSpecializationRules(skillid, MaxSkillGain(skillid));
 
 	if (parse->PlayerHasQuestSub(EVENT_USE_SKILL)) {
 		const auto& export_string = fmt::format(
@@ -3331,9 +3331,8 @@ bool Client::CanHaveSkill(EQ::skills::SkillType skill_id) const
 		skill_id = EQ::skills::Skill2HPiercing;
 	}
 
-	// Iksar racial Forage — every Iksar can have Forage regardless of class,
-	// even when skill_caps reports 0 for the class.  See MaxSkill() below.
-	if (GetRace() == Race::Iksar && skill_id == EQ::skills::SkillForage) {
+	// A racial skill belongs to every class, even when skill_caps has no cap for it.
+	if (EQ::skills::GetRacialSkill(GetBaseRace(), skill_id) > 0) {
 		return true;
 	}
 
@@ -3350,22 +3349,22 @@ uint16 Client::MaxSkill(EQ::skills::SkillType skill_id, uint8 class_id, uint8 le
 		skill_id = EQ::skills::Skill2HPiercing;
 	}
 
-	uint16 cap = skill_caps.GetSkillCap(class_id, skill_id, level).cap;
+	// Base race, as the client does: an illusion neither gives nor takes away a racial skill.
+	return skill_caps.GetSkillCapForRace(GetBaseRace(), class_id, skill_id, level);
+}
 
-	// Iksar racial Forage floor — EQClassic granted every Iksar an innate
-	// Forage skill capped at 50 regardless of class.  Modern EQEmu's
-	// skill_caps is class-only, so an Iksar Warrior / Monk / Necro / SK /
-	// Shaman / Rogue reports cap=0 here, which causes #level (set/level.cpp)
-	// and any other site comparing GetSkill() > MaxSkill() to clamp the
-	// racial back down to 0.  Raising the floor to 50 for Iksars closes
-	// every clamp site at once.  Iksar Beastlord (the one Iksar class that
-	// has a real class Forage cap > 50) is unaffected because we only raise
-	// the floor when the class cap is below 50.
-	if (GetRace() == Race::Iksar && skill_id == EQ::skills::SkillForage && cap < 50) {
-		cap = 50;
+// The highest value the skill can be raised to at this level, by use or at a trainer.
+uint16 Client::MaxSkillGain(EQ::skills::SkillType skill_id) const
+{
+	uint8 first_level = 1;
+	while (first_level < GetLevel() && MaxSkill(skill_id, GetClass(), first_level) == 0) {
+		++first_level;
 	}
 
-	return cap;
+	return std::min(
+		MaxSkill(skill_id),
+		EQ::skills::GetSkillGainLimit(skill_id, GetLevel(), first_level)
+	);
 }
 
 uint8 Client::GetSkillTrainLevel(EQ::skills::SkillType skill_id, uint8 class_id)
@@ -9516,6 +9515,17 @@ void Client::InitInnates()
 	m_pp.InnateSkills[InnateInspect] = InnateEnabled;
 	m_pp.InnateSkills[InnateOpen] = InnateEnabled;
 
+	// Racial skills (Hide, Forage, ...) never sit below their starting value.  Characters that
+	// lost one, e.g. to #level before MaxSkill() knew about them, get it back here.  Saved without
+	// SetSkill(), whose OP_SkillUpdate would announce a skill gain on zone-in.
+	for (const auto& s : EQ::skills::GetSkillTypeMap()) {
+		const uint16 racial = EQ::skills::GetRacialSkill(GetBaseRace(), s.first);
+		if (GetRawSkill(s.first) < racial) {
+			m_pp.skills[s.first] = racial;
+			database.SaveCharacterSkill(CharacterID(), s.first, racial);
+		}
+	}
+
 	if (race >= Race::Froglok2) {
 		if (race == Race::Skeleton2 || race == Race::Froglok2) {
 			m_pp.InnateSkills[InnateUltraVision] = InnateEnabled;
@@ -9567,20 +9577,6 @@ void Client::InitInnates()
 		case Race::Iksar:
 			m_pp.InnateSkills[InnateRegen]       = InnateEnabled;
 			m_pp.InnateSkills[InnateInfravision] = InnateEnabled;
-			// Iksar racial Forage — capped at 50.  EQClassic granted every Iksar
-			// an innate Forage skill of 50 at character creation regardless of
-			// class.  Modern EQEmu's skill_caps table is class-only, so an Iksar
-			// Warrior / Monk / Necro / SK / Shaman / Rogue / Beastlord reports
-			// MaxSkill(SkillForage) == 0 and ForageItem's
-			// `random.Int(0,199) < skill_level` check always fails.  Seed the
-			// skill once at 50 on first init; CheckIncreaseSkill's
-			// `skillval < maxskill` gate (50 < 0 = false) keeps it pinned there
-			// for non-Forage-capable classes — Iksar Beastlords (who *can*
-			// raise Forage via class) keep their higher class cap untouched
-			// because we only seed when the raw skill is zero.
-			if (GetRawSkill(EQ::skills::SkillForage) == 0) {
-				SetSkill(EQ::skills::SkillForage, 50);
-			}
 			break;
 		case Race::VahShir:
 			m_pp.InnateSkills[InnateInfravision] = InnateEnabled;

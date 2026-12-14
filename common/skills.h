@@ -170,6 +170,16 @@ namespace EQ
 		bool IsCastingSkill(SkillType skill);
 		int32 GetBaseDamage(SkillType skill);
 
+		// The value every character of a race has in a racial skill from level 1, whatever the
+		// class; 0 = not a racial skill.  It is a minimum: the v29c client never reads the skill
+		// lower, at any level (eqgame.exe 0x41a47d, applied in 0x419867).  Trilogy races only.
+		uint16 GetRacialSkill(uint16 race, SkillType skill);
+
+		// How far Alchemy and Research can be raised at a level: 5 per level the class has had the
+		// skill.  Lower than the cap in skill_caps, which the client only applies to the skill's
+		// effect (gains: eqgame.exe 0x480f3b, effect: 0x4a0ca1).  Any other skill: no extra limit.
+		uint16 GetSkillGainLimit(SkillType skill, uint8 level, uint8 first_level);
+
 		extern const std::map<SkillType, std::string>& GetSkillTypeMap();
 		extern const std::vector<SkillType>& GetExtraDamageSkills();
 

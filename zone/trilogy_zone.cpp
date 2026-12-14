@@ -6780,15 +6780,25 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 				// either wraps or reads as "never learnable" and the client hides
 				// the skill.  Clamp to the v29c cap for this level; the client
 				// tables top out at 252.
-				const int cap = skill_caps.GetSkillCap(
-					static_cast<uint8>(pp.class_), static_cast<EQ::skills::SkillType>(sid),
-					static_cast<uint8>(pp.level)).cap;
+				const int cap = skill_caps.GetSkillCapForRace(
+					static_cast<uint16>(pp.race), static_cast<uint8>(pp.class_),
+					static_cast<EQ::skills::SkillType>(sid), static_cast<uint8>(pp.level));
 				if (cap > 0 && value > cap) {
 					LogInfo("[TrilogyZone] SkillClamp | char [{}] skill [{}] stored [{}] sent [{}]",
 					        s.char_name, sid, value, cap);
 					value = cap;
 				}
 				pp.skills[sid] = static_cast<int8_t>(std::min(value, 252));
+			}
+		}
+
+		// Racial skills never go out lower than their starting value, nor as "untrained".
+		for (int sid = 0; sid < static_cast<int>(sizeof(pp.skills)); ++sid) {
+			const uint16 racial = EQ::skills::GetRacialSkill(
+				static_cast<uint16>(pp.race), static_cast<EQ::skills::SkillType>(sid));
+			const auto sent = static_cast<uint8>(pp.skills[sid]);
+			if (racial > 0 && (sent < racial || sent >= 0xFE)) {
+				pp.skills[sid] = static_cast<int8_t>(racial);
 			}
 		}
 	}
@@ -13271,6 +13281,12 @@ void TrilogyZoneServer::HandleClassTraining(const std::string& addr, int port, S
 			reply.highesttrain[sid] = 0;
 			continue;
 		}
+		// A skill the character only has from its race stays at its starting value; the class
+		// trainer doesn't teach it.
+		if (skill_caps.GetSkillCap(s.trilogy_client->GetClass(), skill, RuleI(Character, MaxLevel)).cap == 0) {
+			reply.highesttrain[sid] = 0;
+			continue;
+		}
 		// Tinkering is gnome-only (matches OPGMTraining).
 		if (skill == EQ::skills::SkillTinkering && s.trilogy_client->GetRace() != GNOME) {
 			reply.highesttrain[sid] = 0;
@@ -13585,7 +13601,7 @@ void TrilogyZoneServer::HandleClassTrainSkill(const std::string& addr, int port,
 					break;
 			}
 
-			const uint16 maxv = s.trilogy_client->MaxSkill(skill);
+			const uint16 maxv = s.trilogy_client->MaxSkillGain(skill);
 			if (skilllevel >= maxv) {
 				s.trilogy_client->MessageString(Chat::Red, MORE_SKILLED_THAN_I, m->GetCleanName());
 				return;
