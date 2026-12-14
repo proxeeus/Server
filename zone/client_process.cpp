@@ -1983,6 +1983,19 @@ void Client::DoStaminaHungerUpdate()
 				loss *= 3;
 			}
 
+			// These races eat and drink twice as fast (P99 wiki: a unit every 30 minutes, not 60).
+			// The v29c client has no racial rate of its own; it follows the levels sent here.
+			switch (GetBaseRace()) {
+				case Race::Barbarian:
+				case Race::Troll:
+				case Race::Ogre:
+				case Race::Halfling:
+					loss *= 2;
+					break;
+				default:
+					break;
+			}
+
 			m_pp.hunger_level = EQ::Clamp(m_pp.hunger_level - loss, 0, 6000);
 			m_pp.thirst_level = EQ::Clamp(m_pp.thirst_level - loss, 0, 6000);
 
