@@ -222,79 +222,106 @@ void set_exception_handler() {
 }
 #else
 
+#include <atomic>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include <string.h>
 #include <sys/fcntl.h>
-
-#ifdef __FreeBSD__
-#include <signal.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __linux__
+#include <sys/prctl.h>
 #endif
 
+// Runs inside a signal handler, often because the heap is damaged or locked. So nothing here may
+// allocate: no std::string, no fmt, no LogSys, and vfork() rather than fork(), which takes malloc's locks.
 void print_trace()
 {
-	bool does_gdb_exist = Strings::Contains(Process::execute("gdb -v"), "GNU");
-	if (!does_gdb_exist) {
-		LogCrash(
-			"[Error] GDB is not installed, if you want crash dumps on Linux to work properly you will need GDB installed"
-		);
-		std::exit(1);
+	// Only one report per process. A second thread that crashes waits for the first to end the process.
+	static std::atomic_flag reporting = ATOMIC_FLAG_INIT;
+	if (reporting.test_and_set()) {
+		pause();
 	}
 
-	auto        uid              = geteuid();
-	std::string temp_output_file = fmt::format("/tmp/dump-output-{}", Strings::Random(10));
+	// A stop signal would run the normal shutdown on top of the crash and lose the report.
+	signal(SIGTERM, SIG_IGN);
+	signal(SIGINT, SIG_IGN);
 
-	// check for passwordless sudo if not root
-	if (uid != 0) {
-		bool sudo_password_required = Strings::Contains(Process::execute("sudo -n true"), "a password is required");
-		if (sudo_password_required) {
-			LogCrash(
-				"[Error] Current user does not have passwordless sudo installed. It is required to automatically process crash dumps with GDB as non-root."
-			);
-			std::exit(1);
+	// Whatever goes wrong below, don't keep a crashed process around.
+	signal(SIGALRM, SIG_DFL);
+	alarm(120);
+
+#ifdef __linux__
+	// Let gdb attach as our own user, also where the kernel only lets a parent trace its child
+	// (kernel.yama.ptrace_scope = 1). No root or sudo needed.
+	prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+#endif
+
+	char pid[16];
+	snprintf(pid, sizeof(pid), "%d", getpid());
+
+	char exe[512];
+	const ssize_t exe_length = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	exe[exe_length > 0 ? exe_length : 0] = 0;
+
+	const char *name = strrchr(exe, '/');
+	const char *zone = LogSys.origination_info.zone_short_name.c_str();
+
+	// With the time (Unix): process ids repeat after a container restart
+	char report[256];
+	snprintf(
+		report, sizeof(report), "logs/crashes/crash_%s%s%s_%lld_%s.log",
+		name ? name + 1 : exe, *zone ? "_" : "", zone, static_cast<long long>(time(nullptr)), pid
+	);
+	mkdir("logs/crashes", 0755);
+
+	const pid_t child = vfork();
+	if (child == 0) {
+		const int file = open(report, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (file != -1) {
+			dup2(file, STDOUT_FILENO);
+			dup2(file, STDERR_FILENO);
+		}
+
+		// gdb needs about 1 GB for a zone. When many crash together, they take turns: the lock is
+		// held until gdb exits.
+		const int lock = open("/tmp/eqemu-crash-report.lock", O_RDWR | O_CREAT, 0666);
+		if (lock != -1) {
+			flock(lock, LOCK_EX);
+		}
+
+		// Every thread: the crash isn't always in the main one
+		execlp("gdb", "gdb", "--batch", "-n", "-ex", "thread apply all bt", exe, pid, NULL);
+
+		static const char no_gdb[] = "No stack trace: gdb is not installed\n";
+		(void) !write(STDERR_FILENO, no_gdb, sizeof(no_gdb) - 1);
+		_exit(1);
+	}
+
+	if (child > 0) {
+		waitpid(child, nullptr, 0);
+	}
+
+	// Show it on the console too
+	const int file = open(report, O_RDONLY);
+	if (file != -1) {
+		char    buffer[4096];
+		ssize_t length;
+		while ((length = read(file, buffer, sizeof(buffer))) > 0) {
+			(void) !write(STDERR_FILENO, buffer, length);
 		}
 	}
 
-	char pid_buf[30];
-	sprintf(pid_buf, "%d", getpid());
-	char name_buf[512];
-	name_buf[readlink("/proc/self/exe", name_buf, 511)] = 0;
-	int child_pid = fork();
-	if (!child_pid) {
-		int fd = open(temp_output_file.c_str(), O_RDWR | O_CREAT, S_IRUSR | S_IWUSR);
-		dup2(fd, 1); // redirect output to stderr
-		fprintf(stdout, "stack trace for %s pid=%s\n", name_buf, pid_buf);
-		if (uid == 0) {
-			execlp("gdb", "gdb", "--batch", "-n", "-ex", "thread", "-ex", "bt", name_buf, pid_buf, NULL);
-		}
-		else {
-			execlp("sudo", "gdb", "gdb", "--batch", "-n", "-ex", "thread", "-ex", "bt", name_buf, pid_buf, NULL);
-		}
+	// The report stays on this machine. SendCrashReport() would post it, with the server's name, to
+	// the upstream EQEmu developers.
 
-		close(fd);
-
-		abort(); /* If gdb failed to start */
-	}
-	else {
-		waitpid(child_pid, nullptr, 0);
-	}
-
-	std::ifstream    input(temp_output_file);
-	std::string      crash_report;
-	for (std::string line; getline(input, line);) {
-		LogCrash("{}", line);
-		crash_report += fmt::format("{}\n", line);
-	}
-
-	std::remove(temp_output_file.c_str());
-
-	if (RuleB(Analytics, CrashReporting)) {
-		SendCrashReport(crash_report);
-	}
-
-	exit(1);
+	// Not exit(): destructors would run on the broken state
+	_exit(1);
 }
 
 // crash is off or an unhandled platform
