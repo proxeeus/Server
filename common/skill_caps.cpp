@@ -5,7 +5,7 @@
 #include <algorithm>
 
 // cache the skill cap max level in the database
-std::map<uint8_t, int32_t> skill_max_level = {};
+std::map<uint32_t, int32_t> skill_max_level = {}; // class_id * 1000000 + skill_id
 
 uint8 skill_cap_max_level = (
 	RuleI(Character, SkillCapMaxLevel) > 0 ?
@@ -94,6 +94,7 @@ void SkillCaps::LoadSkillCaps()
 	const auto &l = SkillCapsRepository::All(*m_content_database);
 
 	m_skill_caps.clear();
+	skill_max_level.clear();
 
 	for (const auto &e: l) {
 		if (
