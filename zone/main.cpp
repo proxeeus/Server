@@ -709,6 +709,9 @@ int main(int argc, char **argv)
 		}
 	}
 
+	Zone::Shutdown(true);
+	LogInfo("Shutting down...");
+
 	entity_list.Clear();
 	entity_list.RemoveAllEncounters(); // gotta do it manually or rewrite lots of shit :P
 
@@ -720,9 +723,6 @@ int main(int argc, char **argv)
 
 	safe_delete(Config);
 
-	if (zone != 0) {
-		Zone::Shutdown(true);
-	}
 	//Fix for Linux world server problem.
 	safe_delete(task_manager);
 	safe_delete(npc_scale_manager);
@@ -737,20 +737,18 @@ int main(int argc, char **argv)
 	return 0;
 }
 
+// Only asks the main loop to stop; main() then shuts the zone down, once, on the main thread.
+//
+// CatchSignal() runs at any moment, and on any thread: while the main thread handles one SIGTERM, the
+// next can go to a libuv worker. eqlaunch sends several within milliseconds, and doing the work here
+// made two threads shut the zone down at once and free the same objects.
 void Shutdown()
 {
-	Zone::Shutdown(true);
 	RunLoops = false;
-	LogInfo("Shutting down...");
-	LogSys.CloseFileLogs();
-	EQ::EventLoop::Get().Shutdown();
 }
 
 void CatchSignal(int sig_num)
 {
-#ifdef _WINDOWS
-	LogInfo("Recieved signal: [{}]", sig_num);
-#endif
 	Shutdown();
 }
 
