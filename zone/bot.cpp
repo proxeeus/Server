@@ -7494,18 +7494,6 @@ int Bot::GetBaseSkillDamage(EQ::skills::SkillType skill, Mob *target)
 	int base = EQ::skills::GetBaseDamage(skill);
 	auto skill_level = GetSkill(skill);
 	switch (skill) {
-	case EQ::skills::SkillDragonPunch:
-	case EQ::skills::SkillEagleStrike:
-	case EQ::skills::SkillTigerClaw:
-		if (skill_level >= 25)
-			base++;
-		if (skill_level >= 75)
-			base++;
-		if (skill_level >= 125)
-			base++;
-		if (skill_level >= 175)
-			base++;
-		return base;
 	case EQ::skills::SkillFrenzy:
 		if (GetBotItem(EQ::invslot::slotPrimary)) {
 			if (GetLevel() > 15)
@@ -7520,40 +7508,6 @@ int Bot::GetBaseSkillDamage(EQ::skills::SkillType skill, Mob *target)
 				base++;
 		}
 		return base;
-	case EQ::skills::SkillFlyingKick: {
-		float skill_bonus = skill_level / 9.0f;
-		float ac_bonus = 0.0f;
-		auto inst = GetBotItem(EQ::invslot::slotFeet);
-		if (inst)
-			ac_bonus = inst->GetItemArmorClass(true) / 25.0f;
-		if (ac_bonus > skill_bonus)
-			ac_bonus = skill_bonus;
-		return static_cast<int>(ac_bonus + skill_bonus);
-	}
-	case EQ::skills::SkillKick: {
-		float skill_bonus = skill_level / 10.0f;
-		float ac_bonus = 0.0f;
-		auto inst = GetBotItem(EQ::invslot::slotFeet);
-		if (inst)
-			ac_bonus = inst->GetItemArmorClass(true) / 25.0f;
-		if (ac_bonus > skill_bonus)
-			ac_bonus = skill_bonus;
-		return static_cast<int>(ac_bonus + skill_bonus);
-	}
-	case EQ::skills::SkillBash: {
-		float skill_bonus = skill_level / 10.0f;
-		float ac_bonus = 0.0f;
-		const EQ::ItemInstance *inst = nullptr;
-		if (HasShieldEquipped())
-			inst = GetBotItem(EQ::invslot::slotSecondary);
-		else if (HasTwoHanderEquipped())
-			inst = GetBotItem(EQ::invslot::slotPrimary);
-		if (inst)
-			ac_bonus = inst->GetItemArmorClass(true) / 25.0f;
-		if (ac_bonus > skill_bonus)
-			ac_bonus = skill_bonus;
-		return static_cast<int>(ac_bonus + skill_bonus);
-	}
 	case EQ::skills::SkillBackstab: {
 		float skill_bonus = static_cast<float>(skill_level) * 0.02f;
 		auto inst = GetBotItem(EQ::invslot::slotPrimary);
@@ -7571,7 +7525,8 @@ int Bot::GetBaseSkillDamage(EQ::skills::SkillType skill, Mob *target)
 		return static_cast<int>(static_cast<float>(base) * (skill_bonus + 2.0f));
 	}
 	default:
-		return 0;
+		// Kicks, bash and monk strikes: the same values as a player
+		return Mob::GetBaseSkillDamage(skill, target);
 	}
 }
 
@@ -7765,7 +7720,7 @@ void Bot::DoClassAttacks(Mob *target, bool IsRiposte) {
 					knightattack_timer.Start(60000);
 					break;
 				}
-				// The player's Harm Touch (88: magic, resist adjust +25), not the
+				// The player's Harm Touch (88: magic, resist adjust -200), not the
 				// NPC one (929, resist adjust -300), which no mob ever resisted.
 				if (CastSpell(SPELL_HARM_TOUCH, target->GetID())) {
 					SetBucket(kKnightReuseBucket, "1", std::to_string(HarmTouchReuseTime));
@@ -8243,13 +8198,10 @@ void Bot::ProcessBotOwnerRefDelete(Mob* botOwner) {
 int64 Bot::CalcMaxMana()
 {
 	if (IsIntelligenceCasterClass() || IsWisdomCasterClass()) {
-		max_mana = (
-			GenerateBaseManaPoints() +
-			itembonuses.Mana +
-			spellbonuses.Mana +
-			aabonuses.Mana +
-			GroupLeadershipAAManaEnhancement()
-		);
+		max_mana = GetEraMaxMana(
+			GenerateBaseManaPoints(),
+			itembonuses.Mana + spellbonuses.Mana + aabonuses.Mana
+		) + GroupLeadershipAAManaEnhancement();
 		max_mana += itembonuses.heroic_max_mana;
 	} else {
 		max_mana = 0;
@@ -8588,107 +8540,8 @@ bool Bot::DoCastSpell(uint16 spell_id, uint16 target_id, EQ::spells::CastingSlot
 
 int32 Bot::GenerateBaseManaPoints()
 {
-	int32 bot_mana        = 0;
-	int32 WisInt          = 0;
-	int32 MindLesserFactor, MindFactor;
-	int   wisint_mana     = 0;
-	int   base_mana       = 0;
-	int   ConvertedWisInt = 0;
-
-	if (IsIntelligenceCasterClass()) {
-		WisInt = INT;
-
-		if (
-			GetOwner() &&
-			GetOwner()->CastToClient() &&
-			GetOwner()->CastToClient()->ClientVersion() >= EQ::versions::ClientVersion::SoD &&
-			RuleB(Character, SoDClientUseSoDHPManaEnd)
-		) {
-			if (WisInt > 100) {
-				ConvertedWisInt = (((WisInt - 100) * 5 / 2) + 100);
-				if (WisInt > 201) {
-					ConvertedWisInt -= ((WisInt - 201) * 5 / 4);
-				}
-			} else {
-				ConvertedWisInt = WisInt;
-			}
-
-			if (GetLevel() < 41) {
-				wisint_mana = (GetLevel() * 75 * ConvertedWisInt / 1000);
-				base_mana   = (GetLevel() * 15);
-			} else if (GetLevel() < 81) {
-				wisint_mana = ((3 * ConvertedWisInt) + ((GetLevel() - 40) * 15 * ConvertedWisInt / 100));
-				base_mana   = (600 + ((GetLevel() - 40) * 30));
-			} else {
-				wisint_mana = (9 * ConvertedWisInt);
-				base_mana   = (1800 + ((GetLevel() - 80) * 18));
-			}
-
-			bot_mana = (base_mana + wisint_mana);
-		} else {
-			if (((WisInt - 199) / 2) > 0) {
-				MindLesserFactor = ((WisInt - 199) / 2);
-			} else {
-				MindLesserFactor = 0;
-			}
-
-			MindFactor = WisInt - MindLesserFactor;
-			if (WisInt > 100) {
-				bot_mana = (((5 * (MindFactor + 20)) / 2) * 3 * GetLevel() / 40);
-			} else {
-				bot_mana = (((5 * (MindFactor + 200)) / 2) * 3 * GetLevel() / 100);
-			}
-		}
-	} else if (IsWisdomCasterClass()) {
-		WisInt = WIS;
-
-		if (
-			GetOwner() &&
-			GetOwner()->CastToClient() &&
-			GetOwner()->CastToClient()->ClientVersion() >= EQ::versions::ClientVersion::SoD &&
-			RuleB(Character, SoDClientUseSoDHPManaEnd)
-		) {
-			if (WisInt > 100) {
-				ConvertedWisInt = (((WisInt - 100) * 5 / 2) + 100);
-				if (WisInt > 201) {
-					ConvertedWisInt -= ((WisInt - 201) * 5 / 4);
-				}
-			} else {
-				ConvertedWisInt = WisInt;
-			}
-
-			if (GetLevel() < 41) {
-				wisint_mana = (GetLevel() * 75 * ConvertedWisInt / 1000);
-				base_mana   = (GetLevel() * 15);
-			} else if (GetLevel() < 81) {
-				wisint_mana = ((3 * ConvertedWisInt) + ((GetLevel() - 40) * 15 * ConvertedWisInt / 100));
-				base_mana   = (600 + ((GetLevel() - 40) * 30));
-			} else {
-				wisint_mana = (9 * ConvertedWisInt);
-				base_mana   = (1800 + ((GetLevel() - 80) * 18));
-			}
-
-			bot_mana = (base_mana + wisint_mana);
-		} else {
-			if (((WisInt - 199) / 2) > 0) {
-				MindLesserFactor = ((WisInt - 199) / 2);
-			} else {
-				MindLesserFactor = 0;
-			}
-
-			MindFactor = (WisInt - MindLesserFactor);
-			if (WisInt > 100) {
-				bot_mana = (((5 * (MindFactor + 20)) / 2) * 3 * GetLevel() / 40);
-			} else {
-				bot_mana = (((5 * (MindFactor + 200)) / 2) * 3 * GetLevel() / 100);
-			}
-		}
-	} else {
-		bot_mana = 0;
-	}
-
-	max_mana = bot_mana;
-	return bot_mana;
+	// As for a Trilogy player (Client::CalcBaseMana)
+	return GetEraBaseMana(GetClass(), GetLevel(), IsIntelligenceCasterClass() ? INT : WIS);
 }
 
 void Bot::GenerateSpecialAttacks() {
@@ -10941,7 +10794,11 @@ bool Bot::UseDiscipline(uint32 spell_id, uint32 target) {
 	if (spell.recast_time > 0) {
 		if (CheckDisciplineReuseTimer(spell_id)) {
 			if (spells[spell_id].timer_id > 0) {
-				SetDisciplineReuseTimer(spell_id);
+				// One minute less per level above the one it is learned at, as for a player
+				SetDisciplineReuseTimer(
+					spell_id,
+					GetDisciplineReuseTime(CalcSpellRecastTimer(spell_id) / 1000, GetLevel(), level_to_use) * 1000
+				);
 			}
 		} else {
 			uint32 remaining_time = (GetDisciplineReuseRemainingTime(spell_id) / 1000);

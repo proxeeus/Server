@@ -79,6 +79,8 @@
 #include "../common/rulesys.h"
 #include "../common/strings.h"
 
+#include <algorithm>
+
 #ifndef WIN32
 #include <stdlib.h>
 #include "unix.h"
@@ -784,6 +786,48 @@ bool IsHarmTouchSpell(uint16 spell_id)
 	return spell_id == SPELL_HARM_TOUCH ||
 		   spell_id == SPELL_HARM_TOUCH2 ||
 		   spell_id == SPELL_IMP_HARM_TOUCH;
+}
+
+int GetSpellLevelBonus(uint16 spell_id, int caster_level)
+{
+	static constexpr uint16 denons_desperate_dirge = 742;
+
+	switch (spell_id) {
+		case SPELL_LAY_ON_HANDS:
+			return std::max(0, caster_level - 40) * 44;
+		case SPELL_HARM_TOUCH:
+			return -std::clamp((caster_level - 40) * 20, 0, 400);
+		case denons_desperate_dirge:
+			return -std::clamp((caster_level - 45) * 10, 0, 200);
+		default:
+			return 0;
+	}
+}
+
+int GetResistantDisciplineValue(uint8 class_id, int level)
+{
+	switch (class_id) {
+		case Class::Warrior:
+			return 20;
+		case Class::Monk:
+		case Class::Rogue:
+			// +3 at 30, when they learn it, to +10 at 50
+			return std::clamp(3 + (level - 30) * 7 / 20, 3, 10);
+		default:
+			return 10;
+	}
+}
+
+uint32 GetDisciplineReuseTime(uint32 reuse_seconds, uint8 level, uint8 learned_level)
+{
+	static constexpr uint32 shortest = 4 * 60;
+
+	if (level <= learned_level || reuse_seconds <= shortest) {
+		return reuse_seconds;
+	}
+
+	const uint32 reduction = (level - learned_level) * 60;
+	return reuse_seconds > shortest + reduction ? reuse_seconds - reduction : shortest;
 }
 
 // returns the lowest level of any caster which can use the spell

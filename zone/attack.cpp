@@ -3808,49 +3808,23 @@ int Mob::GetHandToHandDelay(void)
 		return iksar - epic / 21 + 38;
 	}
 
-	int delay = 35;
-	static uint8 mnk_hum_delay[] = { 99,
-		36, 36, 36, 36, 36, 36, 36, 36, 36, 36, // 1-10
-		36, 36, 36, 36, 36, 36, 36, 36, 36, 36, // 11-20
-		36, 36, 36, 36, 35, 35, 35, 35, 35, 34, // 21-30
-		34, 34, 34, 34, 33, 33, 33, 33, 33, 32, // 31-40
-		32, 32, 32, 32, 31, 31, 31, 31, 31, 30, // 41-50
-		30, 30, 29, 29, 29, 28, 28, 28, 27, 26, // 51-60
-		24, 22 };                                // 61-62
-	static uint8 mnk_iks_delay[] = { 99,
-		36, 36, 36, 36, 36, 36, 36, 36, 36, 36, // 1-10
-		36, 36, 36, 36, 36, 36, 36, 36, 36, 36, // 11-20
-		36, 36, 36, 36, 36, 36, 36, 36, 36, 35, // 21-30
-		35, 35, 35, 35, 34, 34, 34, 34, 34, 33, // 31-40
-		33, 33, 33, 33, 32, 32, 32, 32, 32, 31, // 41-50
-		31, 31, 30, 30, 30, 29, 29, 29, 28, 27, // 51-60 (59 was a typo'd 38)
-		25, 23 };                                // 61-62
-	static uint8 bst_delay[] = { 99,
-		35, 35, 35, 35, 35, 35, 35, 35, 35, 35, // 1-10
-		35, 35, 35, 35, 35, 35, 35, 35, 35, 35, // 11-20
-		35, 35, 35, 35, 35, 35, 35, 35, 34, 34, // 21-30
-		34, 34, 34, 33, 33, 33, 33, 33, 32, 32, // 31-40
-		32, 32, 32, 31, 31, 31, 31, 31, 30, 30, // 41-50
-		30, 30, 30, 29, 29, 29, 29, 29, 28, 28, // 51-60
-		28, 28, 28, 27, 27, 27, 27, 27, 26, 26, // 61-70
-		26, 26, 26 };                            // 71-73
+	if (GetClass() == Class::Monk && GetLevel() > 50) {
+		static constexpr uint32 celestial_fists = 10652;
 
-	if (GetClass() == Class::Monk) {
-		// Have a look to see if we have epic fists on
-		if (IsClient() && CastToClient()->GetItemIDAt(12) == 10652 && GetLevel() > 50)
+		uint32 hands = 0;
+		if (IsClient()) {
+			hands = CastToClient()->GetItemIDAt(EQ::invslot::slotHands);
+		} else if (IsBot()) {
+			const auto *inst = CastToBot()->GetBotItem(EQ::invslot::slotHands);
+			hands = inst ? inst->GetID() : 0;
+		}
+
+		if (hands == celestial_fists) {
 			return 16;
-		int level = GetLevel();
-		if (level > 62)
-			return GetRace() == IKSAR ? 21 : 20;
-		return GetRace() == IKSAR ? mnk_iks_delay[level] : mnk_hum_delay[level];
+		}
 	}
-	else if (GetClass() == Class::Beastlord) {
-		int level = GetLevel();
-		if (level > 73)
-			return 25;
-		return bst_delay[level];
-	}
-	return 35;
+
+	return GetHandToHandDelayForLevel(GetClass(), GetRace() == IKSAR, GetLevel());
 }
 
 int64 Mob::ReduceDamage(int64 damage)
@@ -6042,7 +6016,7 @@ bool Mob::HasDied() {
 const DamageTable &Mob::GetDamageTable() const
 {
 	static const DamageTable dmg_table[] = {
-		{ 210, 49, 105 }, // 1-50
+		{ 210, 49,  80 }, // 1-50
 		{ 245, 35,  80 }, // 51
 		{ 245, 35,  80 }, // 52
 		{ 245, 35,  80 }, // 53
@@ -6101,7 +6075,7 @@ const DamageTable &Mob::GetDamageTable() const
 	};
 
 	static const DamageTable mnk_table[] = {
-		{ 220, 45, 100 }, // 1-50
+		{ 220, 45,  80 }, // 1-50
 		{ 245, 35,  80 }, // 51
 		{ 245, 35,  80 }, // 52
 		{ 245, 35,  80 }, // 53
@@ -6249,7 +6223,7 @@ void Mob::ApplyDamageTable(DamageHitInfo &hit)
 		return;
 	}
 
-	// this was parsed, but we do see the min of 10 and the normal minus factor is 105, so makes sense
+	// this was parsed, but we do see the min of 10 and the normal minus factor is 80 below 51
 	if (hit.offense < 115)
 		return;
 
@@ -6694,7 +6668,9 @@ void Mob::CommonOutgoingHitSuccess(Mob* defender, DamageHitInfo &hit, ExtraAttac
 	int min_mod = hit.base_damage * GetMeleeMinDamageMod_SE(hit.skill) / 100;
 	if (hit.skill == EQ::skills::SkillBackstab) {
 		extra_mincap = GetLevel() < 7 ? 7 : GetLevel();
-		if (GetLevel() >= 60)
+		if (IsOfClientBot())
+			extra_mincap = GetLevel() > 50 ? GetLevel() * 3 / 2 : 0;
+		else if (GetLevel() >= 60)
 			extra_mincap = GetLevel() * 2;
 		else if (GetLevel() > 50)
 			extra_mincap = GetLevel() * 3 / 2;

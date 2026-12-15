@@ -272,6 +272,14 @@ public:
 	virtual Raid* GetRaid() { return entity_list.GetRaidByClient(this); }
 	virtual Group* GetGroup() { return entity_list.GetGroupByClient(this); }
 	virtual inline bool IsBerserk() { return berserk; }
+
+	// Starts or ends the warrior's frenzy, and recalculates the strength that comes with it.
+	virtual void SetBerserk(bool is_berserk);
+
+	// The v29c stamina bar (0 rested, 100 exhausted).  Only TrilogyClient has one.
+	virtual void AddFatigue(int amount) {}
+	virtual int GetFatigueStatPenalty() const { return 0; }
+	virtual void OnWeaponSwing(int16 slot_id) {}
 	virtual void SetAttackTimer();
 	int GetQuiverHaste(int delay);
 	void DoAttackRounds(Mob *target, int hand, bool IsFromSpell = false);
@@ -666,7 +674,7 @@ public:
 
 	uint32 GetWeight() const { return(weight); }
 	inline void RecalcWeight() { weight = CalcCurrentWeight(); }
-	uint32 CalcCurrentWeight();
+	virtual uint32 CalcCurrentWeight();
 	inline uint32 GetCopper() const { return m_pp.copper; }
 	inline uint32 GetSilver() const { return m_pp.silver; }
 	inline uint32 GetGold() const { return m_pp.gold; }

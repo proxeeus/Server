@@ -523,12 +523,9 @@ static constexpr uint16_t ZN_OP_SetRunMode      = 0x1f20;
 // players" — v29c renders its own jump locally but broadcasts nothing, so
 // without the server relay a jump is invisible to everyone else in the zone.
 //
-// We take the DoAnim half only.  The fatigue half cannot apply here: the
-// Trilogy ZN_OP_Stamina refresh deliberately pins the wire fatigue byte to 0 so
-// v29c never depletes endurance (see the sta.fatigue = 0 line in the 5 s Tick
-// refresh), so incrementing a value that is overwritten with 0 every 5 s would
-// be dead weight.  EQEmu's own Handle_OP_Jump drains endurance instead, which
-// this era has no concept of.
+// We do both: the fatigue is the client's stamina bar (TrilogyClient::AddFatigue).
+// EQEmu's own Handle_OP_Jump drains endurance instead, which this era has no
+// concept of.
 static constexpr uint16_t ZN_OP_Jump            = 0x2020; // client -> zone: 0 B
 
 // 0xab21 OP_SafeFallSuccess.  0 B.  Sent by the fall-damage routine (eqgame.exe
@@ -2847,9 +2844,11 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		else if (opcode == ZN_OP_Medding && s.trilogy_client)
 			HandleMedding(addr, port, s, payload, plen);
 		else if (opcode == ZN_OP_Jump && s.trilogy_client) {
-			// Relay the jump so everyone else in the zone sees it — see the
-			// constant for why the fatigue half of EQClassic's handler is
-			// dropped.  Animation 20 is EQClassic's jump pose, and
+			// The client has added its own 10 already (0x4d6ac5)
+			s.trilogy_client->AddFatigue(10);
+
+			// Relay the jump so everyone else in the zone sees it.
+			// Animation 20 is EQClassic's jump pose, and
 			// TrilogyClient::HandleAnimation re-encodes OP_Animation as the
 			// 0x9f20 Attack_Struct v29c expects.
 			s.trilogy_client->DoAnim(20);
@@ -5659,10 +5658,10 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 	}
 
 	{
-		// Stamina (5721) unreliable: periodic refresh.  Tick re-sends every 5 s
+		// Stamina (5721) unreliable: periodic refresh.  Tick re-sends every 6 s
 		// so a UDP drop is invisible — same supersede-by-next-update property
-		// as A120/B220 per Agz EQPacketManager.cpp:412.  fatigue stays 0 so
-		// client-side endurance never depletes.  food/water mirror the real
+		// as A120/B220 per Agz EQPacketManager.cpp:412.  fatigue is the stamina
+		// bar (TrilogyClient::ProcessEraTick).  food/water mirror the real
 		// PlayerProfile values so the v29c client can drive its own auto-consume
 		// loop (it sends ZN_OP_ConsumeFoodDrink 0x5621 when hunger/thirst drops
 		// below its threshold).  The engine's Client::DoStaminaHungerUpdate
@@ -5676,7 +5675,7 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 		memset(&sta, 0, sizeof(sta));
 		sta.food    = static_cast<int16_t>(std::min(std::max(pp.hunger_level, 0), 6000));
 		sta.water   = static_cast<int16_t>(std::min(std::max(pp.thirst_level, 0), 6000));
-		sta.fatigue = 0;
+		sta.fatigue = static_cast<int16_t>(s.trilogy_client->GetFatigue());
 		SendApp(addr, port, s, ZN_OP_Stamina,
 		        reinterpret_cast<const uint8_t*>(&sta), sizeof(sta),
 		        /*ack_req=*/false);
@@ -15329,18 +15328,20 @@ void TrilogyZoneServer::Tick()
 			}
 		}
 
-		// Refresh stamina every 5s.  fatigue stays 0 so client endurance never
-		// depletes; food/water mirror the real PlayerProfile so v29c can drive
+		// The 6 s tick of the stamina bar, then a refresh of food, water and
+		// fatigue right after it, so the client's own copy of the bar and ours
+		// meet once per tick; food/water mirror the real PlayerProfile so v29c can drive
 		// its own auto-consume loop (sends ZN_OP_ConsumeFoodDrink when its
 		// internal threshold is crossed).  Unreliable: see the zone-in send for
 		// rationale.  Loss is harmless — next tick re-sends the latest values.
-		if (s.trilogy_client && now_ms - s.last_stamina_ms >= 5000) {
+		if (s.trilogy_client && now_ms - s.last_stamina_ms >= TrilogyClient::kEraTickMs) {
 			s.last_stamina_ms = now_ms;
+			s.trilogy_client->ProcessEraTick();
 			const auto& pp = s.trilogy_client->GetPP();
 			Trilogy::structs::Stamina_Struct sta{};
 			sta.food    = static_cast<int16_t>(std::min(std::max(pp.hunger_level, 0), 6000));
 			sta.water   = static_cast<int16_t>(std::min(std::max(pp.thirst_level, 0), 6000));
-			sta.fatigue = 0;
+			sta.fatigue = static_cast<int16_t>(s.trilogy_client->GetFatigue());
 			SendApp(s.source_addr, s.source_port, s, ZN_OP_Stamina,
 			        reinterpret_cast<const uint8_t*>(&sta), sizeof(sta),
 			        /*ack_req=*/false);
@@ -17210,7 +17211,8 @@ void TrilogyZoneServer::ForceLogout(uint64_t session_key, const std::string& rea
 //
 // HandleMoveItem writes the `inventory` table directly without touching the
 // Client's in-memory InventoryProfile. For non-worn slots (bags, bag contents,
-// bank) nothing at runtime reads m_inv for those positions, so it's harmless.
+// bank) that is harmless: the one reader, carried weight, goes to the database
+// (TrilogyClient::CalcCurrentWeight).
 // For WORN slots (DB 1-20) it is not: combat (Client::GetPrimarySkillValue),
 // fishing (Client::CanFish), magic-weapon flag, instrument-equip validation,
 // AC/stat bonuses, etc. all consult m_inv[slot*] directly — so without this
@@ -18512,9 +18514,29 @@ void TrilogyZoneServer::HandleCastSpell(const std::string& addr, int port, Sessi
 			s.trilogy_client->Message(Chat::Red, "Ability recovery time not yet met.");
 			return;
 		}
+
+		// A single-target heal (spdat target type 5, range 50): it goes to whoever
+		// the client names.  With nobody targeted, or an enemy as in most fights,
+		// it goes to the paladin.
+		Mob* patient = entity_list.GetMob(emu_target);
+		if (!patient || patient->IsCorpse() || !s.trilogy_client->IsBeneficialAllowed(patient)) {
+			patient = s.trilogy_client;
+		}
+		if (patient != s.trilogy_client) {
+			const float range = spells[SPELL_LAY_ON_HANDS].range + s.trilogy_client->GetRangeDistTargetSizeMod(patient);
+			if (DistanceSquared(s.trilogy_client->GetPosition(), patient->GetPosition()) > range * range) {
+				s.trilogy_client->Message(Chat::Red, "Your target is out of range, get closer!");
+				s.trilogy_client->SendSpellBarEnable(SPELL_LAY_ON_HANDS);
+				return;
+			}
+		}
+
+		// The 72 minutes are only spent on a heal that landed.
+		if (!s.trilogy_client->SpellOnTarget(SPELL_LAY_ON_HANDS, patient)) {
+			s.trilogy_client->SendSpellBarEnable(SPELL_LAY_ON_HANDS);
+			return;
+		}
 		timers.Start(pTimerLayHands, LayOnHandsReuseTime);
-		s.trilogy_client->SpellOnTarget(SPELL_LAY_ON_HANDS,
-		                               static_cast<Mob*>(s.trilogy_client));
 		// Grey the ability button (slot 9).  EQClassic's SpellFinished sends
 		// OP_MemorizeSpell(slot=9, scribing=3) because 9 < SLOT_ITEMSPELL(10).
 		// Sent directly via SendApp to bypass HandleMemorizeSpellOut's guard
@@ -18950,7 +18972,7 @@ void TrilogyZoneServer::HandleUseDiscipline(const std::string& addr, int port, S
 		return;
 	}
 
-	const uint32 recast_seconds = spell.recast_time / 1000;
+	const uint32 recast_seconds = GetDisciplineReuseTime(spell.recast_time / 1000, level, required);
 	if (recast_seconds > 0)
 		timers.Start(disc_timer, recast_seconds);
 

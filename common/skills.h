@@ -170,6 +170,10 @@ namespace EQ
 		bool IsCastingSkill(SkillType skill);
 		int32 GetBaseDamage(SkillType skill);
 
+		// Base damage of a player's kick, bash or monk strike (eqgame.exe 0x41d5f4): the skill's
+		// own base, +1 each at skill 25, 75, 125 and 175.  0 for any other skill.
+		int32 GetSpecialAttackDamage(SkillType skill, uint16 skill_level);
+
 		// The value every character of a race has in a racial skill from level 1, whatever the
 		// class; 0 = not a racial skill.  It is a minimum: the v29c client never reads the skill
 		// lower, at any level (eqgame.exe 0x41a47d, applied in 0x419867).  Trilogy races only.

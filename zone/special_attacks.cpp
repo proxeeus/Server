@@ -34,6 +34,27 @@ int Mob::GetBaseSkillDamage(EQ::skills::SkillType skill, Mob *target)
 {
 	int base = EQ::skills::GetBaseDamage(skill);
 	auto skill_level = GetSkill(skill);
+
+	// Players and bots use v29c's own values.  NPCs, pets and mercs keep the code below.
+	if (IsOfClientBot()) {
+		if (int damage = EQ::skills::GetSpecialAttackDamage(skill, skill_level)) {
+			// A slam by a class without the Bash skill always does 1 damage, and only the large
+			// races can bash with neither a shield nor a two-hander.
+			if (skill == EQ::skills::SkillBash) {
+				const bool can_slam = GetRace() == OGRE || GetRace() == TROLL || GetRace() == BARBARIAN;
+				if (!skill_level || (!can_slam && !HasShieldEquipped() && !HasTwoHanderEquipped())) {
+					return 0;
+				}
+			}
+
+			if (RuleB(Character, ItemExtraSkillDamageCalcAsPercent) && GetSkillDmgAmt(skill) > 0) {
+				damage *= std::abs(GetSkillDmgAmt(skill) / 100);
+			}
+
+			return damage;
+		}
+	}
+
 	switch (skill) {
 		case EQ::skills::SkillDragonPunch:
 		case EQ::skills::SkillEagleStrike:
@@ -941,6 +962,8 @@ bool Client::RangedAttack(Mob* other, bool CanDoubleAttack) {
 		return false;
 	}
 
+	OnWeaponSwing(EQ::invslot::slotRange);
+
 	//Shoots projectile and/or applies the archery damage
 	DoArcheryAttackDmg(other, RangeWeapon, Ammo,0,0,0,0,0,0, AmmoItem, ammo_slot);
 
@@ -1569,6 +1592,8 @@ void Client::ThrowingAttack(Mob* other, bool CanDoubleAttack) { //old was 51
 		(GetAppearance() == eaDead)){
 		return;
 	}
+
+	OnWeaponSwing(EQ::invslot::slotRange);
 
 	DoThrowingAttackDmg(other, RangeWeapon, item, 0, 0, 0, 0, 0,ammo_slot);
 
@@ -2489,6 +2514,12 @@ int Mob::TryAssassinate(Mob *defender, EQ::skills::SkillType skillInUse)
 		uint8 Assassinate_Level = 0; // Get Highest Headshot Level
 		Assassinate_Level = std::max(
 		    {aabonuses.AssassinateLevel[SBIndex::FINISHING_EFFECT_LEVEL_MAX], spellbonuses.AssassinateLevel[SBIndex::FINISHING_EFFECT_LEVEL_MAX], itembonuses.AssassinateLevel[SBIndex::FINISHING_EFFECT_LEVEL_MAX]});
+
+		// Before AAs every rogue could do this at AssassinateLevelRequirement, to targets up to 46.
+		if (!Assassinate_Level && IsOfClientBot() && GetClass() == Class::Rogue) {
+			Assassinate_Level = 46;
+			Assassinate_Dmg   = 32000;
+		}
 
 		// revamped AAs require AA line I believe?
 		if (!Assassinate_Level)

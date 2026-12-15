@@ -5639,7 +5639,7 @@ float Mob::ResistSpell(uint8 resist_type, uint16 spell_id, Mob *caster, bool use
 
 	// Special case. If the caster has the Unholy Aura Discipline activated and the spell is HT,
 	// or improved HT then the resist type is disease.
-	if (IsHarmTouchSpell(spell_id) && caster->IsClient() && caster->CastToClient()->FindBuff(DISC_UNHOLY_AURA)) {
+	if (IsHarmTouchSpell(spell_id) && caster->IsOfClientBot() && caster->FindBuff(DISC_UNHOLY_AURA)) {
 		resist_type = RESIST_DISEASE;
 	}
 

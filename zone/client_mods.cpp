@@ -756,7 +756,10 @@ int32 Client::GetRawItemAC()
 
 int64 Client::CalcMaxMana()
 {
-	if (IsIntelligenceCasterClass() || IsWisdomCasterClass()) {
+	if (ClientVersion() == EQ::versions::ClientVersion::Trilogy) {
+		// The client works this out for itself and cuts its mana bar there
+		max_mana = GetEraMaxMana(CalcBaseMana(), itembonuses.Mana + spellbonuses.Mana + aabonuses.Mana);
+	} else if (IsIntelligenceCasterClass() || IsWisdomCasterClass()) {
 		max_mana = (
 			CalcBaseMana() +
 			itembonuses.Mana +
@@ -790,6 +793,10 @@ int64 Client::CalcMaxMana()
 
 int64 Client::CalcBaseMana()
 {
+	if (ClientVersion() == EQ::versions::ClientVersion::Trilogy) {
+		return GetEraBaseMana(GetClass(), GetLevel(), IsIntelligenceCasterClass() ? GetINT() : GetWIS());
+	}
+
 	int   ConvertedWisInt = 0;
 	int   MindLesserFactor, MindFactor;
 	int   WisInt          = 0;
@@ -1027,9 +1034,25 @@ int32 Client::CalcAlcoholPhysicalEffect()
 	return (GetIntoxication() - 40) / 16;
 }
 
+void Client::SetBerserk(bool is_berserk)
+{
+	if (berserk == is_berserk) {
+		return;
+	}
+
+	berserk = is_berserk;
+	CalcBonuses();
+}
+
 int32 Client::CalcSTR()
 {
-	int32 val = m_pp.STR + itembonuses.STR + spellbonuses.STR + CalcAlcoholPhysicalEffect();
+	int32 val = m_pp.STR + itembonuses.STR + spellbonuses.STR + CalcAlcoholPhysicalEffect() - GetFatigueStatPenalty();
+
+	// A berserk warrior is stronger, unless drunk enough for the alcohol bonus (eqgame.exe 0x41b0c3)
+	if (IsBerserk() && GetIntoxication() <= 55) {
+		val += 9 + GetLevel() / 10;
+	}
+
 	int32 mod = aabonuses.STR;
 	STR = val + mod;
 	if (STR < 1) {
@@ -1059,7 +1082,7 @@ int32 Client::CalcSTA()
 
 int32 Client::CalcAGI()
 {
-	int32 val = m_pp.AGI + itembonuses.AGI + spellbonuses.AGI - CalcAlcoholPhysicalEffect();;
+	int32 val = m_pp.AGI + itembonuses.AGI + spellbonuses.AGI - CalcAlcoholPhysicalEffect() - GetFatigueStatPenalty();
 	int32 mod = aabonuses.AGI;
 	int32 str = GetSTR();
 	//Encumbered penalty
@@ -1084,7 +1107,7 @@ int32 Client::CalcAGI()
 
 int32 Client::CalcDEX()
 {
-	int32 val = m_pp.DEX + itembonuses.DEX + spellbonuses.DEX - CalcAlcoholPhysicalEffect();;
+	int32 val = m_pp.DEX + itembonuses.DEX + spellbonuses.DEX - CalcAlcoholPhysicalEffect() - GetFatigueStatPenalty();
 	int32 mod = aabonuses.DEX;
 	DEX = val + mod;
 	if (DEX < 1) {

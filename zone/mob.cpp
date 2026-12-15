@@ -716,7 +716,11 @@ bool Mob::IsInvisible(Mob* other) const
 	}
 
 	if(hidden){
-		if(!other->see_hide && !other->see_improved_hide){
+		// Only a rogue's hide fools undead and see-invisible mobs; a racial, ranger, bard or
+		// shadow knight hide is plain invisibility.
+		const bool plain_invisibility = IsOfClientBot() && GetClass() != Class::Rogue;
+
+		if(!other->see_hide && !other->see_improved_hide && (!plain_invisibility || !other->SeeInvisible())){
 			return true;
 		}
 	}

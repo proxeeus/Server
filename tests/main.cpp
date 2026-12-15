@@ -37,6 +37,10 @@ const EQEmuConfig *Config;
 EQEmuLogSys       LogSys;
 PathManager       path;
 
+// common/spdat.cpp expects every program to define these
+const SPDat_Spell_Struct *spells = nullptr;
+int32                     SPDAT_RECORDS = -1;
+
 int main()
 {
 	RegisterExecutablePlatform(ExePlatformClientImport);

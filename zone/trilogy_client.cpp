@@ -52,8 +52,10 @@
 #  include <winsock2.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <map>
 #include <cstring>
 #include <cmath>
 #include <string>
@@ -2853,6 +2855,148 @@ void TrilogyClient::OnClientReady()
 		}
 	}
 	m_deferred_player_spawns.clear();
+}
+
+// ============================================================
+// Stamina bar, berserk strength, carried weight — see the header.
+// ============================================================
+
+static uint64_t EraNowMs()
+{
+	return static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void TrilogyClient::AddFatigue(int amount)
+{
+	const int old_penalty = GetFatigueStatPenalty();
+
+	m_fatigue = std::clamp(m_fatigue + amount, 0, 100);
+
+	if (GetFatigueStatPenalty() != old_penalty) {
+		CalcBonuses();
+	}
+}
+
+int TrilogyClient::GetFatigueStatPenalty() const
+{
+	return std::clamp(m_fatigue - GetSTA(), 0, 10);
+}
+
+void TrilogyClient::OnWeaponSwing(int16 slot_id)
+{
+	const EQ::ItemInstance* inst   = GetInv().GetItem(slot_id);
+	const int               weight = (inst && inst->GetItem()) ? inst->GetItem()->Weight : 0;
+
+	if (weight > 100) {
+		AddFatigue(2);
+	}
+	else if (weight > 50 || zone->random.Int(0, weight > 25 ? 1 : 2) == 0) {
+		AddFatigue(1);
+	}
+}
+
+void TrilogyClient::ProcessEraTick()
+{
+	const bool in_water = zone->HasWaterMap() && zone->watermap->InLiquid(GetPosition());
+
+	int tired = 0;
+	if (!IsEraFed()) {
+		tired++;
+	}
+	if (GetRunMode() && IsMoving()) {
+		tired++;
+	}
+	if (in_water) {
+		tired++;
+	}
+
+	if (GetGM()) {
+		AddFatigue(-m_fatigue);
+	}
+	else if (tired) {
+		AddFatigue(tired);
+	}
+	else if (m_fatigue == m_fatigue_at_last_tick) {
+		AddFatigue(-10);
+	}
+	m_fatigue_at_last_tick = m_fatigue;
+
+	// Whole pounds are all that monk AC and encumbrance look at
+	m_carried_weight_ms = 0;
+	RecalcWeight();
+	if (m_carried_weight / 10 != m_applied_pounds) {
+		m_applied_pounds = m_carried_weight / 10;
+		CalcBonuses();
+	}
+}
+
+void TrilogyClient::SetBerserk(bool is_berserk)
+{
+	if (is_berserk != IsBerserk()) {
+		const uint8_t empty = 0;
+		m_tzs->SendToSession(m_session_key, is_berserk ? 0xa921 : 0xaa21, &empty, 0);
+	}
+
+	Client::SetBerserk(is_berserk);
+}
+
+uint32 TrilogyClient::CalcCurrentWeight()
+{
+	const uint64_t now = EraNowMs();
+	if (m_carried_weight_ms && now - m_carried_weight_ms < kEraTickMs / 2) {
+		return m_carried_weight;
+	}
+
+	// General 23-30 hold bags at 251 + (slot - 23) * 10, the cursor (33) at 351
+	// (HandleMoveItem).  Worn, general and cursor rows first, so every bag is
+	// known before its contents.
+	auto results = database.QueryDatabase(fmt::format(
+		"SELECT `slotid`, `itemid` FROM `inventory` WHERE `charid` = {} "
+		"AND (`slotid` BETWEEN 0 AND 33 OR `slotid` BETWEEN 251 AND 360) ORDER BY `slotid`",
+		CharacterID()));
+	if (!results.Success()) {
+		return m_carried_weight;
+	}
+
+	std::map<int, int> lighter_percent; // by the bag's own slot
+	double             total          = 0.0;
+	int                purse_percent  = 0;
+
+	for (auto row : results) {
+		const int   slot = Strings::ToInt(row[0]);
+		const auto* item = database.GetItem(Strings::ToUnsignedInt(row[1]));
+		if (!item) {
+			continue;
+		}
+
+		if (slot > EQ::invslot::slotCursor) {
+			const int bag = slot >= EQ::invbag::CURSOR_BAG_BEGIN
+				? EQ::invslot::slotCursor
+				: EQ::invslot::GENERAL_BEGIN + (slot - EQ::invbag::GENERAL_BAGS_BEGIN) / EQ::invbag::SLOT_COUNT;
+			total += item->Weight * (100 - lighter_percent[bag]) / 100.0;
+			continue;
+		}
+
+		total += item->Weight;
+		if (item->IsClassBag()) {
+			lighter_percent[slot] = std::clamp(static_cast<int>(item->BagWR), 0, 100);
+		}
+
+		// Coin purses, three lines of ten: 17201-17210, 17211-17220, 17221-17230
+		if (slot >= EQ::invslot::GENERAL_BEGIN && slot < EQ::invslot::slotCursor && item->ID > 17200 && item->ID <= 17230) {
+			purse_percent = std::max(purse_percent, static_cast<int>((item->ID - 17201) % 10 + 1) * 10);
+		}
+	}
+
+	const double coins = static_cast<double>(m_pp.platinum) + m_pp.gold + m_pp.silver + m_pp.copper +
+		m_pp.platinum_cursor + m_pp.gold_cursor + m_pp.silver_cursor + m_pp.copper_cursor;
+	total += coins / 4.0 * (100 - purse_percent) / 100.0;
+
+	m_carried_weight    = static_cast<uint32>(std::max(0.0, total) + 0.001);
+	m_carried_weight_ms = now;
+	return m_carried_weight;
 }
 
 // ============================================================

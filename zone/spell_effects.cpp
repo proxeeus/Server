@@ -2543,6 +2543,14 @@ bool Mob::SpellEffect(Mob* caster, uint16 spell_id, float partial, int level_ove
 				break;
 			}
 
+			case SE_Stamina: {
+				// Instant ones (Invigor) act now, the others on each tick in DoBuffTic
+				if (buffslot < 0 && IsClient()) {
+					CastToClient()->AddFatigue(effect_value);
+				}
+				break;
+			}
+
 			case SE_CurrentEndurance: {
 #ifdef SPELL_EFFECT_SPAM
 				snprintf(effect_desc, _EDLEN, "Current Endurance: %+i", effect_value);
@@ -3191,7 +3199,6 @@ bool Mob::SpellEffect(Mob* caster, uint16 spell_id, float partial, int level_ove
 			case SE_ATK:
 			case SE_ArmorClass:
 			case SE_EndurancePool:
-			case SE_Stamina:
 			case SE_UltraVision:
 			case SE_InfraVision:
 			case SE_ManaPool:
@@ -3466,6 +3473,12 @@ int64 Mob::CalcSpellEffectValue(uint16 spell_id, int effect_id, int caster_level
 		return 0;
 
 	effect_value = CalcSpellEffectValue_formula(formula, base_value, max_value, caster_level, spell_id, ticsremaining);
+	effect_value += GetSpellLevelBonus(spell_id, caster_level);
+
+	// Self only, so the discipline's value is that of the class wearing it
+	if (spell_id == DISC_RESISTANT) {
+		effect_value = GetResistantDisciplineValue(GetClass(), caster_level);
+	}
 
 	// this doesn't actually need to be a song to get mods, just the right skill
 	if (EQ::skills::IsBardInstrumentSkill(spells[spell_id].skill)
@@ -3982,6 +3995,15 @@ void Mob::DoBuffTic(const Buffs_Struct &buff, int slot, Mob *caster)
 
 		case SE_CurrentEndurance: {
 			// Handled with bonuses
+			break;
+		}
+
+		case SE_Stamina: {
+			if (IsClient()) {
+				CastToClient()->AddFatigue(
+					CalcSpellEffectValue(buff.spellid, i, buff.casterlevel, buff.instrument_mod, caster)
+				);
+			}
 			break;
 		}
 

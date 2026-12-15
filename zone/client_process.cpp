@@ -441,6 +441,7 @@ bool Client::Process() {
 				TryCombatProcs(wpn, auto_attack_target, EQ::invslot::slotPrimary);
 				TriggerDefensiveProcs(auto_attack_target, EQ::invslot::slotPrimary, false);
 
+				OnWeaponSwing(EQ::invslot::slotPrimary);
 				DoAttackRounds(auto_attack_target, EQ::invslot::slotPrimary);
 
 				if (TryDoubleMeleeRoundEffect()) {
@@ -456,11 +457,11 @@ bool Client::Process() {
 		if (GetClass() == Class::Warrior || GetClass() == Class::Berserker) {
 			if (!dead && !IsBerserk() && GetHPRatio() < RuleI(Combat, BerserkerFrenzyStart)) {
 				entity_list.MessageCloseString(this, false, 200, 0, BERSERK_START, GetName());
-				berserk = true;
+				SetBerserk(true);
 			}
 			if (IsBerserk() && GetHPRatio() > RuleI(Combat, BerserkerFrenzyEnd)) {
 				entity_list.MessageCloseString(this, false, 200, 0, BERSERK_END, GetName());
-				berserk = false;
+				SetBerserk(false);
 			}
 		}
 
@@ -482,6 +483,7 @@ bool Client::Process() {
 			}
 			else if (auto_attack_target->GetHP() > -10 && IsAttackAllowed(auto_attack_target)) {
 				CheckIncreaseSkill(EQ::skills::SkillDualWield, auto_attack_target, -10);
+				OnWeaponSwing(EQ::invslot::slotSecondary);
 				if (CheckDualWield()) {
 					EQ::ItemInstance *wpn = GetInv().GetItem(EQ::invslot::slotSecondary);
 					TryCombatProcs(wpn, auto_attack_target, EQ::invslot::slotSecondary);
