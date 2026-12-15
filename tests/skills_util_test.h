@@ -37,6 +37,8 @@ public:
 		TEST_ADD(SkillsUtilsTest::GetSpellLevelBonus);
 		TEST_ADD(SkillsUtilsTest::GetResistantDisciplineValue);
 		TEST_ADD(SkillsUtilsTest::GetDisciplineReuseTime);
+		TEST_ADD(SkillsUtilsTest::GetEraMana);
+		TEST_ADD(SkillsUtilsTest::GetHandToHandDelay);
 	}
 
 	~SkillsUtilsTest() {
@@ -99,6 +101,36 @@ public:
 		TEST_ASSERT(::GetResistantDisciplineValue(Class::Rogue, 50) == 10);
 		TEST_ASSERT(::GetResistantDisciplineValue(Class::Monk, 60) == 10);
 		TEST_ASSERT(::GetResistantDisciplineValue(Class::Paladin, 51) == 10);
+	}
+
+	void GetEraMana() {
+		TEST_ASSERT(GetEraBaseMana(Class::Cleric, 60, 200) == 2475);
+		TEST_ASSERT(GetEraBaseMana(Class::Cleric, 60, 255) == 2475); // nothing above 200
+		TEST_ASSERT(GetEraBaseMana(Class::Wizard, 60, 150) == 1912);
+		TEST_ASSERT(GetEraBaseMana(Class::Druid, 10, 100) == 225);
+		TEST_ASSERT(GetEraBaseMana(Class::ShadowKnight, 60, 200) == 2475);
+		TEST_ASSERT(GetEraBaseMana(Class::Paladin, 8, 100) == 0);
+		TEST_ASSERT(GetEraBaseMana(Class::Ranger, 9, 100) == 202);
+		TEST_ASSERT(GetEraBaseMana(Class::Bard, 1, 100) == 22);
+		TEST_ASSERT(GetEraBaseMana(Class::Warrior, 60, 200) == 0);
+		TEST_ASSERT(GetEraBaseMana(Class::Monk, 60, 200) == 0);
+		TEST_ASSERT(GetEraBaseMana(Class::Rogue, 60, 200) == 0);
+
+		TEST_ASSERT(GetEraMaxMana(2475, 1000) == 3475);
+		TEST_ASSERT(GetEraMaxMana(2475, 1500) == 2475 + 1237); // half of the base
+		TEST_ASSERT(GetEraMaxMana(2475, -100) == 2375);
+		TEST_ASSERT(GetEraMaxMana(0, 100) == 0);
+	}
+
+	void GetHandToHandDelay() {
+		TEST_ASSERT(GetHandToHandDelayForLevel(Class::Warrior, false, 60) == 35);
+		TEST_ASSERT(GetHandToHandDelayForLevel(Class::Monk, false, 1) == 35);
+		TEST_ASSERT(GetHandToHandDelayForLevel(Class::Monk, false, 28) == 34);
+		TEST_ASSERT(GetHandToHandDelayForLevel(Class::Monk, false, 50) == 29);
+		TEST_ASSERT(GetHandToHandDelayForLevel(Class::Monk, false, 60) == 26);
+		TEST_ASSERT(GetHandToHandDelayForLevel(Class::Monk, true, 30) == 34);
+		TEST_ASSERT(GetHandToHandDelayForLevel(Class::Monk, true, 60) == 29);
+		TEST_ASSERT(GetHandToHandDelayForLevel(Class::Beastlord, false, 60) == 28);
 	}
 
 	void GetDisciplineReuseTime() {

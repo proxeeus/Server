@@ -756,7 +756,10 @@ int32 Client::GetRawItemAC()
 
 int64 Client::CalcMaxMana()
 {
-	if (IsIntelligenceCasterClass() || IsWisdomCasterClass()) {
+	if (ClientVersion() == EQ::versions::ClientVersion::Trilogy) {
+		// The client works this out for itself and cuts its mana bar there
+		max_mana = GetEraMaxMana(CalcBaseMana(), itembonuses.Mana + spellbonuses.Mana + aabonuses.Mana);
+	} else if (IsIntelligenceCasterClass() || IsWisdomCasterClass()) {
 		max_mana = (
 			CalcBaseMana() +
 			itembonuses.Mana +
@@ -790,6 +793,10 @@ int64 Client::CalcMaxMana()
 
 int64 Client::CalcBaseMana()
 {
+	if (ClientVersion() == EQ::versions::ClientVersion::Trilogy) {
+		return GetEraBaseMana(GetClass(), GetLevel(), IsIntelligenceCasterClass() ? GetINT() : GetWIS());
+	}
+
 	int   ConvertedWisInt = 0;
 	int   MindLesserFactor, MindFactor;
 	int   WisInt          = 0;

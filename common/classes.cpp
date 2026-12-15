@@ -19,6 +19,7 @@
 #include "../common/global_define.h"
 #include "../common/classes.h"
 #include "data_verification.h"
+#include <algorithm>
 
 const char *GetClassIDName(uint8 class_id, uint8 level)
 {
@@ -621,4 +622,56 @@ const std::string GetPlayerClassAbbreviation(uint8 class_id)
 
 bool IsPlayerClass(uint8 class_id) {
 	return EQ::ValueWithin(class_id, Class::Warrior, Class::Berserker);
+}
+
+int GetEraBaseMana(uint8 class_id, uint8 level, int wis_or_int)
+{
+	switch (class_id) {
+		case Class::Warrior:
+		case Class::Monk:
+		case Class::Rogue:
+		case Class::Berserker:
+			return 0;
+		case Class::Paladin:
+		case Class::Ranger:
+		case Class::ShadowKnight:
+		case Class::Beastlord:
+			if (level < 9) {
+				return 0;
+			}
+			break;
+		default:
+			if (!IsPlayerClass(class_id)) {
+				return 0;
+			}
+	}
+
+	int stat = std::min(wis_or_int, 200);
+	if (stat > 100) {
+		stat += (stat - 100) * 3 / 2;
+	}
+
+	const int from_level = level * 15;
+	return from_level + from_level * stat / 200;
+}
+
+int GetEraMaxMana(int base_mana, int extra_mana)
+{
+	return base_mana + std::min(extra_mana, base_mana / 2);
+}
+
+int GetHandToHandDelayForLevel(uint8 class_id, bool is_iksar, uint8 level)
+{
+	int levels_per_step = 0;
+	if (class_id == Class::Monk) {
+		levels_per_step = is_iksar ? 6 : 4;
+	} else if (class_id == Class::Beastlord) {
+		levels_per_step = 5;
+	}
+
+	if (!levels_per_step || level < 27) {
+		return 35;
+	}
+
+	return 35 - std::min(10, (level - 24) / levels_per_step);
 }

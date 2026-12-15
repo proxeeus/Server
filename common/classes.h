@@ -155,4 +155,15 @@ bool IsLeatherClass(uint8 class_id);
 bool IsClothClass(uint8 class_id);
 uint8 ClassArmorType(uint8 class_id);
 
+// Mana from level and WIS or INT as v29c counts it (eqgame.exe 0x419bca).  Nothing is gained
+// above 200.  Paladins, rangers, shadow knights and beastlords have none before level 9.
+int GetEraBaseMana(uint8 class_id, uint8 level, int wis_or_int);
+
+// Maximum mana: items and mana spells together add at most half of the base mana.
+int GetEraMaxMana(int base_mana, int extra_mana);
+
+// Delay of bare hands in tenths of a second (eqgame.exe 0x4b326a): 35, and from level 27 less
+// for monks and beastlords.  Monk epic fists are the caller's to handle.
+int GetHandToHandDelayForLevel(uint8 class_id, bool is_iksar, uint8 level);
+
 #endif
