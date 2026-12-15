@@ -156,6 +156,31 @@ int32 EQ::skills::GetBaseDamage(SkillType skill)
 	}
 }
 
+int32 EQ::skills::GetSpecialAttackDamage(SkillType skill, uint16 skill_level)
+{
+	switch (skill) {
+		case SkillBash:
+		case SkillKick:
+		case SkillRoundKick:
+		case SkillFlyingKick:
+		case SkillDragonPunch:
+		case SkillEagleStrike:
+		case SkillTigerClaw:
+			break;
+		default:
+			return 0;
+	}
+
+	int32 damage = GetBaseDamage(skill);
+	for (const uint16 step : {25, 75, 125, 175}) {
+		if (skill_level >= step) {
+			damage++;
+		}
+	}
+
+	return damage;
+}
+
 const std::map<EQ::skills::SkillType, std::string>& EQ::skills::GetSkillTypeMap()
 {
 	static const std::map<SkillType, std::string> skill_type_map = {

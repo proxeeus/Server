@@ -7494,18 +7494,6 @@ int Bot::GetBaseSkillDamage(EQ::skills::SkillType skill, Mob *target)
 	int base = EQ::skills::GetBaseDamage(skill);
 	auto skill_level = GetSkill(skill);
 	switch (skill) {
-	case EQ::skills::SkillDragonPunch:
-	case EQ::skills::SkillEagleStrike:
-	case EQ::skills::SkillTigerClaw:
-		if (skill_level >= 25)
-			base++;
-		if (skill_level >= 75)
-			base++;
-		if (skill_level >= 125)
-			base++;
-		if (skill_level >= 175)
-			base++;
-		return base;
 	case EQ::skills::SkillFrenzy:
 		if (GetBotItem(EQ::invslot::slotPrimary)) {
 			if (GetLevel() > 15)
@@ -7520,40 +7508,6 @@ int Bot::GetBaseSkillDamage(EQ::skills::SkillType skill, Mob *target)
 				base++;
 		}
 		return base;
-	case EQ::skills::SkillFlyingKick: {
-		float skill_bonus = skill_level / 9.0f;
-		float ac_bonus = 0.0f;
-		auto inst = GetBotItem(EQ::invslot::slotFeet);
-		if (inst)
-			ac_bonus = inst->GetItemArmorClass(true) / 25.0f;
-		if (ac_bonus > skill_bonus)
-			ac_bonus = skill_bonus;
-		return static_cast<int>(ac_bonus + skill_bonus);
-	}
-	case EQ::skills::SkillKick: {
-		float skill_bonus = skill_level / 10.0f;
-		float ac_bonus = 0.0f;
-		auto inst = GetBotItem(EQ::invslot::slotFeet);
-		if (inst)
-			ac_bonus = inst->GetItemArmorClass(true) / 25.0f;
-		if (ac_bonus > skill_bonus)
-			ac_bonus = skill_bonus;
-		return static_cast<int>(ac_bonus + skill_bonus);
-	}
-	case EQ::skills::SkillBash: {
-		float skill_bonus = skill_level / 10.0f;
-		float ac_bonus = 0.0f;
-		const EQ::ItemInstance *inst = nullptr;
-		if (HasShieldEquipped())
-			inst = GetBotItem(EQ::invslot::slotSecondary);
-		else if (HasTwoHanderEquipped())
-			inst = GetBotItem(EQ::invslot::slotPrimary);
-		if (inst)
-			ac_bonus = inst->GetItemArmorClass(true) / 25.0f;
-		if (ac_bonus > skill_bonus)
-			ac_bonus = skill_bonus;
-		return static_cast<int>(ac_bonus + skill_bonus);
-	}
 	case EQ::skills::SkillBackstab: {
 		float skill_bonus = static_cast<float>(skill_level) * 0.02f;
 		auto inst = GetBotItem(EQ::invslot::slotPrimary);
@@ -7571,7 +7525,8 @@ int Bot::GetBaseSkillDamage(EQ::skills::SkillType skill, Mob *target)
 		return static_cast<int>(static_cast<float>(base) * (skill_bonus + 2.0f));
 	}
 	default:
-		return 0;
+		// Kicks, bash and monk strikes: the same values as a player
+		return Mob::GetBaseSkillDamage(skill, target);
 	}
 }
 
@@ -7765,7 +7720,7 @@ void Bot::DoClassAttacks(Mob *target, bool IsRiposte) {
 					knightattack_timer.Start(60000);
 					break;
 				}
-				// The player's Harm Touch (88: magic, resist adjust +25), not the
+				// The player's Harm Touch (88: magic, resist adjust -200), not the
 				// NPC one (929, resist adjust -300), which no mob ever resisted.
 				if (CastSpell(SPELL_HARM_TOUCH, target->GetID())) {
 					SetBucket(kKnightReuseBucket, "1", std::to_string(HarmTouchReuseTime));
@@ -10941,7 +10896,11 @@ bool Bot::UseDiscipline(uint32 spell_id, uint32 target) {
 	if (spell.recast_time > 0) {
 		if (CheckDisciplineReuseTimer(spell_id)) {
 			if (spells[spell_id].timer_id > 0) {
-				SetDisciplineReuseTimer(spell_id);
+				// One minute less per level above the one it is learned at, as for a player
+				SetDisciplineReuseTimer(
+					spell_id,
+					GetDisciplineReuseTime(CalcSpellRecastTimer(spell_id) / 1000, GetLevel(), level_to_use) * 1000
+				);
 			}
 		} else {
 			uint32 remaining_time = (GetDisciplineReuseRemainingTime(spell_id) / 1000);

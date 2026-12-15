@@ -29,6 +29,7 @@
 #include "worldserver.h"
 #include "zonedb.h"
 #include "position.h"
+#include "trilogy_zone.h"
 
 float Mob::GetActSpellRange(uint16 spell_id, float range)
 {
@@ -103,10 +104,6 @@ int64 Mob::GetActSpellDamage(uint16 spell_id, int64 value, Mob* target) {
 			value = base_value*ratio/100;
 
 			if (RuleB(Spells, UseClassicHarmTouchDamage)) {
-				// Need to scale HT damage differently after level 40! It no longer scales by the constant value in the spell file. It scales differently, instead of 10 more damage per level, it does 30 more damage per level. So we multiply the level minus 40 times 20 if they are over level 40.
-				if (IsHarmTouchSpell(spell_id) && GetLevel() > 40) {
-					value -= (GetLevel() - 40) * 20;
-				}
 
 				//This adds the extra damage from the AA Unholy Touch, 450 per level to the AA Improved Harm TOuch.
 				if (spell_id == SPELL_IMP_HARM_TOUCH && IsOfClientBotMerc()) { //Improved Harm Touch
@@ -933,6 +930,9 @@ bool Client::UseDiscipline(uint32 spell_id, uint32 target) {
 
 	if (spell.recast_time > 0) {
 		uint32 reduced_recast = spell.recast_time / 1000;
+		if (TrilogyEraDisciplineLevel(GetClass(), spell_id) != 255) {
+			reduced_recast = GetDisciplineReuseTime(reduced_recast, GetLevel(), level_to_use);
+		}
 		auto focus = GetFocusEffect(focusReduceRecastTime, spell_id);
 		// do stupid stuff because custom servers.
 		// we really should be able to just do the -= focus but since custom servers could have shorter reuse timers

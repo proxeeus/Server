@@ -30,6 +30,7 @@
 #include "pets.h"
 #include "zonedb.h"
 
+#include <cctype>
 #include <string>
 
 #include "bot.h"
@@ -84,6 +85,37 @@ void Mob::MakePet(uint16 spell_id, const char* pettype, const char *petname) {
 	MakePoweredPet(spell_id, pettype, -1, petname);
 }
 
+// Classic pets have a level range, and the level is drawn when they are summoned.  For a pet,
+// npc_types.level..maxlevel is that range, hp and the damage are those of the lowest level, and
+// scalerate is the health one level adds; maximum damage goes up by 2 a level and minimum by 1.
+//
+// The draw comes from the pet's name, which is random, and not from the dice: zoning makes the
+// pet again under its saved name, and it has to come back at the level it had.
+static void RollPetLevel(NPCType *npc_type, float hp_per_level)
+{
+	if (npc_type->maxlevel <= npc_type->level) {
+		return;
+	}
+
+	uint32 hash = 2166136261u; // FNV-1a
+	for (const char *c = npc_type->name; *c; ++c) {
+		if (isalpha(static_cast<unsigned char>(*c))) { // not the digits that make it unique
+			hash = (hash ^ static_cast<unsigned char>(*c)) * 16777619u;
+		}
+	}
+
+	const int levels = (hash >> 8) % (npc_type->maxlevel - npc_type->level + 1);
+
+	npc_type->level      += levels;
+	npc_type->max_hp     += static_cast<int64>(levels * hp_per_level);
+	npc_type->current_hp  = npc_type->max_hp;
+	npc_type->max_dmg    += levels * 2;
+	npc_type->min_dmg    += levels;
+
+	// Done here: NPC::LevelScale would roll again
+	npc_type->maxlevel = 0;
+}
+
 // Split from the basic MakePet to allow backward compatiblity with existing code while also
 // making it possible for petpower to be retained without the focus item having to
 // stay equipped when the character zones. petpower of -1 means that the currently equipped petfocus
@@ -129,9 +161,14 @@ void Mob::MakePoweredPet(uint16 spell_id, const char* pettype, int16 petpower,
 	auto npc_type = new NPCType;
 	memcpy(npc_type, base, sizeof(NPCType));
 
+	// What a pet's level roll adds per level (see RollPetLevel)
+	float hp_per_level = npc_type->scalerate;
+
 	// If pet power is set to -1 in the DB, use stat scaling
 	if ((IsClient() || IsBot()) && record.petpower == -1)
 	{
+		hp_per_level *= 1 + (act_power / 100.0f);
+
 		float scale_power = (float)act_power / 100.0f;
 		if(scale_power > 0)
 		{
@@ -203,6 +240,8 @@ void Mob::MakePoweredPet(uint16 spell_id, const char* pettype, int16 petpower,
 		npc_type->name[25] = '\0';
 		strcat(npc_type->name, "`s_pet");
 	}
+
+	RollPetLevel(npc_type, hp_per_level);
 
 	// Beastlord Pets
 	if (record.petnaming == 2) {

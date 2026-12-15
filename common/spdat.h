@@ -216,6 +216,7 @@
 
 // discipline IDs.
 #define DISC_UNHOLY_AURA 4520
+#define DISC_RESISTANT 4585
 
 //spellgroup ids
 #define SPELLGROUP_FRENZIED_BURNOUT 2754
@@ -1551,6 +1552,17 @@ bool IsDamageSpell(uint16 spell_id);
 bool IsFearSpell(uint16 spell_id);
 bool IsCureSpell(uint16 spell_id);
 bool IsHarmTouchSpell(uint16 spell_id);
+
+// Extra effect of three spells above a caster level, which v29c adds in code because the spell
+// file has no field for it (eqgame.exe 0x420505).  Signed like the spell: damage is negative.
+int GetSpellLevelBonus(uint16 spell_id, int caster_level);
+
+// Resistance from the Resistant discipline, which depends on the class.
+int GetResistantDisciplineValue(uint8 class_id, int level);
+
+// Reuse time in seconds of a classic discipline: one minute less per level above the one it is
+// learned at, but never less than 4 minutes.
+uint32 GetDisciplineReuseTime(uint32 reuse_seconds, uint8 level, uint8 learned_level);
 int GetSpellEffectIndex(uint16 spell_id, int effect_id);
 uint8 GetSpellMinimumLevel(uint16 spell_id);
 uint8 GetSpellLevel(uint16 spell_id, uint8 class_id);

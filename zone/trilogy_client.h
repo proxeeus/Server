@@ -190,6 +190,40 @@ public:
 	// which is why this is not IsStarved().
 	bool IsEraFed() const { return m_pp.hunger_level > 0 && m_pp.thirst_level > 0; }
 
+	// ==== Stamina bar, berserk strength, carried weight ====
+	//
+	// The client runs its own copy of the bar and takes ours every time
+	// ZN_OP_Stamina arrives, so both sides follow the same rules:
+	//   swing (0x4b3500)  fists or a weapon under 2.6 lb +1 one time in 3, up to
+	//                     5.0 lb +1 one time in 2, up to 10.0 lb +1, heavier +2
+	//   jump  (0x4d6ac5)  +10; the client refuses to jump at 90 or more
+	//   6 s tick (0x480a94)  +1 hungry or thirsty, +1 running, +1 in water;
+	//                     -10 when nothing changed it since the last tick
+	//   stamina spells (effect 24)  by their value
+	// Fatigue at or over the player's STA costs up to 10 STR, AGI and DEX
+	// (0x41b9e0).
+	static constexpr uint64_t kEraTickMs = 6000;
+
+	void AddFatigue(int amount) override;
+	int  GetFatigueStatPenalty() const override;
+	void OnWeaponSwing(int16 slot_id) override;
+	int  GetFatigue() const { return m_fatigue; }
+
+	// Runs every kEraTickMs from TrilogyZoneServer::Tick: the fatigue tick, and
+	// stats and AC again when the carried weight has changed.
+	void ProcessEraTick();
+
+	// Tells the client too: 0xa921 / 0xaa21 switch its own berserk strength and
+	// to-hit bonus (client packet cases 0x21a9 / 0x21aa).
+	void SetBerserk(bool is_berserk) override;
+
+	// The base version adds up m_inv, where bags and general slots are stale for
+	// Trilogy (HandleMoveItem writes the database only), so a monk kept a weight
+	// penalty, or lost none, until zoning.  This one reads the database, at most
+	// once per tick.  Same sum as the client (0x41bc98): a stack counts once, a
+	// bag lightens its contents, 40 coins weigh a pound, less in a coin purse.
+	uint32 CalcCurrentWeight() override;
+
 	// Meditation gate (override) — pre-Luclin, meditating IS having the spell
 	// book open, and the book only stops being required at level 35.  Below that
 	// a seated caster who has not opened the book gets the plain seated tick, not
@@ -1151,6 +1185,12 @@ private:
 		bool                  reliable;     // false → a bystander event, sent without ARQ
 	};
 	std::deque<PendingCombatPacket> m_pending_combat_q;
+
+	int      m_fatigue              = 0;
+	int      m_fatigue_at_last_tick = 0;
+	uint32   m_applied_pounds       = 0;   // weight the current stats were made with
+	uint32   m_carried_weight       = 0;   // tenths of a pound
+	uint64_t m_carried_weight_ms    = 0;   // 0 = never read
 
 	// Per-window combat send counters, printed with the BW diag line
 	// (TakeCombatStats) so reliable/unreliable and the drops can be compared.

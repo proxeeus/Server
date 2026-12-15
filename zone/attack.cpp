@@ -6042,7 +6042,7 @@ bool Mob::HasDied() {
 const DamageTable &Mob::GetDamageTable() const
 {
 	static const DamageTable dmg_table[] = {
-		{ 210, 49, 105 }, // 1-50
+		{ 210, 49,  80 }, // 1-50
 		{ 245, 35,  80 }, // 51
 		{ 245, 35,  80 }, // 52
 		{ 245, 35,  80 }, // 53
@@ -6101,7 +6101,7 @@ const DamageTable &Mob::GetDamageTable() const
 	};
 
 	static const DamageTable mnk_table[] = {
-		{ 220, 45, 100 }, // 1-50
+		{ 220, 45,  80 }, // 1-50
 		{ 245, 35,  80 }, // 51
 		{ 245, 35,  80 }, // 52
 		{ 245, 35,  80 }, // 53
@@ -6249,7 +6249,7 @@ void Mob::ApplyDamageTable(DamageHitInfo &hit)
 		return;
 	}
 
-	// this was parsed, but we do see the min of 10 and the normal minus factor is 105, so makes sense
+	// this was parsed, but we do see the min of 10 and the normal minus factor is 80 below 51
 	if (hit.offense < 115)
 		return;
 
@@ -6694,7 +6694,9 @@ void Mob::CommonOutgoingHitSuccess(Mob* defender, DamageHitInfo &hit, ExtraAttac
 	int min_mod = hit.base_damage * GetMeleeMinDamageMod_SE(hit.skill) / 100;
 	if (hit.skill == EQ::skills::SkillBackstab) {
 		extra_mincap = GetLevel() < 7 ? 7 : GetLevel();
-		if (GetLevel() >= 60)
+		if (IsOfClientBot())
+			extra_mincap = GetLevel() > 50 ? GetLevel() * 3 / 2 : 0;
+		else if (GetLevel() >= 60)
 			extra_mincap = GetLevel() * 2;
 		else if (GetLevel() > 50)
 			extra_mincap = GetLevel() * 3 / 2;

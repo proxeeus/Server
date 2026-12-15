@@ -488,7 +488,7 @@ private:
 		};
 		std::deque<PendingArq> resend_queue;
 
-		// Stamina refresh — OP_Stamina (0x5721) sent every 5s to prevent endurance depletion
+		// Last 6 s tick — TrilogyClient::ProcessEraTick, then OP_Stamina (0x5721)
 		uint64_t    last_stamina_ms   = 0;
 
 		// Outbound bandwidth accounting (BWDiag).  SendApp accumulates every wire
