@@ -3069,7 +3069,9 @@ bool NPC::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::SkillTy
 			if (killer_mob->GetOwner() != 0 && killer_mob->GetOwner()->IsClient())
 				killer_mob = killer_mob->GetOwner();
 
-			if (killer->IsClient() && !killer->CastToClient()->GetGM()) {
+			// killer (GetHateDamageTop) is null when nothing on the hate list did damage,
+			// e.g. a player bot NPC killed by an NPC's DoT tick: Skyfire crash 2026-12-18.
+			if (killer && killer->IsClient() && !killer->CastToClient()->GetGM()) {
 				CheckTrivialMinMaxLevelDrop(killer);
 			}
 		}
