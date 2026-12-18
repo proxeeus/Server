@@ -95,9 +95,6 @@ constexpr uint32 kMezClaimMs       = 4000;  // one mez cast in the air per add
 constexpr float  kCampRadius       = 50.0f; // leader within this of camp = in camp
 constexpr float  kCampArriveRadius = 60.0f; // a pulled mob this close has arrived
 constexpr float  kCampHoldRadius   = 100.0f; // with a camp, the raid fights nothing further out (Rebuild, out_of_camp)
-constexpr uint32 kCampGraceMs      = 60000; // still walking, far off (kCampLeaveRadius) this long, no fight = travelling: no camp
-constexpr float  kCampLeaveRadius  = 300.0f; // ...that far from camp
-constexpr uint32 kCampAwayMs       = 180000; // or out of camp at all this long, no fight
 constexpr uint32 kPullRescueMs     = 8000;  // a pull this long has gone wrong
 constexpr float  kPullRescueHPRatio   = 80.0f; // ...or the puller is under this
 constexpr float  kPullRescueDamagePct = 1.0f;  // ...or losing over this % of health a second
@@ -122,10 +119,8 @@ constexpr float  kPullRadiusMin      = 100.0f;
 constexpr float  kPullRadiusMax      = 1000.0f;
 constexpr float  kAutoPullMaxZ       = 60.0f;  // ...on about the same floor (without a navmesh)
 constexpr float  kFixedCampRadius    = 100.0f; // auto-pull: the leader within this of camp
-constexpr uint32 kCampSettleMs       = 20000;  // ...idle there this long: the camp has settled, the bots pull
-constexpr float  kCampFollowRadius   = 150.0f; // an implicit camp follows a leader who stops at least this far off
 constexpr uint32 kPullAuditMs        = 180000; // [PullAudit] summary this often
-constexpr uint32 kPullStallMs        = 30000;  // settled, idle, nothing pulled this long: a STALL line
+constexpr uint32 kPullStallMs        = 30000;  // idle at camp, nothing pulled this long: a STALL line
 constexpr float  kWalkSlack          = 1.5f;   // a mob may be this much further by its route than the radius
 constexpr uint32 kWalkCacheMs        = 30000;  // a route from camp measured again after this
 constexpr float  kAutoPullSocialDist = 35.0f;  // same-faction idle mobs this close come along
@@ -950,7 +945,8 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 	};
 	// With a camp, the raid fights at camp, nowhere else. A mob further out is
 	// not its fight -- whoever of ours it has on its list -- unless the player
-	// is swinging at it out there (then the camp goes to that fight, below).
+	// is swinging at it out there (then the bots go and help, below; the camp
+	// stays where it was set).
 	// The player's target is what they ^pull, and a bot of theirs taken by
 	// it anywhere puts the player on its list (Mob::AddToHateList adds a
 	// bot's owner): "Ralban is fighting it", and the whole raid ran out to
@@ -1167,83 +1163,19 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 	if (leader && IsAlive(leader)) {
 		const glm::vec3 lpos(leader->GetPosition());
 
-		// The first fight at a spot makes it camp.
-		if (!p.camp_set && assist && !old_assist) {
-			p.camp_set     = true;
-			p.camp         = lpos;
-			p.camp_left_ms = 0;
-			p.pull_active  = false;
-			LogInfo("[BotTactics] unit [{:#x}] camp made at [{:.0f}, {:.0f}, {:.0f}]", p.key, lpos.x, lpos.y, lpos.z);
-
-			// Auto-pull is opt-in and nothing said so: tell the player once.
-			if (!p.camp_hint_given && !(ov && ov->auto_pull) && leader->IsClient()) {
-				p.camp_hint_given = true;
-				leader->Message(Chat::Yellow, "Your bots made camp here and wait for you to pull. Target a mob and ^pull to send a monk for it; ^setcamp then ^pull auto to let them pull on their own.");
-			}
-		}
-
+		// A camp is only ever the one the player set with ^setcamp: the
+		// plan never makes, moves or breaks one (the user, 2026-12-18: every
+		// fight while roaming made a camp, and the bots stayed behind at it
+		// until ^setcamp clear -- after every rat). With no camp the bots
+		// follow the player and fight where the player fights.
 		if (p.camp_set) {
 			const bool leader_in_camp = DistanceSquaredNoZ(lpos, p.camp) <= kCampRadius * kCampRadius;
-
-			// A pull out there: the camp stays where the puller is bringing it.
-			// It moved with the player mid-pull, and the raid walked off while a
-			// monk had the Protectors of Zek on it (Kael 2026-10-24).
-			bool pull_out = !p.pull_queue.empty();
-			for (Mob* m : mobs) {
-				if (m->IsBot() && IsAlive(m)) {
-					Bot* b = m->CastToBot();
-					pull_out = pull_out || b->IsFDPulling() || b->GetPullingFlag() || b->GetReturningFlag();
-				}
-			}
 
 			if (!assist) {
 				p.pull_active     = false;
 				p.pull_arrived_id = 0;
-
-				// Stopped somewhere else, out of a fight: the camp comes along.
-				// Clearing toward a boss room is walk on, stop, the bots pull
-				// what is around, walk on -- nothing typed. Only a camp that
-				// a fight made moves like this, so a stop in town is no camp.
-				const bool fighting = leader->IsClient() && leader->CastToClient()->AutoAttackEnabled();
-				if (fighting || DistanceSquaredNoZ(lpos, p.leader_still_pos) > 3.0f * 3.0f) {
-					p.leader_still_pos      = lpos;
-					p.leader_still_since_ms = now;
-				}
-				const bool stopped = p.leader_still_since_ms && now - p.leader_still_since_ms >= kCampSettleMs;
-
-				if (leader_in_camp) {
-					p.camp_left_ms = 0;
-				}
-				else if (stopped && !p.camp_fixed && !pull_out && DistanceSquaredNoZ(lpos, p.camp) > kCampFollowRadius * kCampFollowRadius) {
-					p.camp         = lpos;
-					p.camp_left_ms = 0;
-					p.walk_from_camp.clear();
-					p.autopull_idle_said = false;
-					LogInfo("[BotTactics] unit [{:#x}] camp moves with [{}] to [{:.0f}, {:.0f}, {:.0f}] (stopped there)",
-						p.key, leader->GetCleanName(), lpos.x, lpos.y, lpos.z);
-				}
-				else if (!p.camp_left_ms) {
-					p.camp_left_ms = now;
-				}
-				else if (
-					!p.camp_fixed && (
-						(now - p.camp_left_ms > kCampGraceMs && DistanceSquaredNoZ(lpos, p.camp) > kCampLeaveRadius * kCampLeaveRadius) ||
-						now - p.camp_left_ms > kCampAwayMs
-					)
-				) {
-					// Gone for good: far off, or out of camp for minutes with
-					// nothing to show for it. Walking out to look, or to pull,
-					// is not leaving: it broke camp 10 s after the leader
-					// stepped out, so nothing was ever pulled. (A camp the
-					// player fixed with ^setcamp stays.)
-					LogInfo("[BotTactics] unit [{:#x}] camp broken: [{}] moved on", p.key, leader->GetCleanName());
-					p.camp_set     = false;
-					p.camp_left_ms = 0;
-				}
 			}
 			else {
-				p.camp_left_ms = 0;
-
 				// The leader is out there fighting and the mob is not here
 				// yet: a pull. The camp waits for it.
 				const bool mob_in_camp = DistanceSquaredNoZ(glm::vec3(assist->GetPosition()), p.camp) <= kCampArriveRadius * kCampArriveRadius;
@@ -1281,23 +1213,17 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 
 				// Nor is one standing there swinging at it: a puller brings the
 				// mob home, a leader in melee with it is fighting where they
-				// met. That fight is the camp now. Before this, a player who
-				// roamed and engaged anything out of the old camp froze the
-				// whole unit -- main tank included -- at the old spot, and only
-				// the pets went (Kael 2026-10-23: 13 "holding camp", 9 fights
-				// the tank never touched).
+				// met. Before this, a player who roamed and engaged anything out
+				// of the camp froze the whole unit -- main tank included -- at
+				// the camp, and only the pets went (Kael 2026-10-23: 13
+				// "holding camp", 9 fights the tank never touched).
 				const bool leader_fighting = !leader_charmed &&
 					leader->IsClient() && leader->CastToClient()->AutoAttackEnabled() &&
 					DistanceSquaredNoZ(lpos, glm::vec3(assist->GetPosition())) <= kLeaderMeleeRadius * kLeaderMeleeRadius;
 				if (leader_fighting && !leader_in_camp && !mob_in_camp) {
-					// The bots go and help either way; a fixed camp is where
-					// they come back to after.
+					// The bots go and help; the camp stays where it was set,
+					// and they come back to it after.
 					p.pull_arrived_id = assist->GetID();
-					if (!p.camp_fixed) {
-						p.camp = lpos;
-						LogInfo("[BotTactics] unit [{:#x}] camp moves to [{}]'s fight with [{}] at [{:.0f}, {:.0f}, {:.0f}]",
-							p.key, leader->GetCleanName(), assist->GetCleanName(), lpos.x, lpos.y, lpos.z);
-					}
 				}
 
 				bool pull = !leader_in_camp && !mob_in_camp && !leader_helpless && !leader_fighting &&
@@ -1319,15 +1245,9 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 						p.DamagePct(leader->GetID()) > kPullRescueDamagePct
 					)
 				) {
-					LogInfo("[BotTactics] unit [{:#x}] pull of [{}] went wrong: going to help{}", p.key, assist->GetCleanName(),
-						p.camp_fixed ? "" : ", camp broken");
+					LogInfo("[BotTactics] unit [{:#x}] pull of [{}] went wrong: going to help", p.key, assist->GetCleanName());
 					pull = false;
-					if (!p.camp_fixed) {
-						p.camp_set = false;
-					}
-					else {
-						p.pull_arrived_id = assist->GetID(); // fought where it is; the camp stays
-					}
+					p.pull_arrived_id = assist->GetID(); // fought where it is; the camp stays
 				}
 				else if (!pull && p.pull_active) {
 					// Arrived: this mob is the camp's fight from now on. Without
@@ -2072,9 +1992,7 @@ void BotTactics::AutoPull(BotTacticsPlan& p, Raid* raid, const std::vector<Mob*>
 	// ---- the leader, read from their play ----
 
 	// Idle at camp: in it, standing still, not fighting, looting or trading.
-	// The camp is where they fought and stayed; it settles after a while of
-	// that, and then the bots pull -- nothing to type (no ^setcamp, no
-	// ^pull auto: 2026-10-24, "I only stood back and pushed buttons").
+	// The camp is the one the player set with ^setcamp; the plan makes none.
 	const glm::vec3 lpos(leader->GetPosition());
 	const bool      in_camp = p.camp_set && DistanceSquaredNoZ(lpos, p.camp) <= kFixedCampRadius * kFixedCampRadius;
 	const bool      moved   = DistanceSquaredNoZ(lpos, p.leader_last_pos) > 3.0f * 3.0f;
@@ -2090,15 +2008,7 @@ void BotTactics::AutoPull(BotTacticsPlan& p, Raid* raid, const std::vector<Mob*>
 			busy = e.second && e.second->IsBeingLootedBy(lc);
 		}
 	}
-	if (!in_camp || busy || p.assist_target_id) {
-		p.leader_idle_since_ms = 0;
-	}
-	else if (!p.leader_idle_since_ms) {
-		p.leader_idle_since_ms = now;
-	}
-	const bool settled = p.camp_fixed || (p.leader_idle_since_ms && now - p.leader_idle_since_ms >= kCampSettleMs);
-
-	// [PullAudit]: idle, settled and at camp with nothing on the way, yet no
+	// [PullAudit]: idle at camp with nothing on the way, yet no
 	// pull -- said with the reason, so "they just stood there" is never
 	// silent. A summary every few minutes.
 	if (!p.audit_started_ms) {
@@ -2112,7 +2022,7 @@ void BotTactics::AutoPull(BotTacticsPlan& p, Raid* raid, const std::vector<Mob*>
 		p.audit_failed       = 0;
 		p.audit_players_call.clear();
 	}
-	if (settled && in_camp && !busy && !p.assist_target_id && !p.autopull_puller_id && p.pull_queue.empty() && !p.autopull_held) {
+	if (in_camp && !busy && !p.assist_target_id && !p.autopull_puller_id && p.pull_queue.empty() && !p.autopull_held) {
 		if (!p.audit_ready_since_ms) {
 			p.audit_ready_since_ms = now;
 		}
@@ -2131,7 +2041,7 @@ void BotTactics::AutoPull(BotTacticsPlan& p, Raid* raid, const std::vector<Mob*>
 	}
 
 	if (!p.camp_set) {
-		waits("no camp yet (it is made where the leader fights and stays)");
+		waits("no camp (^setcamp makes one)");
 		return;
 	}
 	if (p.autopull_held) {
@@ -2151,10 +2061,6 @@ void BotTactics::AutoPull(BotTacticsPlan& p, Raid* raid, const std::vector<Mob*>
 	}
 	if (busy) {
 		waits(fmt::format("[{}] is busy (moving, fighting, looting or trading)", leader->GetCleanName()));
-		return;
-	}
-	if (!settled) {
-		waits("the camp is settling (the leader just got here)");
 		return;
 	}
 
@@ -2632,9 +2538,7 @@ bool BotTactics::SetFixedCamp(uint32 key, const glm::vec3& at)
 	}
 
 	p->camp_set     = true;
-	p->camp_fixed   = true;
 	p->camp         = at;
-	p->camp_left_ms = 0;
 	p->pull_active  = false;
 	p->walk_from_camp.clear(); // measured from the old spot
 	p->autopull_idle_said = false;
@@ -2649,9 +2553,8 @@ bool BotTactics::ClearFixedCamp(uint32 key)
 		return false;
 	}
 
-	p->camp_fixed = false;
-	p->camp_set   = false;
-	LogInfo("[BotTactics] unit [{:#x}] fixed camp cleared", key);
+	p->camp_set = false;
+	LogInfo("[BotTactics] unit [{:#x}] camp cleared", key);
 	return true;
 }
 
@@ -2740,9 +2643,9 @@ std::vector<std::string> BotTactics::DescribePulls(uint32 key)
 		return out;
 	}
 
-	out.emplace_back(p->camp_fixed ?
-		fmt::format("Camp: fixed at {:.0f}, {:.0f}, {:.0f} (^setcamp clear to let it follow you).", p->camp.x, p->camp.y, p->camp.z) :
-		std::string(p->camp_set ? "Camp: made by the first fight here; it follows you (^setcamp to fix it)." : "Camp: none (^setcamp to fix one here)."));
+	out.emplace_back(p->camp_set ?
+		fmt::format("Camp: at {:.0f}, {:.0f}, {:.0f} (^setcamp clear to have the bots follow you).", p->camp.x, p->camp.y, p->camp.z) :
+		std::string("Camp: none, the bots follow you (^setcamp to make one here)."));
 
 	for (uint16 id : p->members) {
 		Mob* m = entity_list.GetMob(id);
@@ -4239,7 +4142,7 @@ std::vector<std::string> BotTactics::Describe(uint32 key)
 		out.emplace_back(fmt::format("Auto-pull: on ({:.0f} around camp), {} is pulling {}.", pull_radius, NameOf(p->autopull_puller_id), NameOf(p->autopull_target_id)));
 	}
 	else {
-		out.emplace_back(fmt::format("Auto-pull: on ({:.0f} around camp){}.", pull_radius, p->camp_set ? "" : ", waiting for a camp (the first fight makes one)"));
+		out.emplace_back(fmt::format("Auto-pull: on ({:.0f} around camp){}.", pull_radius, p->camp_set ? "" : ", waiting for a camp (^setcamp makes one)"));
 	}
 
 	if (p->chain.empty()) {

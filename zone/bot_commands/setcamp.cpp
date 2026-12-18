@@ -2,12 +2,12 @@
 #include "../bot_tactics.h"
 #include "../raids.h"
 
-// ^setcamp -- the camp is where the player says, not where the first fight
-// happened, and it stays there: walking off, fighting elsewhere or a pull
-// going wrong no longer move or break it. Pulls (^pull) come back to it.
+// ^setcamp -- the only way a camp is made: the bots never make one on their
+// own. It stays where it was set: walking off, fighting elsewhere or a pull
+// going wrong never move or break it. Pulls (^pull) come back to it.
 //
-//   ^setcamp          fix the camp where you stand
-//   ^setcamp clear    let the camp follow you again (the old behaviour)
+//   ^setcamp          make the camp where you stand
+//   ^setcamp clear    no camp: the bots follow you
 //   ^setcamp show     the camp, the pulls under way and the queue
 //
 // Not ^camp: that is an alias of ^botcamp, which camps your bots out.
@@ -35,7 +35,7 @@ void bot_command_setcamp_apply(Client* c, const std::string& sub)
 
 	if (sub == "clear" || sub == "off") {
 		bot_tactics.ClearFixedCamp(key);
-		c->Message(Chat::White, "Camp cleared: the bots follow you, and the first fight somewhere makes camp there.");
+		c->Message(Chat::White, "Camp cleared: the bots follow you. No camp until you ^setcamp again.");
 		return;
 	}
 
@@ -62,7 +62,7 @@ void bot_command_setcamp(Client* c, const Seperator* sep)
 	const std::string sub = Strings::ToLower(sep->arg[1]);
 	if (sub == "help" || sub == "usage") {
 		c->Message(Chat::White, "usage: %s -- fix the camp where you stand; it stays until cleared", sep->arg[0]);
-		c->Message(Chat::White, "usage: %s clear -- the camp follows you again", sep->arg[0]);
+		c->Message(Chat::White, "usage: %s clear -- no camp: the bots follow you", sep->arg[0]);
 		c->Message(Chat::White, "usage: %s show -- the camp, the pulls under way and the pull queue", sep->arg[0]);
 		return;
 	}

@@ -46,7 +46,7 @@
  *   - crowd control: mezzers pick from the plan's adds and claim them; when
  *     the unit can mez (a human enchanter counts), off-tanks give a fresh
  *     add a few seconds before grabbing it, so they do not break the mez.
- *   - camp: the spot of the first fight. Bots stand on a ring around it
+ *   - camp: the spot the player set with ^setcamp. Bots stand on a ring around it
  *     between fights, hold it while the player pulls, and the main tank
  *     turns the mob so its back is to the group.
  *   - recovery: fallen bots are resurrected after the fight by a bot that
@@ -134,15 +134,13 @@ struct BotTacticsPlan {
 	// both spend a cast on the same add while the first mez is in the air.
 	std::unordered_map<uint16, std::pair<uint16, uint32>> mez_claims;
 
-	// Camp (phase 4). Made where the player stands when the group's first
-	// fight at a spot starts. The player walking out of it and getting a mob
-	// within kCampGraceMs is a pull: bots hold camp until the mob arrives.
-	// Walking out without a fight breaks camp: bots follow again.
+	// Camp (phase 4). Only ever the player's: ^setcamp makes it where they
+	// stand, ^setcamp clear removes it, and the plan never makes, moves or
+	// breaks one. Without a camp the bots follow the player. With one, the
+	// player walking out and getting a mob is a pull: bots hold camp until
+	// the mob arrives.
 	bool                camp_set       = false;
 	glm::vec3           camp           = glm::vec3(0.0f);
-	// ^setcamp: a camp the player fixed. The plan never moves or breaks it --
-	// not when the leader walks off, fights elsewhere, or a pull goes wrong.
-	bool                camp_fixed     = false;
 
 	// ^pull: the mobs the player picked, in order. Each goes to a free puller
 	// (a monk with feign death first: it brings a single), as many at once as
@@ -154,7 +152,6 @@ struct BotTacticsPlan {
 	glm::vec3           loot_spot          = glm::vec3(0.0f);
 	uint32              loot_spot_until_ms = 0;
 	uint16              camp_leader_id = 0;      // the player the camp follows
-	uint32              camp_left_ms   = 0;      // leader walked out of camp, 0 = in camp
 	bool                pull_active    = false;  // leader fighting out there, mob not here yet
 	uint32              pull_start_ms  = 0;
 	std::vector<uint16> camp_slots;              // bot ids, in ring order
@@ -195,19 +192,14 @@ struct BotTacticsPlan {
 	bool   autopull_idle_said   = false;    // "Nothing up..." said for this lull
 	bool   autopull_held        = false;    // the leader said "stop": no pulling until they say "pull"
 	std::string autopull_last_wait;         // why the last try waited (the audit's STALL reason)
-	// The leader, idle at camp: in it, not moving, fighting, looting or
-	// trading. A camp settles once they have been, and the bots pull.
-	uint32    leader_idle_since_ms = 0;
+	// The leader's last position: moving since the last try means busy.
 	glm::vec3 leader_last_pos      = glm::vec3(0.0f);
-	// ...and out of camp: standing still there since then (the camp follows).
-	uint32    leader_still_since_ms = 0;
-	glm::vec3 leader_still_pos      = glm::vec3(0.0f);
 	// [PullAudit]: what the camp's pulling did, said in the log now and then.
 	uint32 audit_started_ms   = 0;
 	uint32 audit_pulls        = 0;
 	uint32 audit_failed       = 0;
 	std::unordered_set<uint16> audit_players_call; // mobs left for the player (PlayersCall)
-	uint32 audit_ready_since_ms = 0; // idle, settled, at camp, nothing pulling: since then
+	uint32 audit_ready_since_ms = 0; // idle at camp, nothing pulling: since then
 	uint32 audit_stall_said_ms  = 0;
 	// Walking distance from camp per mob (navmesh), and when it was measured;
 	// below 0: no full route. A route is a few hundred points: not every 2 s.
@@ -218,7 +210,6 @@ struct BotTacticsPlan {
 	uint32 readiness_report_ms  = 0;
 	bool   pull_ready_announced = false;
 	std::vector<uint32> buff_cast_ms; // out-of-fight buff casts, the last minute's (^ready: "buffing")
-	bool   camp_hint_given      = false;    // told the player once that auto-pull is off
 
 	// Incoming damage (phase 19): health % lost per second, smoothed, per
 	// member and member's pet (net of heals: what the healers see).

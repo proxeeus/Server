@@ -62,8 +62,8 @@ static bool bot_command_pull_queue(Client* c, const Seperator* sep)
 		if (raid) {
 			c->Message(Chat::White, "In a raid: lower-case names only, never raid targets or rare spawns. ^pull never on anything else it should leave.");
 		}
-		if (!p || !p->camp_fixed) {
-			c->Message(Chat::Yellow, "No fixed camp yet: ^setcamp where they should pull to.");
+		if (!p || !p->camp_set) {
+			c->Message(Chat::Yellow, "No camp yet: ^setcamp where they should pull to.");
 		}
 		return true;
 	}
