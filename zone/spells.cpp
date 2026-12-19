@@ -5605,8 +5605,8 @@ float Mob::ResistSpell(uint8 resist_type, uint16 spell_id, Mob *caster, bool use
 
 	resist_modifier -= focus_incoming_resist;
 
-	// The spell's own adjustment as cast, before any charisma term: EQClassic
-	// keys its ">-100 = a normal spell" tests on this (Spells:EraResistModel).
+	// The spell's own adjustment as cast, before any charisma term: the era NPC
+	// roll keys its ">-100 = a normal spell" tests on this (Spells:EraResistModel).
 	const int era_spell_resist_mod = resist_modifier;
 
 	//Check for fear resist
@@ -5682,7 +5682,7 @@ float Mob::ResistSpell(uint8 resist_type, uint16 spell_id, Mob *caster, bool use
 		//   0x41a74a  mod = sign(d) * d*d/2  (cdq/sub/sar: /2 toward zero)
 		// No ResistFalloff: the client helper has no level ceiling.  Bots are
 		// PCs to the client.  The ruleset-4 (PvP server) branch is not used.
-		// NPC resisters only reach this on the paths EQClassic's model below
+		// NPC resisters only reach this on the paths the era NPC roll below
 		// does not cover (charm/root break ticks, spell id 0).
 		if (IsOfClientBot()) {
 			if (caster_level > 20 && temp_level_diff > 10) {
@@ -5799,17 +5799,17 @@ float Mob::ResistSpell(uint8 resist_type, uint16 spell_id, Mob *caster, bool use
 
 	}
 
-	// ==== Spells:EraResistModel - EQClassic's resist check on NPCs ===========
-	// EQClassic Zone/Source/SpellsHandler.cpp:453 CalcResistValue, rolled at
-	// Zone/Source/spells.cpp:907, partial damage at SpellEffects.cpp:67.  Its
+	// ==== Spells:EraResistModel - era resist check on NPCs ===================
+	// A server-side model: an NPC's resist is decided here and the client only
+	// sees the outcome, so there is no client code to check it against.  Its
 	// baseline is the NPC data itself: a save of exactly 3 x level is a 20%
 	// resist, and 3,273 of our 7,968 L50-70 NPCs carry exactly that.
 	//   save   = resist + level modifier + spell resist modifier.  The level
 	//            modifier is the v29c client's own (eqgame.exe 0x41a6d6, NPC
 	//            resister): d = victimL - casterL, floored at -9, then
-	//            sign(d) * d*d/2.  EQClassic's own adjustment ((victimL -
+	//            sign(d) * d*d/2.  An earlier linear adjustment ((victimL -
 	//            casterL) * 6 above the caster, * 3 below, plus a flat +5% per
-	//            level up to +20%) was its guess, and it made a 3 x level NPC
+	//            level up to +20%) was a guess, and it made a 3 x level NPC
 	//            ten levels up resist everything; the client's formula is used
 	//            instead.
 	//   chance = 20% * 1.1^((save - 3*victimL)/3), or * 0.9^ below the baseline
@@ -5819,14 +5819,14 @@ float Mob::ResistSpell(uint8 resist_type, uint16 spell_id, Mob *caster, bool use
 	//   partial instead: damage / 2 * (10..99)%
 	// L60 caster, unadjusted spell: NPC L60 resist 180 lands 81%, L65 resist
 	// 195 lands 72%, L70 resist 210 (Derakor) lands 10%.
-	// EQClassic notes the model is for spells on NPCs only ("PC on NPC / NPC
-	// on NPC"); spells on players and bots keep the server model above with
+	// The model is applied to spells on NPCs only (PC on NPC / NPC on NPC);
+	// spells on players and bots keep the server model above with
 	// the v29c level modifier.  Charm/root break ticks keep the server model
 	// too (their minimum break chances are built on its 0..200 scale), and so
 	// do physical resists (post-era) and spell id 0 (weapon elemental damage).
 	// The charisma term above is kept: it is folded into the modifier as save
-	// points.  EQClassic's own NPC immunity checks are the server's special
-	// abilities; its dragon "belly caster" rule is not part of this.
+	// points.  NPC immunities stay with the server's special abilities, and
+	// no dragon "belly caster" rule is part of this.
 	if (
 		RuleB(Spells, EraResistModel) &&
 		IsNPC() &&

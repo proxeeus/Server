@@ -11,8 +11,10 @@
 --   (where players land in this zone) but the source was left as (0,0,0)
 --   because nobody walked to the actual door on this side to capture it.
 --
---   The standard box-detection test cannot fire on (0,0,0) source. EQClassic
---   relied on client-side detection for these rows; on the v29c client that
+--   The standard box-detection test cannot fire on (0,0,0) source. These rows
+--   relied on the client's own zone-line regions (v29c reads zone id, x, y,
+--   z and heading out of the region name at eqgame.exe 0x41496f and asks to
+--   zone via 0x414ced -> 0x4dc1b5 -> 0x4dbf94, which sends 0x20a3); that
 --   fails for many interior dungeons (velketor, chardok, etc.), leaving those
 --   transitions dead server-side.
 --

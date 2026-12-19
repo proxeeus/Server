@@ -176,7 +176,7 @@ public:
 	// mob->GetRunspeed() = 50, or the PlayerPositionUpdateServer_Struct::
 	// animation field from MovementManager) into the Trilogy
 	// SpawnPositionUpdate anim_type byte.  See implementation comment in
-	// trilogy_zone.cpp for the EQClassic-derived formula.  Shared with
+	// trilogy_zone.cpp for the formula (not yet confirmed in the client).  Shared with
 	// TrilogyClient::HandleClientUpdate so both the heartbeat path and the
 	// MovementManager-driven path produce matching bytes.
 	static int8_t EncodeTrilogyAnim(class Mob* m, int eqemu_anim);
@@ -217,8 +217,9 @@ private:
 		// range comparison, so the 16-bit wrap needs no special case.
 		uint16_t    last_rx_arq      = 0;
 		bool        have_last_rx_arq = false;
-		// EQClassic-style outbound-pending throttle: client cumulatively acks our ARQs
-		// via ARSP header field; we keep the highest seen value here so SendApp can
+		// Outbound-pending throttle: client cumulatively acks our ARQs via the ARSP
+		// header field (its ack writer 0x4f60a0 puts the highest in-order ARQ there,
+		// hdr1 0x04, plus an optional ack-mask for later ones); we keep the highest seen value here so SendApp can
 		// gate on (s.arq - s.acked_arq) and avoid the v29c gap-16 buffered-packet
 		// orphan trap.  Initialized to s.arq at sack_init (nothing pending yet).
 		uint16_t    acked_arq = 0;
@@ -284,7 +285,7 @@ private:
 		// throttle to kMovingThrottleMs so a walking/running mob gets ~20
 		// position updates/sec instead of 1-4, shrinking per-snap drift
 		// from ~3 units to ~0.6 units (below visible threshold).  Required
-		// because kVelocityWireScale=0 (EQClassic-faithful) means the v29c
+		// because kVelocityWireScale=0 (a server-side setting) means the v29c
 		// client cannot extrapolate inter-heartbeat motion; without this,
 		// any diagonal pathing visibly micro-teleports.
 		uint64_t    last_moving_scan_ms  = 0;
@@ -295,9 +296,9 @@ private:
 		// baseline for NPCs (faster re-broadcast reintroduced the int16
 		// truncation wobble), but a human-driven character changes speed and
 		// direction constantly and cannot be dead-reckoned across 2 s.
-		// EQClassic never polls for this at all — it broadcasts PC position
-		// event-driven on every delta change (client_process.cpp:2413), i.e.
-		// at the mover's own update rate.
+		// The ideal is event-driven: re-broadcast PC position on every delta
+		// change, i.e. at the mover's own update rate (a server-side choice;
+		// this flag is the polling approximation of it).
 		bool        nearby_moving_player = false;
 
 		// Rate-limit timestamps for the velocity-delta calibration logs.
@@ -307,10 +308,9 @@ private:
 		uint64_t    last_delta_dbg_in_ms  = 0;
 		uint64_t    last_delta_dbg_out_ms = 0;
 
-		// Per-entity dirty-flag cache for SendMobHeartbeat.  EQClassic only
-		// broadcasts mobs whose state actually changed since the previous tick
-		// (see EntityList::SendPositionUpdates: the
-		// `mob->GetLastChange() >= cLastUpdate` gate).  We mirror that here
+		// Per-entity dirty-flag cache for SendMobHeartbeat.  Only mobs whose
+		// state actually changed since the previous tick are broadcast (a
+		// server-side bandwidth choice).  Kept
 		// per-session: each spawn_id remembers the wire-encoded x/y/z/heading/
 		// anim_type values from its last broadcast plus a timestamp.  A
 		// candidate update is skipped iff (a) every field is unchanged AND
@@ -468,12 +468,11 @@ private:
 		// trailing CRC.  ARSP/ARQ payload is preserved as-sent.
 		//
 		// 2026-06-23 LATE rewrite — see [[project-trilogy-resend-explosion]]
-		// "drop avalanche" finding.  Prior implementation was a literal port
-		// of EQClassic CheckTimers ([line 668-708](EQClassic/Common/Source/
-		// EQPacketManager.cpp#L668)) with a session-wide 1 s timer that
-		// retried every queued packet in lockstep — fine on EQClassic which
-		// blocks the zone thread on Sleep(5) until packetspending<9 so the
-		// queue stays shallow, but pathological in our event-driven model
+		// "drop avalanche" finding.  Prior implementation used a session-wide
+		// 1 s timer that retried every queued packet in lockstep — workable
+		// only for a server that blocks its zone thread until fewer than 9
+		// packets are pending so the queue stays shallow (a server-side
+		// design; the client has no say), but pathological in our event-driven model
 		// where the queue can grow under bursts and a single head stall would
 		// retry the entire tail to count=15 and drop simultaneously.
 		struct PendingArq {
@@ -598,9 +597,8 @@ private:
 		// Mutually exclusive with trade_npc_id.  Tracks the in-progress trade with
 		// another Trilogy client in the same zone.  Items are NOT removed from the
 		// inventory DB at stage time — only at commit (both players clicked Give and
-		// the precheck for lore + free slots passed).  This matches EQClassic
-		// ProcessOP_GiveItem / ProcessOP_TradeAccepted / ProcessOP_Click_Give and the
-		// existing NPC trade pattern, so an abandoned trade cannot lose items.
+		// the precheck for lore + free slots passed).  This matches the existing NPC
+		// trade pattern (a server-side choice), so an abandoned trade cannot lose items.
 		// Same partial-pickup origin tracking as TradeStageItem — see comment there.
 		struct PcTradeStageItem {
 			uint32_t item_id                 = 0;
@@ -650,7 +648,7 @@ private:
 		// One-shot log latches for the two social packets.  Socials fire often
 		// enough during normal play to be noisy, but the first of each carries
 		// what we actually want on record: which payload layout 0x1520 arrived
-		// in (EQClassic has a live offset-0 path and a dead offset-2 one) and
+		// in (both client senders, 0x4cc92f and 0x4d0952, put the text at offset 0) and
 		// what animation id a given emote maps to.
 		bool             social_text_logged      = false;
 		bool             social_action_logged    = false;
@@ -659,7 +657,7 @@ private:
 		// without camping; the session and its Client stay alive until the
 		// window expires, then the normal teardown runs.  See the Tick
 		// comment for why an unclean drop is detected by silence here rather
-		// than by a socket state the way EQClassic does it.
+		// than by a socket state (UDP has none; a server-side choice).
 		uint64_t         linkdead_since_ms       = 0;
 		// last_pkt as it stood when the hold began.  The resume check compares
 		// against THIS rather than against wall-clock silence: entry is usually
@@ -807,7 +805,8 @@ private:
 	// player_spawn_id, or the client compares it against its own id, finds no
 	// match, and refuses every pet command with "you have no pet to control".
 	//
-	// Returns 0 for a non-pet — the same "no owner" sentinel EQClassic uses.
+	// Returns 0 for a non-pet: the client's pet lookup (0x4a82e7) matches a spawn's
+	// owner field (+0x84) against the player's own id (+0x80), which is never 0.
 	static int16_t WireOwnerIdForSession(const Session& s, uint16_t owner_entity_id);
 	// session_key overload for the spawn builders that do not carry a Session&.
 	int16_t WireOwnerIdForSessionKey(uint64_t session_key, uint16_t owner_entity_id);
@@ -954,7 +953,7 @@ private:
 	// (XP restore, MovePC to corpse location, RezzComplete back to the
 	// corpse's zone to mark it as rezzed).  On accept, follows up with
 	// OP_RezzComplete at 0xec21 so the v29c client tears down the pending-rez
-	// state cleanly (mirrors EQClassic ProcessOP_RezzAnswer).
+	// state cleanly (client handler 0x495d83, from 0x496743, acts when +0x9c == 1).
 	void HandleRezzAnswer(const std::string& addr, int port, Session& s,
 	                      const uint8_t* payload, uint32_t plen);
 	// Translocate answer (client -> zone).  The v29c reply on 0x0622 is an
@@ -994,9 +993,10 @@ private:
 	void HandleClassEndTraining(const std::string& addr, int port, Session& s,
 	                            const uint8_t* payload, uint32_t plen);
 
-	// Right-click inspect on another player.  Pure client-to-client relay per
-	// EQClassic model (server does not synthesize the answer payload — v29c
-	// builds it from its own equipment/inspect-text state).
+	// Right-click inspect on another player.  Pure client-to-client relay
+	// (server does not synthesize the answer payload — v29c builds it from its
+	// own equipment/inspect-text state: 0x496743 jt[38] answers 0xb520 with a
+	// 0x414-byte 0xb620).
 	//
 	// HandleInspectRequest: 8B inbound {int32 target_id, int32 player_id}.
 	//   Look up target session by entity id; if it's another Trilogy client,
@@ -1024,7 +1024,7 @@ private:
 	// re-emitted through the EQEmu broadcast path so non-Trilogy observers in
 	// the zone see them too.
 
-	// Linkdead grace window.  EQClassic's CLIENT_LD_TIMEOUT (LS/zone/client.h:39):
+	// Linkdead grace window (server-side; the client has no part in it):
 	// how long the body stays in the world under server AI after the link dies.
 	static constexpr uint64_t kLinkdeadHoldMs = 30000;
 
@@ -1037,7 +1037,7 @@ private:
 	                        const uint8_t* payload, uint32_t plen);
 
 	// Player dropped the cursor item on the ground (0x3520 OP_DropItem,
-	// client -> zone, 240-byte EQClassic Object_Struct).  Resolves the item
+	// client -> zone, 240-byte Object_Struct: 0x4a2a0f / 0x4cb7b8 send 0xf0 bytes).  Resolves the item
 	// from the inventory DB (with any container contents), removes those rows
 	// and spawns an EQEmu Object, which broadcasts back out as OP_GroundSpawn.
 	void HandleDropItem(const std::string& addr, int port, Session& s,
@@ -1066,8 +1066,7 @@ private:
 		uint64_t expire_ms = 0;   // steady_clock ms; kCoinDecayMs after the drop
 	};
 
-	// EQClassic DROPPED_ITEM_DURATION (Common/Include/config.h:224) and
-	// EQEmu's own Object decay_timer both use 300 s.
+	// Server-side decay time, the same 300 s as EQEmu's own Object decay_timer.
 	static constexpr uint64_t kCoinDecayMs = 300000;
 	// v29c's own click-range gate: ds:0x534498 == 20.0f, compared against the
 	// straight-line distance from the player to the pile at 0x4cc88d.  Mirrored

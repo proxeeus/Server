@@ -9,11 +9,12 @@
 #   perl 2026_10_25_trilogy_spells_from_spdat.pl <spdat.eff> spells_db.tsv \
 #       [stats] > 2026_10_25_trilogy_spells_from_spdat.sql
 #
-# The 608-byte record layout is EQClassic's Zone/Include/spdat.h
-# SPDat_Spell_Struct, pinned field by field against this table and the
+# The 608-byte record (the client reads record id whole at id * 0x260,
+# eqgame.exe 0x48760d) is pinned field by field against this table and the
 # client's own reads (recovery +0x1b4 at 0x491f5c, recast +0x1b8, resist type
-# +0x221); the bytes EQClassic left as spacers were matched to columns by
-# correlation over all 1783 records (see the .sql header).
+# +0x221, cast animation +0x254 at 0x4c86f8); the bytes with no named field
+# were matched to columns by correlation over all 1783 records (see the .sql
+# header).
 # =====================================================================
 use strict;
 use warnings;

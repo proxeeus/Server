@@ -529,8 +529,8 @@ public:
 	// import). Zone-scoped: pulls all rows WHERE zone = <shortname>, resolves
 	// target_zone shortnames via ZoneID(), and appends TrilogyZoneLineNode
 	// entries into the provided vector. Empty vector for zones without content
-	// -> Trilogy clients get no server-side detection in that zone (strict
-	// EQClassic parity: no sphere fallback).
+	// -> Trilogy clients get no server-side detection in that zone (no sphere
+	// fallback: a server-side design choice).
 	bool		LoadTrilogyZonePoints(std::vector<TrilogyZoneLineNode>* out_list, const char* zonename);
 	int			getZoneShutDownDelay(uint32 zoneID, uint32 version);
 

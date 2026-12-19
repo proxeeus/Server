@@ -25,10 +25,11 @@
 //                   OP_SessionResponse, ARQ/ASQ, CRC32).  No EQStream
 //                   changes needed.
 //
-//   CRC32 table:    EQClassic LS/common/crc32.cpp uses the same standard
-//                   IEEE CRC32 polynomial table as Server/common/crc32.cpp.
-//                   Verified by comparing all 256 entries — byte-for-byte
-//                   identical.  No EQStream changes needed.
+//   CRC32 table:    the client checks packets with the standard IEEE CRC32
+//                   (eqgame.exe 0x4ef550 compares the trailing dword with
+//                   0x4f6380, whose table at 0x57ea20 matches all 256
+//                   entries of Server/common/crc32.cpp's; eqmain.dll has the
+//                   same table at 0x10041b48).  No EQStream changes needed.
 //
 //   Compression:    zlib deflate (flag 0x01) and XOR encoding (flag 0x04)
 //                   are unchanged from post-Trilogy clients.  No EQStream
@@ -59,8 +60,9 @@
 
 namespace Trilogy {
 
-// Verant DES key — source: EQClassic LS/Login/EQCrypto.cpp (neorab comment):
-//   "verant's DES key in our client: 13 D9 13 6D D0 34 15 FB"
+// Verant DES key: eqmain.dll 0x1001c030 derives it with des_string_to_key
+// (0x10031340) from the string at 0x10048268; recomputing that gives
+//   13 D9 13 6D D0 34 15 FB
 static const unsigned char s_verant_key[8] = {
 	0x13, 0xD9, 0x13, 0x6D, 0xD0, 0x34, 0x15, 0xFB
 };
@@ -74,8 +76,9 @@ bool DecryptLoginBlock(const uint8 *crypt_in, uint8 *plain_out, int size)
 	memcpy(&key, s_verant_key, 8);
 	DES_key_sched(&key, &ks);
 
-	// IV is the same as the key, per EQClassic EQCrypto::DoDESCrypt():
-	//   DES_cblock verant_iv = { 19, 217, 19, 109, 208, 52, 21, 251 };
+	// IV is the same as the key: eqmain.dll 0x100312e0 copies the key bytes
+	// into the IV before the CBC call (0x10031450):
+	//   { 19, 217, 19, 109, 208, 52, 21, 251 }
 	DES_cblock iv;
 	memcpy(&iv, s_verant_key, 8);
 

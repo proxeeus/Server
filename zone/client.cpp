@@ -3213,8 +3213,8 @@ bool Client::CheckIncreaseSkill(EQ::skills::SkillType skillid, Mob *against_who,
 
 	// Trilogy: a skill the class only gets at a later level stays "not trained
 	// yet" (0xFE on the v29c wire) until a guildmaster trains it, and does not
-	// improve through use before then — EQClassic's CheckMaxSkill caps an
-	// untrained skill at 0.  The first train seeds it at the level the class
+	// improve through use before then — the server caps an untrained skill
+	// at 0 (server-side choice).  The first train seeds it at the level the class
 	// gets it, as the v29c client does on the click.
 	if (
 		ClientVersion() == EQ::versions::ClientVersion::Trilogy &&
@@ -9906,7 +9906,7 @@ void Client::CheckVirtualZoneLines()
 //
 // Routing follows TrilogyPositionUpdate: when the zone has imported
 // trilogy_zone_points content, CheckTrilogyZoneLines is the active detector and
-// the guard basis is that line's Zrange (EQClassic box half-side). When the
+// the guard basis is that line's Zrange (old-mode box half-side). When the
 // zone has no imported content, we fall back to the legacy sphere path
 // (CheckTraditionalZonePoints against zone_point_list) and the guard basis
 // mirrors the sphere's effective radius (zone_points.buffer, or the wide/narrow
@@ -9931,7 +9931,7 @@ void Client::ArmTrilogyZoneInGuard(float x, float y)
 	const char* source_tag = "none";
 
 	if (zone && !zone->trilogy_zone_line_list.empty()) {
-		// EQClassic-parity path — iterate the imported list, use Zrange.
+		// Zone-line-table path — iterate the imported list, use Zrange.
 		source_tag = "trilogy";
 		nearest_r  = kDefaultZrange;
 		for (const auto &zln : zone->trilogy_zone_line_list) {

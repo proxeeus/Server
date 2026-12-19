@@ -1842,16 +1842,17 @@ public:
 	PlayerEvent::PlayerEvent GetPlayerEvent();
 	void RecordKilledNPCEvent(NPC *n);
 
-	// Virtual so TrilogyClient can override with the EQClassic v29c race×class
-	// formula (the v29c eqgame.exe computes the XP bar fill internally with its
-	// own table; if the server's threshold disagrees with the client's, the bar
+	// Virtual so TrilogyClient can override with the v29c race×class formula
+	// (the v29c eqgame.exe computes the XP bar fill internally: 0x4807fc takes
+	// level, class and race, and the NEXT LEVEL bar in 0x43b010 fills from it;
+	// if the server's threshold disagrees with the client's, the bar
 	// reaches full a kill or two before the server-side ding fires).
 	virtual uint32 GetEXPForLevel(uint16 check_level);
 protected:
 	friend class Mob;
 	// TrilogyClient reaches into Client-private zoning state (zone_mode,
 	// m_ZoneSummonLocation, m_trilogy_zonein_*, m_trilogy_use_eqclassic_dest,
-	// etc.) from its EQClassic-parity detection method CheckTrilogyZoneLines.
+	// etc.) from its zone-line-table detection method CheckTrilogyZoneLines.
 	// TrilogyClient inherits from Client and is a real player entity, so
 	// promoting these fields to protected would be equivalent — friend is used
 	// here for parallelism with the existing `friend class Mob` above and to
@@ -2100,12 +2101,12 @@ private:
 	// sign-encoding the heading written to character_data.
 	bool  m_trilogy_wide_boundary      = false;
 
-	// EQClassic-parity zoning flag. Set to true by TrilogyClient::CheckTrilogyZoneLines
+	// Zone-line-table zoning flag. Set to true by TrilogyClient::CheckTrilogyZoneLines
 	// (Phase 2 detection path against trilogy_zone_line_list) right before it sends
 	// OP_RequestClientZoneChange, along with a fully-computed m_ZoneSummonLocation.
 	// Handle_OP_ZoneChange consumes the flag on the ZoneSolicited branch: if set,
 	// it uses m_ZoneSummonLocation verbatim (no wildcard/delta/anti-bounce math),
-	// then clears the flag. This keeps the EQClassic-parity path completely
+	// then clears the flag. This keeps the zone-line-table path completely
 	// separate from the legacy sphere+wildcard Trilogy path that still lives in
 	// zoning.cpp for zones without trilogy_zone_points content.
 	bool  m_trilogy_use_eqclassic_dest = false;

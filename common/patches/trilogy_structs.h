@@ -18,10 +18,10 @@
 */
 
 // Trilogy (EverQuest v29c/v30, build "8-09-2001 14:25") packet structures.
-// All structures validated against EQClassic source:
-//   Common/Include/eq_packet_structs.h
-//   Common/Include/PlayerProfile.h
-//   LS/Login/login_structs.h
+// Each structure's header comment cites the client code that reads or builds
+// it: eqgame.exe (zone dispatcher 0x496743, send routine 0x4e1c45) for world
+// and zone traffic, eqmain.dll for the login server.  Where a layout and the
+// client disagree the comment says so with "CLIENT DISAGREES:".
 
 #ifndef COMMON_TRILOGY_STRUCTS_H
 #define COMMON_TRILOGY_STRUCTS_H
@@ -33,7 +33,10 @@ namespace Trilogy
 {
 	namespace structs {
 
-// Slot / array limits sourced from EQClassic PlayerProfile.h / config.h
+// Slot / array limits: the array sizes of the wire structs below, whose total
+// sizes the client enforces (PlayerProfile_Struct: 0x496743 jt[7] requires 8104
+// bytes; CharacterSelect_Struct: 10 slots per array, 0x4923c8).  The
+// char-select screen itself only ever selects slots 0-7 (0x4310f2, 0x4c22ba).
 static const uint32 BUFF_COUNT           = 15;   // visible buff slots in PlayerProfile
 static const uint32 SPELL_BOOK_SIZE      = 256;  // scribed spell slots
 static const uint32 SPELL_MEMORY_SIZE    = 8;    // memorised spell gems
@@ -67,8 +70,9 @@ static const uint32 NPC_MAX_NAME_LENGTH  = 30;
 //
 // 3000 is the ARRAY bound, not the DATA bound, and the two are far apart.
 // `spdat.eff` shipped with the client is 1,824,000 bytes = 3000 records of 608
-// (EQClassic Zone/Include/spdat.h SPDat_Spell_Struct is that layout: name[32]
-// at 0, pushback at 424, pushup at 428), but only ids 1..2010 are populated --
+// (eqgame.exe 0x48760d seeks id * 0x260 and reads 0x260 bytes; the name is at
+// 0, printed straight from the record at 0x491e6e, and 0x420505 reads pushback
+// at 424 and pushup at 428), but only ids 1..2010 are populated --
 // 2010 is "Gathering of the Mind", and every record from 2011 to 2999 is all
 // zeroes.  Verified by reading the file directly, not inferred.
 //
@@ -86,13 +90,16 @@ static const uint32 NPC_MAX_NAME_LENGTH  = 30;
 // the melee/no-spell sentinel instead of a blank-record lookup.
 static const uint32 CLIENT_SPELL_COUNT   = 2011;
 
-// Translate an EQEmu class id (Server/common/classes.h) to the Trilogy/EQClassic
-// class id (EQClassic Common/Include/classes.h).  Player classes 1-15 are
-// identical; NPC/special classes differ.  Most importantly Merchant
-// (EQEmu 41 → Trilogy 32): the client uses the spawn's class byte to decide an
-// NPC is a shoppable merchant on right-click, so without this the merchant
-// window never opens.  Banker (40 → 16) and the GM "trainer" classes
-// (EQEmu 20-34 → Trilogy 17-31) are mapped too.
+// Translate an EQEmu class id (Server/common/classes.h) to the class id the
+// Trilogy client expects.  Player classes 1-15 are identical; NPC/special
+// classes differ.  Most importantly Merchant (EQEmu 41 → Trilogy 32): the
+// client uses the spawn's class byte to decide an NPC is a shoppable merchant
+// on right-click, so without this the merchant window never opens.  Banker
+// (40 → 16) and the GM "trainer" classes (EQEmu 20-34 → Trilogy 17-31) are
+// mapped too.  Client: the right-click handler eqgame.exe 0x415efb reads the
+// class byte at spawn+0x99: 16 opens the bank, 17..31 is a guild master that
+// must equal the player's class + 16 ("You are not a member of the %s"), 32
+// sends the shop request 0x200b.
 static inline uint8 TranslateClassToTrilogy(uint8 c)
 {
 	switch (c) {
@@ -107,7 +114,10 @@ static inline uint8 TranslateClassToTrilogy(uint8 c)
 	}
 }
 
-// v29c guild ranks (EQClassic Common/Include/GuildNetwork.h::GUILDRANK).
+// v29c guild ranks.  The SpawnAppearance guild-rank handler (eqgame.exe
+// 0x4939eb, type 0x17) accepts only 0..2 and prints them as regular member /
+// officer / leader; /guildinvite (0x4c9ef6) requires profile-object rank byte
+// +0x104b non-zero to invite and == 2 to offer officer.
 // The client only understands these three in-guild values; 0xFF is the
 // "unknown / not in a guild" sentinel already proven on the wire by the
 // no-guild spawn path.
@@ -162,13 +172,23 @@ static inline int8 TranslateGuildRankToTrilogy(uint8 emu_rank, bool in_guild)
 ** LoginInfo_Struct
 ** Opcode (world):  WS_SEND_LOGIN_INFO = 0x5818
 ** Direction:       client -> world server
-** Source:          EQClassic LS/Login/login_structs.h :: LoginInfo_Struct
-** Size:            40 bytes (+ variable tail containing logged-out server name)
+** Source:          eqmain.dll 0x100217e0 (the login-server LoginInfo sender)
+** Size:            40 bytes (+ variable tail)
 **
 ** The 40-byte crypt[] block is DES-CBC encrypted with the Verant key (see
-** trilogy_crypto.h).  Decrypted it yields:
+** trilogy_crypto.h; eqmain.dll 0x100312e0, key schedule and IV both the key).
+** Decrypted it yields:
 **   char username[20]  at offset 0
-**   char password[20]  at offset 20
+**   char password[20]  at offset 20  (the client copies at most 17 bytes)
+** The tail is a NUL-terminated server string ("none" when there is none,
+** eqmain.dll 0x100485c0) followed by two int32s (a caller value, then 1).
+**
+** CLIENT DISAGREES: this block goes to the LOGIN server (client opcode 0x0001
+** = server LS_OP_LoginInfo 0x0100; 0x0051 in some client modes), not world.  The world's 0x5818 is sent by
+** eqgame.exe 0x4e013c as 0xc4 (196) bytes of PLAINTEXT "session\0key\0..."
+** (which TrilogyWorldServer::HandleLoginInfo parses).  This struct is used
+** only by the EQStream path in world/client.cpp and as the stream-identifier
+** signature size.
 */
 struct LoginInfo_Struct
 {
@@ -181,8 +201,12 @@ struct LoginInfo_Struct
 ** EnterWorld_Struct
 ** Opcode:  OP_ENTERWORLD = 0x0180
 ** Direction: client -> world server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: EnterWorld_Struct
+** Source:  eqgame.exe 0x4d2fb6 / 0x4da043 (client 0x8001): the selected
+**          character's name.
 ** Size:    PC_MAX_NAME_LENGTH (30) bytes
+**
+** CLIENT DISAGREES: the client sends strlen(name) + 1 bytes, not a fixed 30;
+** only the NUL-terminated name at offset 0 is on the wire.
 */
 struct EnterWorld_Struct
 {
@@ -194,7 +218,14 @@ struct EnterWorld_Struct
 ** SessionId_Struct
 ** Opcode (LS):  LS_SEND_SESSION_ID = 0x0400
 ** Direction:   login server -> client
-** Source:      EQClassic LS/Login/login_structs.h :: SessionId_Struct
+** Source:      eqmain.dll 0x10021c20 case 4 (client opcode 0x0004)
+**
+** CLIENT DISAGREES: the client does not read fixed offsets.  It reads a
+** NUL-terminated session id, then a second NUL-terminated string (kept at
+** 0x10104cec), then an int32 (0x101258c8), each starting right after the
+** previous one.  The fixed layout below only lines up when session_id is
+** exactly 9 characters; with a shorter id ("ls#5") the second string and the
+** int32 are read out of the zero padding inside session_id.
 */
 struct SessionId_Struct
 {
@@ -206,7 +237,17 @@ struct SessionId_Struct
 
 // -------------------------------------------------------------------------
 // Server-list structs (login server -> client)
-// Source: EQClassic LS/Login/login_structs.h
+// Source: eqmain.dll 0x1001f140 (client opcode 0x0046, from 0x100220f0).
+//
+// CLIENT DISAGREES with the fixed layouts below.  The client reads the packet
+// as a stream: int32 count (low 16 bits used; negative = a user-count-only
+// update), then per server: name\0, address\0, int8 flag, int32 user count;
+// then int32 (0x100f1d2c), string (0x100eca4c), three int32s that it adds
+// together (0x100f1160), and a string (0x100ec9cc).  So showusercount (byte 3)
+// sits in the ignored high half of the count; ServerListServerFlags'
+// unknown[8] is read as the trailing int32 + string + the start of the
+// three int32s; and ServerListEndFlags' kunark / velious bytes fall after the
+// last field the client reads.
 // -------------------------------------------------------------------------
 
 /*
@@ -258,8 +299,17 @@ struct ServerListEndFlags_Struct
 ** CharacterSelect_Struct
 ** Opcode:  OP_SendCharInfo = 0x4720  (WS_SEND_CHAR_INFO)
 ** Direction: world server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: CharacterSelect_Struct
+** Source:  eqgame.exe 0x496743 jt[11] -> 0x4923c8, which copies the packet to
+**          game+0x22400 and reads name (stride 30), class at 310, race (int16)
+**          at 320, gender at 540, face at 550, equip[10][9] at 560, cs_colors
+**          at 652 and the weapon models at 1032 / 1072, all as declared.
 ** Size:    1248 bytes
+**
+** CLIENT DISAGREES: 0x4923c8 copies only 0x494 = 1172 bytes, so the last 76
+** bytes of unknown3 are never read (sending 1248 is harmless).  Parts of the
+** "unknown" ranges are read: an int16[10] at 1012 (unknown2) goes with race
+** and class into 0x431509, and six byte[10] arrays at 1112, 1122, 1132, 1142,
+** 1152 and 1162 are copied into the selected character's spawn.
 */
 struct CharacterSelect_Struct
 {
@@ -278,8 +328,9 @@ struct CharacterSelect_Struct
 	// show-selected-character routine (0x4d3940) reads these as int32 from the
 	// copy of this packet at game+0x22400 (+0x22808 / +0x22830), sprintf's
 	// "IT%d" and attaches the model to the paperdoll; <= 0 empties the hand.
-	// EQClassic filled them with 0x01010101-style "slot markers", which is
-	// why the client used to report the char index back in OP_WearChange.
+	// Filling them with 0x01010101-style "slot markers" (an older server-side
+	// choice) is why the client used to report the char index back in
+	// OP_WearChange.
 /*1032*/	int32	primary_model[10];
 /*1072*/	int32	secondary_model[10];
 /*1112*/	int8	unknown3[136];
@@ -289,7 +340,10 @@ struct CharacterSelect_Struct
 /*
 ** CharWeapon_Struct
 ** Sent alongside SendCharInfo to show weapons on character select screen.
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: CharWeapon_Struct
+** (not yet confirmed in the client): no client code reading a separate
+** weapons packet was found; the char-select paperdoll takes its weapon models
+** from CharacterSelect_Struct (+1032 / +1072, 0x4d3940).  Nothing in the
+** server uses this struct.
 */
 struct CharWeapon_Struct
 {
@@ -301,7 +355,13 @@ struct CharWeapon_Struct
 ** NameApproval_Struct
 ** Opcode:  OP_NAMEAPPROVAL = 0x8b20
 ** Direction: client -> world (request) / world -> client (response)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: NameApproval_Struct
+** Source:  eqgame.exe 0x4d1166 (sends client 0x208b): name at 0, race at 32,
+**          class at 36.
+**
+** CLIENT DISAGREES: the client sends 0x28 = 40 bytes with race and class as
+** int32s at 32 and 36; this struct is 38 bytes with uint8 fields there.
+** Reading the low byte would work (both values are small); HandleNameApproval
+** does not use this struct and reads only the name at offset 0.
 */
 struct NameApproval_Struct
 {
@@ -325,9 +385,14 @@ struct NameApproval_Struct
 ** ClientZoneEntry_Struct
 ** Opcode:  OP_ZoneEntry = 0x2a20
 ** Direction: client -> zone server
-** Source:  EQClassic QuagmireGhostCheck: strncpy(tmp, &app->pBuffer[4], 16)
-**          EQMacEmuTrilogy structs: uint32 unknown00 + char char_name[32]
+** Source:  eqgame.exe 0x4d4c19 (sends client 0x202a): a 32-byte copy of the
+**          character name at offset 4, and at offset 0 the checksum
+**          0x4e04a2 computes over those 32 bytes.
 ** Size:    34 bytes
+**
+** CLIENT DISAGREES: the client sends 0x24 = 36 bytes (checksum + name[32]),
+** not 34.  The zone handles this packet in TrilogyZoneServer; this struct
+** only feeds the stream-identifier signature size (see the static_assert).
 */
 struct ClientZoneEntry_Struct
 {
@@ -340,15 +405,15 @@ struct ClientZoneEntry_Struct
 ** ZoneServerInfo_Struct
 ** Opcode:  OP_ZoneServerInfo = 0x0480
 ** Direction: world server -> client
-** Source:  EQClassic World/Source/ClientNetwork.cpp :: SendZoneServerInfo()
-** Size:    130 bytes (confirmed by APPLAYER(OP_ZoneServerInfo, 130))
+** Source:  eqgame.exe 0x496743, client 0x8004: copies 0x82 bytes, connects to
+**          the IP string at offset 0 on port ntohs(int16 at +0x80).
+** Size:    130 bytes
 **
-** Layout from EQClassic SendZoneServerInfo:
-**   strcpy(buf+0,  zs->GetCAddress());   // IP string
-**   strcpy(buf+75, zone_name);           // zone short name
-**   *(int16*)(buf+128) = ntohs(port);    // port in NETWORK byte order (big-endian)
-**                                        // ntohs(host_port) on LE = htons(host_port) = byte-swap
-**                                        // Client reads with ntohs() to recover host port value
+** Layout:
+**   buf+0    IP string, NUL-terminated
+**   buf+75   zone short name: a server-side choice, the client never reads it
+**   buf+128  port in NETWORK byte order (big-endian): the client passes it
+**            through ntohs() (wsock32 ordinal 15), so write htons(host_port)
 */
 struct ZoneServerInfo_Struct
 {
@@ -362,15 +427,15 @@ struct ZoneServerInfo_Struct
 ** ZoneUnavail_Struct
 ** Opcode:  OP_ZoneUnavail = 0x0580
 ** Direction: world server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ZoneUnavail_Struct
-**          (byte-identical to EQEmu's own ZoneUnavail_Struct in eq_packet_structs.h)
+** Source:  EQEmu's own ZoneUnavail_Struct (eq_packet_structs.h), byte-identical;
+**          the client reads none of it (below), so the layout is a server choice.
 ** Size:    24 bytes
 **
 ** Decorative.  The v29c handler at eqgame.exe 0x49c732 reads nothing out of the
 ** payload — it sets ds:0x6b61b4=1 ("That zone is unavailable." on the char-select
 ** screen) and clears ds:0x6b6490 (re-enables char-select clicks), then returns.
-** EQClassic's Client::SendZoneUnavail memsets the zone name to 0 before sending,
-** which is consistent.  We fill the name in anyway so packet logs are readable.
+** A zeroed payload would do just as well.  We fill the name in anyway so
+** packet logs are readable.
 */
 struct ZoneUnavail_Struct
 {
@@ -383,12 +448,18 @@ struct ZoneUnavail_Struct
 ** ServerZoneEntry_Struct
 ** Opcode:  OP_ZoneEntry = 0x2a20
 ** Direction: zone server -> client (and client -> zone server during zone-in)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ServerZoneEntry_Struct
+** Source:  eqgame.exe 0x496743 jt[5]: rejects any length but 0x138 and checks
+**          bytes [0..3] against the CRC (0x4e04a2) of the 0x134 bytes from
+**          offset 4; 0x4b03eb then builds the player from offset 4.  Confirmed
+**          there: name 5, zone 35, y/x/z/heading 56-68, guildeqid 148, class
+**          157, race 158, gender 160, level 161, walk/runspeed 236/240,
+**          Surname 280, deity 302.  The entity id is the int32 at 132.
 ** Size:    312 bytes
 **
 ** Server fills this after loading PlayerProfile and sends it to spawn the
-** entering character in the zone.  Client sends a matching payload on connect
-** (checksum[4] + name[30] at offset 4 in QuagmireGhostCheck).
+** entering character in the zone.  The client's own 0x2a20 on connect is a
+** different, 36-byte payload: checksum[4] + name[32] at offset 4, CRC over the
+** 32 name bytes (eqgame.exe 0x4d4c19; see ClientZoneEntry_Struct).
 ** SetEQChecksum() writes CRC of bytes [4..311] into bytes [0..3].
 */
 struct ServerZoneEntry_Struct
@@ -439,9 +510,15 @@ struct ServerZoneEntry_Struct
 ** NewZone_Struct
 ** Opcode:  OP_NewZone = 0x5b20
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: NewZone_Struct
-** Size:    372 bytes (unknown_end[32] in EQClassic source is an artifact,
-**          confirmed by the "// 372 bytes" comment above the struct there)
+** Source:  eqgame.exe 0x496743 jt[12] copies 0x174 bytes into its zone record
+**          at 0x6b65dc and reads fog colours 231/235/239, fog clips 244/260,
+**          sky 330 and minclip/maxclip 364/368 from there.
+** Size:    372 bytes
+**
+** CLIENT DISAGREES on the safe point: 0x414e9b moves the player to it by
+** copying 344 into the player's Y and 348 into X (the slots /loc prints first
+** and second, 0x4a93b9), so 344 is safe Y and 348 safe X.  The fields below
+** are named the other way round and the server writes the DB safe_x into 344.
 */
 struct NewZone_Struct
 {
@@ -479,8 +556,21 @@ struct NewZone_Struct
 ** Spawn_Struct
 ** Opcode:  OP_ZoneSpawns = 0x6121 (array), OP_NewSpawn = 0x4921 (single)
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Spawn_Struct
-** Size:    164 bytes (confirmed: Yeahlight in EQClassic source)
+** Source:  eqgame.exe 0x4a39e3, which unpacks one spawn for both 0x4921
+**          (0x49286e) and 0x6121 (0x492ada splits the inflated buffer into
+**          168-byte NewSpawn_Struct entries); it reads this struct from 4
+**          bytes in, past ns_unknown1.  Offsets below are confirmed there.
+** Size:    164 bytes
+**
+** The client also reads nine int32 tints from 12 (equipcolors[7] plus the
+** first 8 bytes of s_unknown1a), a signed speed byte at 48 (like anim_type in
+** SpawnPositionUpdate_Struct), face at 90, cur_hp at 68 as a signed byte only,
+** guildrank at 150 as an int16, and deity at 152 as an int16 (so
+** unknown163[0] must stay 0).  Names longer than 28 chars show "NameTooLong".
+**
+** CLIENT DISAGREES on the delta bitfield: 0x4a3717 reads it as 11/11/10 bits
+** with no spacers, exactly as in SpawnPositionUpdate_Struct below.  The server
+** never writes these deltas (they go out as 0), so the wire is unaffected.
 **
 ** NOTE on velocity bitfield: the deltaY/Z/X packed sint32 uses C bitfield
 ** packing.  Phase 4 encode/decode handlers MUST use explicit bit manipulation
@@ -543,7 +633,9 @@ struct Spawn_Struct
 ** NewSpawn_Struct
 ** Opcode:  OP_NewSpawn = 0x4921
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: NewSpawn_Struct
+** Source:  eqgame.exe 0x496743 case 0x2149 -> 0x49286e: 0x4a38d0 decodes 42
+**          dwords (168 bytes) in place, then 0x4a39e3 reads the spawn from
+**          offset 4.
 ** Size:    168 bytes (4 header + 164 Spawn_Struct)
 */
 struct NewSpawn_Struct
@@ -557,8 +649,11 @@ struct NewSpawn_Struct
 ** DeleteSpawn_Struct
 ** Opcode:  OP_DeleteSpawn = 0x2b20
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: DeleteSpawn_Struct
-** Size:    6 bytes
+** Source:  eqgame.exe 0x496743 jt[6] looks the entity up by the int32 at
+**          offset 0 (0x4b1416), so the first two bytes of ds_unknown1 must
+**          stay 0.  The client's own 0x2b20 is that 4-byte id alone (0x4d5d0f).
+** Size:    6 bytes (not yet confirmed in the client: the handler never
+**          checks the length)
 */
 struct DeleteSpawn_Struct
 {
@@ -571,15 +666,17 @@ struct DeleteSpawn_Struct
 ** GuildsListEntry_Struct / GuildsList_Struct
 ** Opcode:  OP_GuildsList = 0x9221
 ** Direction: world server -> client (at char-select, in response to client request)
-** Source:  EQClassic Common/Include/GuildNetwork.h
+** Source:  eqgame.exe 0x496743 case 0x2192: (len - 4) / 60 entries, capped at
+**          0x200, copied from offset 4.  0x4dfe8d matches guild_id at 0 and
+**          reads exists as an int32 at 40; the name printed is at 4.
 ** Size:    GuildsListEntry_Struct = 60 bytes
 **          GuildsList_Struct      = 4 + 60 * MAX_GUILDS = 30724 bytes
 **
 ** The client uses this table to map the uint16 GuildID in Spawn_Struct to a guild
 ** tag string shown above the entity's name.  Without it the GuildID byte is
 ** unmapped and no tag is rendered.  Empty slots use guild_id=0xFFFFFFFF, exists=0
-** and 0xFF/0x00 fill bytes (see WorldGuildManager::CreateBlankGuildsListEntry_Struct
-** in EQClassic).
+** and 0xFF/0x00 fill bytes; the fill is the server's own choice, since the client
+** reads only guild_id, name and the exists dword (see FillGuildsListEntry).
 */
 static constexpr uint32_t MAX_GUILDS = 512;
 
@@ -606,8 +703,9 @@ struct GuildsList_Struct
 // char-select, and the zone when the client asks for it again with 0x2821 —
 // must lay a slot out identically, so the pattern lives here rather than being
 // written out twice and drifting.
-// Empty slots use guild_id = 0xFFFFFFFF and exists = 0; the 0xFF/0x00 fill is
-// from EQClassic WorldGuildManager::CreateBlankGuildsListEntry_Struct.
+// Empty slots use guild_id = 0xFFFFFFFF and exists = 0.  The 0xFF/0x00 fill is
+// a server-side choice the client never reads, except that exists is read as an
+// int32 (eqgame.exe 0x4dfe8d), so unknown2's first three bytes must stay 0.
 static inline void FillGuildsListEntry(GuildsListEntry_Struct& e,
                                        uint32 guild_id, const char* guild_name)
 {
@@ -629,14 +727,17 @@ static inline void FillGuildsListEntry(GuildsListEntry_Struct& e,
 ** Opcode:  OP_GuildInvite = 0x1721 (bidirectional), OP_GuildRemove = 0x1921
 **          (client -> zone)
 ** Size:    68 bytes
-** Source:  EQClassic Common/Include/GuildNetwork.h::GuildCommand_Struct
+** Source:  eqgame.exe senders 0x4c9ef6 (/guildinvite) and 0x4ca148
+**          (/guildremove), both 0x44 bytes; incoming invite handler
+**          0x496743 jt[68] -> 0x491272.
 **
-** Field ORDER is the one thing here worth stating carefully, because
-** EQClassic labels it inconsistently: GuildNetwork.h names the leading field
-** "Invitee" for invites but "Remover" for removes.  The working code in
-** EQClassic LS/zone/worldserver.cpp (ServerOP_GuildInvite) settles it —
-** it fills othername (offset 0) with the TARGET and myname (offset 30) with
-** the SENDER, which is also the modern EQEmu GuildCommand_Struct layout.
+** Field ORDER is the one thing here worth stating carefully.  The client
+** settles it both ways: its senders fill othername (offset 0) with the TARGET
+** and myname (offset 30) with the SENDER, and 0x491272 only acts on an invite
+** whose offset 0 is the local player, printing offset 30 as the inviter.  That
+** is also the modern EQEmu GuildCommand_Struct layout.  Both senders store the
+** guild id as an int16 and never write 62-63, so unknown[] is stack garbage.
+** On remove, rank is the remover's own rank; on invite, the rank offered.
 ** The inbound handlers do not rely on this: they identify the sender by
 ** matching either name field against the session's own character, so a
 ** swapped client would still be read correctly.
@@ -658,8 +759,8 @@ struct GuildCommand_Struct
 ** Source:  eqgame.exe 0x4a54c8, the client's own /guildmotd handler.  It builds
 **          a 0x224-byte buffer, copies the sender's name to offset 0, stores
 **          the guild id as an int32 at 0x20, and formats "%s - %s" (name, text)
-**          into offset 0x24 before sending opcode 0x0322.  EQClassic's server
-**          reads the text at [36] for the same reason.
+**          into offset 0x24 before sending opcode 0x0322.  0x4d5d0f sends the
+**          same 0x224 bytes with the text left empty.
 **
 ** An empty motd is the request form: the client only appends text when its
 ** guild rank is above member, and sends the packet either way.
@@ -676,11 +777,16 @@ struct GuildMOTD_Struct
 ** GuildInviteAccept_Struct
 ** Opcode:  OP_GuildInviteAccept = 0x1821  (client -> zone)
 ** Size:    68 bytes — same length as GuildCommand_Struct, different layout
-** Source:  EQClassic Common/Include/eq_packet_structs.h::GuildInviteAccept_Struct
+** Source:  eqgame.exe senders 0x4818cb (accept/decline buttons), 0x481474
+**          (invite window timed out) and 0x491272 (automatic answers), all
+**          0x44 bytes: inviter at 0, own name at 30, response int32 at 60,
+**          guild id int16 at 64.
 **
-** response carries the GUILDRANK enum from GuildNetwork.h: 0/1/2 accept at
-** that rank, 4 = the client's invite window timed out, 5 = the player clicked
-** decline.  Anything other than 0/1/2 is a refusal.
+** response: 0/1/2 = accept at the GUILDRANK offered in the invite, 3 = already
+** in another guild (0x491272), 4 = the invite window timed out (0x481474) or
+** was already open (0x491272), 5 = declined, by click (0x4818cb) or
+** automatically (0x491272), 10-12 = already at that rank (0x491272).
+** Anything other than 0/1/2 is a refusal.
 */
 struct GuildInviteAccept_Struct
 {
@@ -695,7 +801,10 @@ struct GuildInviteAccept_Struct
 ** SpawnAppearance_Struct
 ** Opcode:  OP_SpawnAppearance = 0xf520
 ** Direction: zone server -> client (and client -> server for self)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: SpawnAppearance_Struct
+** Source:  eqgame.exe 0x496743 case 0x20f5 -> 0x4939eb copies 0xc bytes, finds
+**          the spawn by the int32 at 0 (so unknown1 must stay 0) and switches
+**          on the int16 type at 4 with parameter at 8.  The client sends the
+**          same 12 bytes (e.g. 0x4a4f81).
 ** Size:    12 bytes
 */
 struct SpawnAppearance_Struct
@@ -713,17 +822,21 @@ struct SpawnAppearance_Struct
 ** Illusion_Struct
 ** Opcode:  OP_Illusion = 0x9120
 ** Direction: zone server -> client
-** Source:  EQClassic Zone/Source/mob.cpp :: SendIllusionPacket
-**          EQClassic Common/Include/eq_packet_structs.h :: Illusion_Struct
+** Source:  eqgame.exe 0x496743 jt[28]: finds the entity by the name at 0
+**          (0x4b1435), then reads race at 62, gender at 64, texture at 66,
+**          helm at 68 and face at 70 (-1 keeps race/helm/face).  It has no
+**          length check; 72 bytes covers the last field it reads.
 ** Size:    72 bytes
 **
 ** The client identifies the target entity by NAME (not spawn_id), reading the
-** name field as a null-terminated string from offset 0.  EQClassic's own
-** SendIllusionPacket uses strcpy (no length limit), so names longer than 15
-** chars overflow into unknown016-028 — the client handles this gracefully.
+** name field as a null-terminated string from offset 0.  The handler reads
+** nothing from 16 to 61, so names longer than 15 chars can run on into
+** unknown016-028 — the client handles this gracefully.
 ** Do NOT use strncpy to fill name; use the raw-buffer helper to write the full
 ** null-terminated name so long-named NPCs (e.g. "Priest of Discord") match.
 ** jackbauer at offset 48 must always be 24 or the client ignores the packet.
+** CLIENT DISAGREES: the jt[28] handler never reads offset 48 at all; the
+** server writes 24 there anyway.
 ** race/gender/texture/helm/face are int16.
 */
 struct Illusion_Struct
@@ -753,13 +866,15 @@ struct Illusion_Struct
 ** SpawnPositionUpdate_Struct
 ** Used as element of SpawnPositionUpdates_Struct (OP_MobUpdate = 0xa120)
 ** and as the payload for OP_ClientUpdate = 0xf320.
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: SpawnPositionUpdate_Struct
+** Source:  eqgame.exe 0x496743 case 0x20f3 (= 0xf320): spawn id int16 at 0,
+**          then 0x4a3717 reads offsets 2-14.  The client sends its own 0xf320
+**          as 15 bytes (0x4d5d0f).
 ** Size:    15 bytes
 **
 ** NOTE: same velocity bitfield caveat as Spawn_Struct — use explicit bit ops.
 **
-** The delta bitfield below is declared the way EQClassic declares it, and
-** EQClassic has it WRONG.  There are no spacer bits: the client reads three
+** The delta bitfield below is declared with 10-bit fields and spacer bits,
+** and that is WRONG.  There are no spacer bits: the client reads three
 ** signed fields of 11 / 11 / 10 bits, which is what makes them add to 32.
 ** Confirmed in eqgame.exe — encoder at 0x4a36b4 masks with 0x7ff and shifts
 ** by 11 twice; decoder at 0x4a3807 sign-extends bits 0-10 and 11-21 from
@@ -792,7 +907,9 @@ struct SpawnPositionUpdate_Struct
 ** SpawnPositionUpdates_Struct
 ** Opcode:  OP_MobUpdate = 0xa120
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: SpawnPositionUpdates_Struct
+** Source:  eqgame.exe 0x496743 case 0x20a1 (= 0xa120): int32 count at 0
+**          (clamped to (len - 4) / 15), then count 15-byte updates from
+**          offset 4, each applied by 0x491075.
 */
 struct SpawnPositionUpdates_Struct
 {
@@ -805,7 +922,8 @@ struct SpawnPositionUpdates_Struct
 ** TimeOfDay_Struct
 ** Opcode:  OP_TimeOfDay = 0xf220
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: TimeOfDay_Struct
+** Source:  eqgame.exe 0x496743 jt[53] copies 6 bytes: hour, minute, day,
+**          month bytes at 0-3, year int16 at 4.
 ** Size:    6 bytes
 */
 struct TimeOfDay_Struct
@@ -822,8 +940,11 @@ struct TimeOfDay_Struct
 ** Stamina_Struct
 ** Opcode:  OP_Stamina = 0x5721
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Stamina_Struct
-** Size:    8 bytes (6 fields + 2 padding per EQClassic "Length: 8 Bytes" comment)
+** Source:  eqgame.exe 0x496743 case 0x2157 (= 0x5721): food int16 at 0 and
+**          water int16 at 2 (each clamped to 0..32000); fatigue is read as
+**          a signed byte at 4 and passed to 0x480dfb.
+** Size:    8 bytes (3 fields + 2 padding; not yet confirmed in the client:
+**          the handler never checks the length and reads nothing past 4)
 */
 struct Stamina_Struct
 {
@@ -841,7 +962,9 @@ struct Stamina_Struct
 /*
 ** SpellBuff_Struct  (10 bytes)
 ** Embedded in PlayerProfile_Struct::buffs[BUFF_COUNT].
-** Source:  EQClassic Common/Include/PlayerProfile.h :: SpellBuff_Struct
+** Source:  eqgame.exe 0x4251b9 (copies the 10-byte entry at profile-object
+**          +0x284 + slot*10, i.e. PP 648) and 0x496743 case 0x2132 (matches
+**          byte 0 and spellid at +4): size and spellid offset confirmed.
 */
 struct SpellBuff_Struct
 {
@@ -857,7 +980,10 @@ struct SpellBuff_Struct
 /*
 ** ItemProperties_Struct  (10 bytes)
 ** Embedded in PlayerProfile_Struct inventory property arrays.
-** Source:  EQClassic Common/Include/PlayerProfile.h :: ItemProperties_Struct
+** Source:  eqgame.exe 0x4ce8c0 (0x2e20 upload builder): 10-byte stride at PP
+**          348; it zeroes bytes 0 and 2 of empty slots and copies 10 bytes
+**          from the item for filled ones.  Byte 2 as charges is not yet
+**          confirmed in the client.
 */
 struct ItemProperties_Struct
 {
@@ -871,7 +997,12 @@ struct ItemProperties_Struct
 ** PlayerProfile_Struct
 ** Opcode:  OP_PlayerProfile = 0x2d20
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/PlayerProfile.h :: PlayerProfile_Struct
+** Source:  eqgame.exe 0x496743 jt[7] (client 0x202d): inflates the packet,
+**          requires exactly 0x1fa8 = 8104 bytes, checks the checksum of bytes
+**          4..8103 (0x4e04a2) against the first dword, then copies those 8100
+**          bytes into the client's profile object, so profile-object offsets
+**          run 4 behind the PP offsets below.  The client uploads the same
+**          8104-byte layout as 0x2e20 (0x4ce8c0).
 ** Size:    8104 bytes
 **
 ** Buffer-over-read guard: when encoding, iterate ONLY up to the Trilogy
@@ -938,18 +1069,18 @@ struct PlayerProfile_Struct
 /*2508*/	int8	skills[74];
 /*2582*/	int8	unknown2582[34];
 /*2616*/	int8	test_unknown;
-/*2617*/	int8	unknown2617[16];			// Harakiri: some of these bits are very important, if they are not 0 the client will request something from the server with opcode 0x0e40 during login and will not load the zone further (there seems be a 60sec timeout on this), the opcode will be sent from sub_4D5968 if at byte 2648 there is a bit > 0, this bit is set by sending OP_ZoneUnavailable 0xa220. Byte 2632 is the 0xFF terminator the client writes at the end of its innate/skill block (mirrors `unknown_skillvoid` in the PoP-era Mac PP).
-/*2633*/	uint16	air_supply;					// Breath meter, in the client's own units.  Drowning is client-authoritative on v29c: the client counts this down while submerged and reports the damage back as OP_Action (0x5820) type 0xFB; nothing server-side tracks it.  The client re-fills the value on its own once your head is above water, but at zone-in it seeds from THIS field — so shipping 0 here makes anyone who arrives underwater drown instantly (qeynos -> qcat aqueduct: 185 dmg/tick, 10 ticks, then a client-reported OP_Death).  Same role as air_remaining in the Titanium PP (@14900) and air_supply in the Mac PP (@3237); EQClassic and EQMacEmu both left it unmapped.  Offset pinned 2026-08-27 from a client PP upload (0x2e20): the ONLY byte the client writes anywhere in 2582..2743, sitting immediately after the 0xFF at 2632, exactly where the Mac layout puts air_supply after unknown_skillvoid.  Observed at-rest (on land) value: 45.
-/*2635*/	int8	unknown2635[109];			// 2635..2743.  Per the Mac layout this is texture / height / width / length / view_height / boat[32] / pad; none of it confirmed for v29c, and byte 2648 in particular must stay 0 (see above).
+/*2617*/	int8	unknown2617[16];			// Keep the bytes up to 2652 zero.  PP 2652 (profile-object +0xa58) is the boat / vehicle name: when it is non-empty, eqgame.exe 0x4d5968 sends 0x0e40 ("SENDING OUT A MSG LOCATE VEHICLE", the name as payload) during zone-in, and the 0xa220 handler (0x496743 jt[34]) compares its 64-byte name against the same field ("You don't have a ticket", vehicle transfer).  That the zone-in then stalls until answered (with a ~60 s timeout) is not yet confirmed in the client. Byte 2632 is the 0xFF terminator the client writes at the end of its innate/skill block (seen in client 0x2e20 uploads; the code that writes it is not yet confirmed in the client).
+/*2633*/	uint16	air_supply;					// Breath meter, in the client's own units.  Drowning is client-authoritative on v29c: the client counts this down while submerged and reports the damage back as OP_Action (0x5820) type 0xFB; nothing server-side tracks it.  The client re-fills the value on its own once your head is above water, but at zone-in it seeds from THIS field — so shipping 0 here makes anyone who arrives underwater drown instantly (qeynos -> qcat aqueduct: 185 dmg/tick, 10 ticks, then a client-reported OP_Death).  Same role as air_remaining in the Titanium PP (@14900).  In eqgame.exe it is a signed BYTE at profile-object +0xa45 (= PP 2633; the high byte is unused): ProcessAirSupply (0x425867) refills it to the maximum from 0x41ba4e when 0x425817 returns 1, otherwise counts it down and, at < 1, sends the 0xFB OP_Action through 0x4247f0; 0x4158dc rescales it when the maximum changes and draws the breath bar from it.  Offset pinned 2026-08-27 from a client PP upload (0x2e20): the ONLY byte the client writes anywhere in 2582..2743, sitting immediately after the 0xFF at 2632.  Observed at-rest (on land) value: 45.
+/*2635*/	int8	unknown2635[109];			// 2635..2743.  PP 2652 holds the boat / vehicle name: eqgame.exe 0x4c71a3 reads the string at profile-object +0xa58 and looks the boat up ("No ticket found for the %s").  The rest (texture / height / width / length / view_height / pad, by analogy with another client's layout) is not yet confirmed in the client, and byte 2648 in particular must stay 0 (see above).
 /*2744*/	int8	autosplit;
 /*2745*/	int8	unknown2745[3];
-/*2748*/	int8	pk_acknowledge;				// NOT the PVP flag, despite EQClassic naming it `pvpEnabled`.  This is the byte the CLIENT writes when it answers the "ARE YOU SURE you wish to be player kill (Pkill)..." dialog (EQClassic PlayerProfile.h:113: "Harakiri Client sets this bit when sending OP_PKAcknowledge back with 1, player name does not go red tho").  Writing it server-side changes nothing the client renders or gates on; the live flag is `pvp` at 4171.
+/*2748*/	int8	pk_acknowledge;				// NOT the PVP flag, and not a PK-dialog answer.  eqgame.exe keeps a DWORD at profile-object +0xab8 (= PP 2748..2751, so 2749-2751 must stay zero): the 0x8c21 (/becomenpc) handler (0x496743 case 0x218c, "You are now able to kill anyone...") sets it to 1, and it is read by CastSpell 0x41f381 (== 1 skips the "Insufficient Mana" check), the spell-effect applier 0x420505, and the attack/target checks 0x4b2303 / 0x4b2561.  Answering the "ARE YOU SURE you wish to be player kill (Pkill)..." dialog (0x4818cb) only sends 0x21cf with no payload and does not touch it.  CLIENT DISAGREES: the field keeps the name pk_acknowledge (client-written PK answer, gates nothing); the server never sets it and ships 0.  The live PVP flag is `pvp` at 4171.
 /*2749*/	int8	unknown2749[3];
 /*2752*/	uint32	mend_timer_ms;				// Milliseconds left on the Mend reuse timer.  At zone-in eqgame.exe 0x4b0b2b reads profile-object +0xabc (= PP 2752; object offsets run 4 behind) and sets the Mend ready time ds:0x6e106c = now + this — the same global the Mend button sets on use (0x41d87a, skill 32) and compares with the clock to light the button up again (0x4266ea).  Zero means ready, which is why Mend always came back ready after a zone.
 /*2756*/	int8	unknown2756[8];
 /*2764*/	int8	gm;
 /*2765*/	int8	unknown2765[23];
-/*2788*/	int8	discplineAvailable;			// Discipline / expansion-feature BITFIELD, not a boolean.  EQClassic (PlayerProfile.h:117) only records "needs to be 1 or the client wont sent opcode"; eqgame.exe has three separate accessors over this byte and they gate different classes.  Bit 0 (`0x4197a7`, `& 1`): base tier — the /discipline handler's very first test is `cmp DWORD PTR [player+0xae0],0` (0x4a5993, i.e. struct 2788 read as a dword, so the three pad bytes must stay zero) and it returns silently when clear, which is why warrior/monk/rogue disciplines were inert.  Bit 1 (`0x4197b2`, `& 2`): hybrid tier — Paladin/Ranger/Shadowknight/Bard route through `0x4a31a5`, which needs `[player+0xae0] >= 2` (or one of two client expansion globals set).  Bit 2 (`0x4197bf`, `& 4`): Beastlord tier, checked at 0x4a59ca.  Side effect worth knowing: any non-zero value also raises the client's own level cap from 50 to 60 (`0x4a22c0`: `push 0x32` default, `push 0x3c` when this field is set) and feeds a 51/56/60 counter at 0x4270e4.  We ship 7 (all three tiers) — see SendPlayerProfile.
+/*2788*/	int8	discplineAvailable;			// Discipline / expansion-feature BITFIELD, not a boolean: it is more than the "must be non-zero or the client won't send 0xe621" gate; eqgame.exe has three separate accessors over this byte and they gate different classes.  Bit 0 (`0x4197a7`, `& 1`): base tier — the /discipline handler's very first test is `cmp DWORD PTR [player+0xae0],0` (0x4a5993, i.e. struct 2788 read as a dword, so the three pad bytes must stay zero) and it returns silently when clear, which is why warrior/monk/rogue disciplines were inert.  Bit 1 (`0x4197b2`, `& 2`): hybrid tier — Paladin/Ranger/Shadowknight/Bard route through `0x4a31a5`, which needs `[player+0xae0] >= 2` (or one of two client expansion globals set).  Bit 2 (`0x4197bf`, `& 4`): Beastlord tier, checked at 0x4a59ca.  Side effect worth knowing: any non-zero value also raises the client's own level cap from 50 to 60 (`0x4a22c0`: `push 0x32` default, `push 0x3c` when this field is set) and feeds a 51/56/60 counter at 0x4270e4.  We ship 7 (all three tiers) — see SendPlayerProfile.
 /*2789*/	int8	unknown2789[23];			// The first THREE of these must stay zero: 2788 is read as a DWORD by the /discipline gate above, so a stray byte in 2789-2791 would turn the bitfield into garbage (still non-zero, so bit 0 keeps working, but `>= 2` and `& 4` would answer for the wrong tiers).
 /*2812*/	int32	hungerlevel;
 /*2816*/	int32	thirstlevel;
@@ -959,11 +1090,11 @@ struct PlayerProfile_Struct
 /*2944*/	ItemProperties_Struct	bankinvitemproperties[8];
 /*3024*/	ItemProperties_Struct	bankbagitemproperties[80];
 /*3824*/	int8	unknown3824[4];
-/*3828*/	float	bind_location[3][5];		// [bind_idx][coord]: y=0,x=1,z=2 per EQClassic
+/*3828*/	float	bind_location[3][5];		// [coord][slot], coord y=0,x=1,z=2 (20-byte rows).  eqgame.exe only ever touches [0..2][1] (profile-object +0xef4/+0xf08/+0xf1c = PP 3832/3852/3872): char-create 0x47f019 seeds them together with bind_point_zone, and the 0x0622 handler 0x495996 (0x496743 case 0x2206) moves the player there for spells 0x536/0x58e.  CLIENT DISAGREES: the server writes the primary bind (character_bind slot 0) to [0..2][0], so the coordinates the client uses are slot 1's.
 /*3888*/	int8	unknown3888[24];
 /*3912*/	int32	bankinvitemPointers[8];		// zero-fill: client-side pointers
 /*3944*/	int8	unknown3944[12];
-/*3956*/	int32	time1;						// Purpose unknown; matches EQClassic Common/Include/PlayerProfile.h.  NOT birthday — 2026-08-15 sigil probe wrote 946684800 (2000-01-01) here and /played displayed "Character created: Jan 1, 2005" (from time2), confirming this slot is not read by /played.
+/*3956*/	int32	time1;						// Purpose unknown; eqgame.exe 0x47eb8e (builds a fresh profile object) stores time(NULL) (0x5213e9) at profile-object +0xf70 = PP 3956, and no client read of it was found.  NOT birthday — 2026-08-15 sigil probe wrote 946684800 (2000-01-01) here and /played displayed "Character created: Jan 1, 2005" (from time2), confirming this slot is not read by /played.
 /*3960*/	int8	unknown3960[20];
 /*3980*/	int16	bank_inv[8];
 /*3996*/	int16	bank_cont_inv[80];
@@ -974,10 +1105,10 @@ struct PlayerProfile_Struct
 /*4164*/	int32	time_played_min;			// Total minutes played across all sessions, drives the "You have played this character for:" line in `/played`.  Confirmed 2026-08-15 by sigil probe (int32 sigil = 4164 planted here, client displayed "2 days, 21 hours and 24 minutes" = 4164 min).  Occupies the first 4 bytes of the former `unknown4164[6]` block, leaving 2 padding bytes before fatigue at 4170.
 /*4168*/	int8	unknown4168[2];				// Padding bytes between time_played_min and fatigue (formerly the tail of unknown4164[6]).
 /*4170*/	int8	fatigue;
-/*4171*/	int8	pvp;						// The client's own copy of the PVP flag, and the only PP byte it associates with PVP.  Pinned 2026-09-06 from eqgame.exe: the OP_SpawnAppearance type 4 (AppearanceType::PVP) handler at 0x493a64 writes the parameter byte to the mob object AND, when the mob is the local player, mirrors it to profile-object +0x1047 — which is PP byte 4171 (player-object offsets run 4 behind PP struct offsets; see the deity/guildid confirmations above).  Sits between `fatigue` and `anon`, exactly where the Mac and Titanium profiles put `pvp`.
+/*4171*/	int8	pvp;						// The client's own copy of the PVP flag, and the only PP byte it associates with PVP.  Pinned 2026-09-06 from eqgame.exe: the OP_SpawnAppearance type 4 (AppearanceType::PVP) handler at 0x493a64 writes the parameter byte to the mob object AND, when the mob is the local player, mirrors it to profile-object +0x1047 — which is PP byte 4171 (player-object offsets run 4 behind PP struct offsets; see the deity/guildid confirmations above).  Sits between `fatigue` and `anon`, exactly where the Titanium profile puts `pvp`.
 /*4172*/	int8	unknown4172;
 /*4173*/	int8	anon;
-/*4174*/	int8	gm_flag;					// The byte that unlocks the in-client GM console.  NOT the `gm` field at 2764 — that one is what EQClassic (Common/Include/PlayerProfile.h:115) and we have always called gm, and nothing in the client reads it.  Pinned 2026-09-06 from eqgame.exe: at 0x4b0a2d the local player's entity copies profile-object byte 0x104a into entity+0xf1, and entity+0xf1 is the gate every GM entry point tests — the GM console toggle at 0x4c2928 and the /praise, /warn, /edit and /private handlers at 0x4a91b3..0x4a86f6.  Profile-object offsets run 4 behind PP struct offsets (see deity/guildid above), so 0x104a is PP byte 4174.  Corroborated by position: Titanium's profile has pvp, anon, gm, guildrank in that order, and this byte sits directly before guildrank at 4175.
+/*4174*/	int8	gm_flag;					// The byte that unlocks the in-client GM console.  NOT the `gm` field at 2764 — that one is what we have always called gm, and nothing in the client reads it: the only client access is the 0x2e20 upload builder 0x4ce8c0, which writes profile-object +0xac8 (= PP 2764) as 1 when this byte or entity+0xf1 is set, else 0.  Pinned 2026-09-06 from eqgame.exe: at 0x4b0a2d the local player's entity copies profile-object byte 0x104a into entity+0xf1, and entity+0xf1 is the gate every GM entry point tests — the GM console toggle at 0x4c2928 and the /praise, /warn, /edit and /private handlers at 0x4a91b3..0x4a86f6.  Profile-object offsets run 4 behind PP struct offsets (see deity/guildid above), so 0x104a is PP byte 4174.  Corroborated by position: Titanium's profile has pvp, anon, gm, guildrank in that order, and this byte sits directly before guildrank at 4175.
 /*4175*/	int8	guildrank;		// GUILDRANK: 0=Member, 1=Officer, 2=Leader
 /*4176*/	int8	drunkeness;
 /*4177*/	int8	eqbackground;
@@ -1000,7 +1131,10 @@ struct PlayerProfile_Struct
 ** Death_Struct
 ** Opcode:  OP_Death = 0x4a20
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Death_Struct
+** Source:  eqgame.exe 0x496743 case 0x204a (memcpy 0x14) -> 0x4c555f, which
+**          reads spawn_id, killer_id, unknown12 (+12), attack_skill (+14) and
+**          damage (+16); corpseid (+8) is not read.  The client also sends
+**          this 20-byte struct itself (0x422a48, len 0x14).
 ** Size:    20 bytes
 */
 struct Death_Struct
@@ -1020,7 +1154,9 @@ struct Death_Struct
 ** SpawnHPUpdate_Struct
 ** Opcode:  OP_HPUpdate = 0xb220
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: SpawnHPUpdate_Struct
+** Source:  eqgame.exe 0x496743 case 0x20b2: reads spawn_id, cur_hp and max_hp
+**          as three dwords (percent = cur*100/max for other spawns; for the
+**          local player cur_hp also goes to PP 120).
 ** Size:    12 bytes
 */
 struct SpawnHPUpdate_Struct
@@ -1035,7 +1171,8 @@ struct SpawnHPUpdate_Struct
 ** ManaChange_Struct
 ** Opcode:  OP_ManaChange = 0x7f21
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ManaChange_Struct
+** Source:  eqgame.exe 0x496743 case 0x217f: new_mana -> PP 70 (mana); when
+**          the packet is exactly 4 bytes, spell_id (+2) goes to 0x4279b4.
 ** Size:    4 bytes
 */
 struct ManaChange_Struct
@@ -1049,7 +1186,9 @@ struct ManaChange_Struct
 ** Action_Struct
 ** Opcode:  OP_Action = 0x5820
 ** Direction: zone server -> client (combat actions and damage notifications)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Action_Struct
+** Source:  eqgame.exe 0x4247f0 (sender, len 0x1c: target, source, type byte
+**          +8, spell int16 +10, damage +12) and 0x496743 case 0x2058 ->
+**          0x4949f1 (reads target, source, type, damage).
 ** Size:    28 bytes
 **
 ** NOTE: EQEmu OP_Damage also encodes via this struct at the same Trilogy opcode.
@@ -1070,7 +1209,14 @@ struct Action_Struct
 ** Attack_Struct
 ** Opcode:  OP_Attack = 0x9f20
 ** Direction: client -> zone server (auto-attack initiation)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Attack_Struct
+** Source:  eqgame.exe: an ANIMATION packet {spawn_id, anim id dword +4, float
+**          speed +8}, 12 bytes, both ways.  The client sends it when its own
+**          player animates (skill use 0x41ec4f, fishing cast 0x41d790, emotes
+**          0x4cc92f) and plays it on the named spawn when received (0x496743
+**          case 0x209f, memcpy 0xc -> 0x48ed3b).  CLIENT DISAGREES with the
+**          name and the Direction line above: the struct is still called
+**          Attack_Struct with a byte `type`; the server already uses it as the
+**          animation packet both ways (HandleAnimation, ZN_OP_SocialAction).
 ** Size:    12 bytes
 */
 struct Attack_Struct
@@ -1089,7 +1235,9 @@ struct Attack_Struct
 ** CastSpell_Struct
 ** Opcode:  OP_CastSpell = 0x7e21
 ** Direction: client -> zone server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: CastSpell_Struct
+** Source:  eqgame.exe 0x41f381 (sender, len 0x10): slot +0, spell_id +2,
+**          inventoryslot +4, target_id +8; cs_unknown2 (+12) is a checksum of
+**          the 600-byte spell record (0x4e04a2, then 0x4a0792).
 ** Size:    16 bytes
 */
 struct CastSpell_Struct
@@ -1107,8 +1255,7 @@ struct CastSpell_Struct
 ** UseDiscipline_Struct
 ** Opcode:  OP_UseDiscipline = 0xe621
 ** Direction: client -> zone server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: UseDiscipline_Struct
-**          plus eqgame.exe 0x4a5984 (the /discipline command handler).
+** Source:  eqgame.exe 0x4a5984 (the /discipline command handler).
 ** Size:    4 bytes
 **
 ** Sent when the player types `/discipline <name>`.  The whole payload is a
@@ -1120,8 +1267,8 @@ struct CastSpell_Struct
 ** Index 0 means "bare `/discipline`, no argument".  The client prints its own
 ** per-class usage line and then falls THROUGH to the same send with the value
 ** still zero (eqgame.exe 0x4a5a17: `strlen(arg) < 1` -> print -> 0x4a5a9f),
-** so this arrives on the wire like any other index — matching EQClassic's
-** "0 = without param" note.  Confirmed on the wire 2026-09-08:
+** so this arrives on the wire like any other index, with 0 meaning "no
+** argument".  Confirmed on the wire 2026-09-08:
 ** `rx opcode=E621 plen=4 payload=[00 00 00 00]` from a bare /discipline.
 **
 ** Index 10 is `/resetdiscipline`, a GM-only test-server command
@@ -1141,7 +1288,10 @@ struct UseDiscipline_Struct
 ** BeginCast_Struct
 ** Opcode:  OP_BeginCast = 0xa920
 ** Direction: zone server -> client (show cast bar), client -> server (cast started)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: BeginCast_Struct
+** Source:  eqgame.exe 0x496743 jt[35] (memcpy 0xc) -> 0x4c86f8: caster_id +0,
+**          spell_id read as int16 at +4 (-1 = fishing cast), cast_time +8.
+**          CLIENT DISAGREES with the Direction line above: the client has no
+**          sender for 0xa920, it only receives it.
 ** Size:    12 bytes
 */
 struct BeginCast_Struct
@@ -1156,7 +1306,10 @@ struct BeginCast_Struct
 ** CastOn_Struct
 ** Opcode:  OP_CastOn = 0x4620
 ** Direction: zone server -> client (spell landed notification)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: CastOn_Struct
+** Source:  eqgame.exe 0x496743 case 0x2046 (memcpy 0x24) -> 0x4b3c9d: when
+**          action (+28) is 0xE7, 0x4b3b47 reads target +0, source +4,
+**          instrument_mod +12 and spell_id int16 +32; otherwise +16 is a push
+**          distance (float) applied along heading +20 and angle +24.
 ** Size:    36 bytes
 */
 struct CastOn_Struct
@@ -1179,7 +1332,9 @@ struct CastOn_Struct
 ** Buff_Struct
 ** Opcode:  OP_Buff = 0x3221
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Buff_Struct
+** Source:  eqgame.exe 0x4251b9 (sender, len 0x14: entity id +0, the 10-byte
+**          SpellBuff_Struct at +4, buff slot +16) and 0x496743 case 0x2132
+**          (matches byte +4 and spell_id +8 against the profile's buffs).
 ** Size:    20 bytes
 */
 struct Buff_Struct
@@ -1197,7 +1352,9 @@ struct Buff_Struct
 ** MemorizeSpell_Struct
 ** Opcode:  OP_MemorizeSpell = 0x8221
 ** Direction: both (client memorize request, server confirmation)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: MemorizeSpell_Struct
+** Source:  eqgame.exe 0x457617 (sender, len 0xc) and 0x496743 case 0x2182 ->
+**          0x491e6e(scribing, slot, spell_id): 0 writes spell_book[slot]
+**          (PP 1878), 1 writes spell_memory[slot] (PP 2390).
 ** Size:    12 bytes
 **
 ** scribing: 0=scribe to book, 1=memorize to gem, 3=gray-out gem (forget)
@@ -1214,9 +1371,8 @@ struct MemorizeSpell_Struct
 ** SwapSpell_Struct
 ** Opcode:  OP_SwapSpell = 0xce21
 ** Direction: both (client requests the swap, server echoes it to apply it)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: SwapSpell_Struct,
-**          confirmed against eqgame.exe (send site 0x462019 pushes size 8;
-**          inbound handler 0x49bd86 reads two dwords).
+** Source:  eqgame.exe (send site 0x462019 pushes size 8; inbound handler
+**          0x49bd86 reads two dwords and swaps PP 1878 spell_book entries).
 ** Size:    8 bytes
 **
 ** Reordering a spell book in v29c is a two-click gesture: right-click a scribe
@@ -1250,7 +1406,9 @@ struct SwapSpell_Struct
 ** ChannelMessage_Struct
 ** Opcode:  OP_ChannelMessage = 0x0721
 ** Direction: both
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ChannelMessage_Struct
+** Source:  eqgame.exe 0x496743 jt[59]: targetname +0, sender +0x20, chan_num
+**          +0x42, message +0x46.  The fixed part is therefore 70 bytes, as the
+**          struct below has it (the "68" on the next line is off by two).
 ** Size:    68 bytes fixed + variable message tail
 */
 struct ChannelMessage_Struct
@@ -1273,7 +1431,9 @@ struct ChannelMessage_Struct
 ** WearChange_Struct
 ** Opcode:  OP_WearChange = 0x9220
 ** Direction: both
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: WearChange_Struct
+** Source:  eqgame.exe 0x40b6f6 (sender, len 0x10) and 0x496743 case 0x2092:
+**          spawn_id +0, wear_slot_id +4, slot_graphic +5, color +8, and byte
+**          +12 (wc_unknown3) stored to entity+300.
 ** Size:    16 bytes
 */
 struct WearChange_Struct
@@ -1297,14 +1457,17 @@ struct WearChange_Struct
 ** ClassicItem_Struct  (292 bytes)
 ** Opcode:  OP_CharInventory = 0xf621 (bulk, deflated), OP_SummonedItem = 0x7821 (single)
 ** Direction: zone server -> client
-** Source:  EQMacEmuTrilogy common/patches/trilogy_structs.h :: Item_Struct
+** Source:  eqgame.exe 0x496743 case 0x2178 (new 0x124 + memcpy 0x124 = 292;
+**          rejects id(+130) < 1000 or itemtype(+194) == 13 as "bogus item")
 ** Size:    292 bytes
 **
-** Sent during zone-in (CONNECTING3 handshake) as a deflated array inside
-** OP_CharInventory (0xf621).  Wire format:
-**   uint8  item_count          [pBuffer+0]
-**   uint8  _pad                [pBuffer+1] = 0
-**   uint8  deflated_items[]    [pBuffer+2..] — zlib-deflated ClassicItem_Struct[]
+** OP_CharInventory (0xf621) as the client parses it (0x496743 case 0x21f6
+** -> 0x495456):
+**   int16  item_count          [pBuffer+0]
+**   uint8  deflated_items[]    [pBuffer+2..] — zlib-deflated entries of 294
+**                              bytes: { int16 opcode (0x2164 item / 0x2166
+**                              container / 0x2165 book); ClassicItem_Struct }
+** The server does not send 0xf621 (see SendInventoryItems in trilogy_zone.cpp).
 */
 struct ClassicItem_Struct
 {
@@ -1434,7 +1597,8 @@ static_assert(sizeof(ClassicItem_Struct) == 292,
 ** MoveItem_Struct
 ** Opcode:  OP_MoveItem = 0x2c21
 ** Direction: client -> zone server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: MoveItem_Struct
+** Source:  eqgame.exe sends 0x212c with len 0xc (e.g. 0x4dd0c2); handler
+**          0x496743 case 0x212c passes dwords +0/+4/+8 to 0x492102
 ** Size:    12 bytes
 */
 struct MoveItem_Struct
@@ -1447,8 +1611,8 @@ struct MoveItem_Struct
 
 // -------------------------------------------------------------------------
 // Merchant / vendor structs
-//   Source: EQClassic Common/Include/eq_packet_structs.h
-//           + Zone/Source/client_process.cpp (ProcessOP_Shop*)
+//   Client: request sent from 0x415efb; buy/sell sent from 0x463a0e /
+//           0x463b5d; replies handled in 0x496743 cases 0x200b..0x2038, 0x2145
 //   Opcodes: OP_ShopRequest 0x0b20, OP_ShopItem 0x0c20,
 //            OP_ShopPlayerBuy 0x2720, OP_ShopPlayerSell 0x2820,
 //            OP_ShopDelItem 0x3820, OP_ShopEnd 0x3720, OP_ShopEndConfirm 0x4521
@@ -1460,8 +1624,10 @@ struct MoveItem_Struct
 ** Direction: bidirectional (client requests open; server replies open/close)
 ** Size:    16 bytes
 **
+** Client sends 16 bytes from 0x415efb (+0 merchant id, +4 own id); the reply
+** handler (0x496743 case 0x200b) reads +0 id, byte +8 and float +12.
 ** unknown[0] = action: 1 = open window, 0 = close (faction/busy/invis refusal)
-** unknown[1] = 0x03 (constant set by EQClassic server)
+** unknown[1] = 0x03, a server-side constant; the client never reads it
 ** pricemultiplier = global buy markup; client shows buy = item.price * mult,
 **                   sell = item.price / mult.  We send EQEmu's merchant `rate`.
 */
@@ -1495,7 +1661,7 @@ struct Merchant_Purchase_Struct
 /*013*/	int8	unknown003;
 /*014*/	int8	unknown004;
 /*015*/	int8	unknown005;
-/*016*/	int32	itemcost;        // signed in EQClassic (sint32)
+/*016*/	int32	itemcost;        // signed: < 0 fails the buy-reply debit (0x4a406d)
 /*020*/
 };
 
@@ -1542,10 +1708,11 @@ static_assert(sizeof(Item_Shop_Struct)         == 301, "Trilogy Item_Shop_Struct
 ** Consume_Struct
 ** Opcode:  OP_ConsumeFoodDrink = 0x5621
 ** Direction: client -> zone server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Consume_Struct
+** Source:  eqgame.exe 0x428193 (auto) and 0x46ab71 (right-click) send 0x2156
+**          with len 0x10: +0 slot, +4 auto_consumed, +8 = -1, +12 Type
 ** Size:    16 bytes
 **
-** auto_consumed: 0xffffffff=auto, 222=right-clicked
+** auto_consumed: 0xffffffff=auto, 999=right-clicked (0x46ab71)
 ** Type: 0x01=food, 0x02=drink
 */
 struct Consume_Struct
@@ -1566,7 +1733,9 @@ struct Consume_Struct
 ** Consider_Struct
 ** Opcode:  OP_Consider = 0x3721
 ** Direction: client -> server (request), server -> client (response)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Consider_Struct
+** Source:  eqgame.exe sends 0x2137 with len 0x1c from 0x4a6a08 (+0 own id,
+**          +4 target id); reply 0x496743 case 0x2137 -> 0x4c8aba reads
+**          faction at +8 and unworthy at +24
 ** Size:    28 bytes
 */
 struct Consider_Struct
@@ -1581,15 +1750,20 @@ struct Consider_Struct
 
 /*
 ** GroupUpdate_Struct
-** Opcode:  OP_GroupUpdate = 0x2620
+** Opcode:  OP_GroupUpdate = 0x2640 (client constant 0x4026)
 ** Direction: zone server -> client
-** Source:  EQMacEmuTrilogy/common/patches/trilogy_structs.h :: GroupUpdate_Struct
+** Source:  eqgame.exe 0x496743 (compare 0x4026) -> 0x491632 -> 0x4a3050:
+**          action dword at +224, names at +32 / +64 (228 bytes)
 ** Size:    228 bytes
 **
-** action: 0=join, 1=?, 2=?, 3=other leaves, 4=you leave
-** Names are 32-byte NUL-terminated (PC_MAX_NAME_LENGTH on v29c).
-** membername[] holds the OTHER five group members from your perspective
-** (yourname is you, leader-or-not).
+** action, as 0x4a3050 applies it to the client's roster:
+**   0 = add othername, 1 = remove othername, 2 = no roster change,
+**   3 = replace othername with membername[0] (an empty one clears the slot),
+**   4 = load the roster from the six names at +32 (othername, membername[]),
+**   5 = "You cannot join that group, it is full" (roster cleared).
+** Names are 32-byte NUL-terminated fields.  yourname (+0) is never read.
+** CLIENT DISAGREES: HandleOutgoingGroupUpdate (trilogy_client.cpp) sends
+**   action 1 as NEW_LEADER, which the client applies as "remove that member".
 */
 struct GroupUpdate_Struct
 {
@@ -1602,14 +1776,18 @@ struct GroupUpdate_Struct
 
 /*
 ** GroupInvite_Struct
-** Opcode:  OP_GroupInvite = 0x3e20 (popup) AND OP_GroupInvite2 = 0x4020
+** Opcode:  OP_GroupInvite = 0x3e20 (see below) AND OP_GroupInvite2 = 0x4020
 ** Direction: BOTH (client sends to start; server pushes popup to invitee)
-** Source:  EQMacEmuTrilogy trilogy_structs.h — trust the field sizes
-**          (char[30] / char[30] / uint8[31]), NOT the offset comments
-**          in that file which suggest 64/64/65 — those are decorative
-**          and inconsistent with the actual field declarations.  The
-**          v29c wire is 91 bytes (= 30 + 30 + 31), confirmed via
-**          packet capture from a live invite attempt.
+** Source:  eqgame.exe 0x4caf5e sends 0x4020 with len 0x5b: +0 target name,
+**          +30 own name, +60 char[30] (always empty when sent), +90 one
+**          byte from the inviter's spawn (+0xa0).  0x496743 case 0x2040
+**          -> 0x4cb248 shows the popup from +30 and, if set, the name at +60.
+**          Also matches a packet capture from a live invite attempt.
+** CLIENT DISAGREES: 0x3e20 is not a group opcode in the client.  It sends
+**          0x3e20 from 0x4cf46a to hand its cursor item to a player (name[32],
+**          name[32], type, item) and case 0x203e prints "You received a %s
+**          from %s".  trilogy_zone.cpp still routes inbound 0x3e20 to
+**          HandleIncomingGroupInvite.
 ** Size:    91 bytes (30 + 30 + 31)
 */
 struct GroupInvite_Struct
@@ -1622,12 +1800,11 @@ struct GroupInvite_Struct
 
 /*
 ** GroupFollow_Struct
-** Opcode:  OP_GroupFollow = 0x4220 (NOT 0x3d20 — EQMacEmuTrilogy is WRONG
-**          here; the v29c client actually sends 0x4220, matching EQClassic
-**          Common.  Opposite of OP_GroupInvite where EQMacEmu was right.)
+** Opcode:  OP_GroupFollow = 0x4220 (NOT 0x3d20; the client sends 0x4220
+**          from 0x4cb362 with len 0x3c: +0 inviter, +30 own name)
 ** Direction: client -> server (the invitee accepts)
-** Source:  Confirmed by packet capture 2026-06-18: 60-byte payload with
-**          "Landar" at offset 0 and "Danalan" at offset 30.
+** Source:  eqgame.exe 0x4cb362; also packet capture 2026-06-18: 60-byte
+**          payload with "Landar" at offset 0 and "Danalan" at offset 30.
 ** Size:    60 bytes
 */
 struct GroupFollow_Struct
@@ -1641,8 +1818,9 @@ struct GroupFollow_Struct
 ** GroupInviteDecline_Struct
 ** Opcode:  OP_GroupCancelInvite = 0x4120
 ** Direction: BOTH (client declines; server echoes to inviter)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: GroupInviteDecline_Struct
-**          (uses PC_MAX_NAME_LENGTH = 30, NOT 32)
+** Source:  eqgame.exe 0x4cb248 / 0x4cb4fa send 0x4120 with len 0x3d: +0
+**          inviter, +30 own name (30-byte names, NOT 32), +60 action;
+**          0x496743 case 0x2041 -> 0x4caefb reads +30 and +60
 ** Size:    61 bytes — confirmed by live capture 2026-06-20 (matches v29c wire)
 **
 ** Same name-width trap as GroupInvite_Struct (91B) and GroupFollow_Struct (60B):
@@ -1662,7 +1840,12 @@ struct GroupInviteDecline_Struct
 ** GroupDisband_Struct
 ** Opcode:  OP_GroupDisband = 0x4420
 ** Direction: client -> server (member leaves, kicks, or leader disbands)
-** Source:  EQMacEmuTrilogy / EQClassic
+** Source:  eqgame.exe 0x4cb4fa sends 0x4420 with len 0x3c: two 30-byte names,
+**          both the kicked member (leader kick) or both your own (leave).
+**          A leader with no kick target sends 0x9721 with no payload instead.
+** CLIENT DISAGREES: the struct reads only member[15]; +15..+59 are the rest of
+**          the first name and the second name field, and framecounter (+56)
+**          is uninitialised stack bytes in the second name's tail.
 ** Size:    60 bytes
 */
 struct GroupDisband_Struct
@@ -1678,12 +1861,14 @@ struct GroupDisband_Struct
 ** ZoneChange_Struct
 ** Opcode:  OP_ZoneChange = 0xa320
 ** Direction: client -> zone server (zone-out request)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ZoneChange_Struct
+** Source:  eqgame.exe 0x4dbf94 sends 0x20a3 with len 0x44: own name copied
+**          into a 32-byte buffer at +0, zone short name into a 36-byte
+**          buffer at +32 (bytes after its NUL are not initialised)
 ** Size:    68 bytes
 */
 struct ZoneChange_Struct
 {
-/*000*/	char	char_name[32];		// PC_MAX_NAME_LENGTH+2 in EQClassic
+/*000*/	char	char_name[32];		// 32-byte buffer in the client (0x4dbf94)
 /*032*/	char	zone_name[16];		// ZONE_SHORTNAME_LENGTH
 /*048*/	int8	zc_unknown1[20];
 /*068*/
@@ -1693,7 +1878,8 @@ struct ZoneChange_Struct
 ** ExpUpdate_Struct
 ** Opcode:  OP_ExpUpdate = 0x9921
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ExpUpdate_Struct
+** Source:  eqgame.exe 0x496743 case 0x2199 copies the dword at +0 into the
+**          profile's exp (PP offset 64)
 ** Size:    4 bytes
 */
 struct ExpUpdate_Struct
@@ -1706,11 +1892,11 @@ struct ExpUpdate_Struct
 ** LevelUpdate_Struct
 ** Opcode:  OP_LevelUpdate = 0x9821
 ** Direction: zone server -> client
-** Source:  eqgame.exe 0x49494e (the 0x9821 handler).  EQClassic's 2-byte
-**          { int8 level; int8 can_delevel } is not what the client reads.
+** Source:  eqgame.exe 0x49494e (the 0x9821 handler, 0x496743 case 0x2198).
+**          It reads three dwords, not a 2-byte { level; can_delevel }.
 ** Size:    12 bytes
 **
-** The handler reads three dwords:
+** The handler reads three dwords (all three only when the level rises):
 **   +0 level      applied only if it is greater than the current level
 **                 (signed dword compare against the PP level byte); the low
 **                 byte becomes the level, and it also raises the PP byte at
@@ -1730,7 +1916,9 @@ struct LevelUpdate_Struct
 ** SkillUpdate_Struct
 ** Opcode:  OP_SkillUpdate = 0x8921
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: SkillUpdate_Struct
+** Source:  eqgame.exe 0x496743 case 0x2189 -> 0x49553f: reads skillId as a
+**          dword at +0 (0..99) and value as a dword at +4, storing its low
+**          byte into the PP skill table ("You have become better at %s!").
 ** Size:    8 bytes
 */
 struct SkillUpdate_Struct
@@ -1746,23 +1934,24 @@ struct SkillUpdate_Struct
 ** ClassTrain_Struct
 ** Opcode:  OP_ClassTraining = 0x9c20 (bidirectional — client right-clicks GM trainer,
 **          server replies with the same opcode/size to open the training window).
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ClassTrain_Struct
+** Source:  eqgame.exe 0x415efb (client request, len 0x94, npcid +0, playerid +4)
+**          and 0x496743 case 0x209c -> 0x493581 (reply: offsets below)
 ** Size:    148 bytes
 **
-** highesttrain[i]    = max value to which the trainer can raise skill i (0..72).
+** highesttrain[i]    = max value to which the trainer can raise skill i (0..73).
 **                      Value 0 hides the skill from the window.
-** unknown[32]        = MUST contain non-zero bytes (EQClassic reference sets every
-**                      byte to 1) or the trainer dialog never opens.  This is the
-**                      "magic flag block" the client checks before drawing the UI.
-** highesttrainLang[] = max value for each language (24 slots — Harakiri-era field;
-**                      v29c clients render the language list when populated).
+** unknown[31]        = only byte 112 (unknown[30]) is read: it MUST be non-zero
+**                      or the trainer dialog never opens (0x493581 checks it
+**                      before drawing the UI).
+** highesttrainLang[] = max value for each language (24 slots; v29c clients render the language list
+**                      when populated — not yet confirmed in the client).
 */
 struct ClassTrain_Struct
 {
 /*000*/	int32	npcid;
 /*004*/	int32	playerid;
-// 74 entries, one per skill 0..73 (EQClassic declares 73, then writes the
-// 74th, Taunt, into unknown[0]).  The client lists a skill when its entry is
+// 74 entries, one per skill 0..73 (0x493581 loops 0x4a bytes from +8; the
+// last, Taunt, is skill 73).  The client lists a skill when its entry is
 // 1..252 and skips index 72 (eqgame.exe 0x493701).
 /*008*/	int8	highesttrain[74];
 // Only byte 112 (unknown[30]) is read: zero and the client closes the window
@@ -1776,7 +1965,8 @@ struct ClassTrain_Struct
 /*
 ** ClassSkillChange_Struct
 ** Opcode:  OP_ClassTrainSkill = 0x4021 (client -> zone)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ClassSkillChange_Struct
+** Source:  eqgame.exe 0x464468 (send len 0xc: trainer id +0, 0/1 skill or
+**          language +4, skill/language id +8)
 ** Size:    12 bytes
 */
 struct ClassSkillChange_Struct
@@ -1790,8 +1980,12 @@ struct ClassSkillChange_Struct
 /*
 ** ClassTrainEnd_Struct
 ** Opcode:  OP_ClassEndTraining = 0x9d20 (client -> zone, when window is closed)
-** Source:  EQClassic LS/common/eq_packet_structs.h :: GMTrainEnd_Struct
+** Source:  eqgame.exe 0x40c30a / 0x47d796 / 0x4c555f (send len 8: trainer
+**          entity id dword +0, own entity id dword +4)
 ** Size:    4 bytes
+** CLIENT DISAGREES: the client sends 8 bytes, two dwords.  The struct reads only
+** the low word of the trainer id as npcid (fine while ids < 65536) and ignores
+** the player id at +4.
 */
 struct ClassTrainEnd_Struct
 {
@@ -1804,7 +1998,7 @@ struct ClassTrainEnd_Struct
 ** SetServerFilter_Struct
 ** Opcode:  OP_SetServerFilter = 0xff21
 ** Direction: client -> zone server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: SetServerFilter_Struct
+** Source:  eqgame.exe 0x4cf829 (send len 0x3c)
 ** Size:    60 bytes
 */
 struct SetServerFilter_Struct
@@ -1817,7 +2011,8 @@ struct SetServerFilter_Struct
 ** WhoAll_Struct
 ** Opcode:  OP_WhoAll = 0xf420
 ** Direction: client -> zone server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Who_All_Struct
+** Source:  eqgame.exe 0x4ca5c7 (send len 0x4c; race +32, class +34, levels
+**          +36/+38, gm +40, guild +42 all set there)
 ** Size:    76 bytes
 */
 struct WhoAll_Struct
@@ -1828,10 +2023,10 @@ struct WhoAll_Struct
 /*036*/	int16	firstlvl;	// 0xFFFF = no level filter
 /*038*/	int16	secondlvl;
 /*040*/	int16	gmlookup;	// 0xFFFF = not /who all gm
-/*042*/	int16	wguild;		// guild ID, 0xFFFF = no guild filter.  EQClassic folds
-					// this into its trailing unknown[]; a bare /who all
-					// shows SIX 0xFFFF words at 32..43, one more filter
-					// slot than it declares.  Confirmed a guild ID:
+/*042*/	int16	wguild;		// guild ID, 0xFFFF = no guild filter.  0x4ca5c7
+					// initialises SIX 0xFFFF words at 32..43 and puts
+					// the guild number it resolves itself here (0xFFFE
+					// "friends", 0xFFFD "lfg").  Confirmed a guild ID:
 					// /who all "Fire" against a server whose guild 1 is
 					// "Fire and Fury" arrives as whom="Fire" wguild=1.
 /*044*/	int8	unknown[32];
@@ -1842,7 +2037,8 @@ struct WhoAll_Struct
 ** TradeSkillCombine_Struct
 ** Opcode:  OP_TradeSkillCombine = 0x0521
 ** Direction: client -> zone server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: Combine_Struct
+** Source:  eqgame.exe 0x41800a (send len 0x20; byte 0 = the container's type
+**          byte, +4 slot or 1000, +6 ten item ids, +30 container item id)
 ** Size:    32 bytes
 */
 struct TradeSkillCombine_Struct
@@ -1863,7 +2059,8 @@ struct TradeSkillCombine_Struct
 ** ClickObjectAck_Struct
 ** Opcode:  OP_CraftingStation = 0xd720
 ** Direction: zone server -> client (open container UI) AND client -> zone (close)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ClickObjectAck_Struct
+** Source:  eqgame.exe 0x496743 jt[51] (reads +0, +4, +8 word, +10, +12, +16
+**          word) and 0x4176a0 (close: send len 0x14, open dword = 0 at +8)
 ** Size:    20 bytes
 **
 ** Sent both directions on the same wire opcode:
@@ -1883,21 +2080,23 @@ struct ClickObjectAck_Struct
 /*012*/	uint8	slot;			// always 0x0a — number of station item slots
 /*013*/	uint8	unknown013[3];
 /*016*/	uint16	icon_nr;		// container icon
-/*018*/	uint8	unknown018[4];	// must be 4 bytes per EQClassic's #pragma pack(1) layout —
-/*022*/						// EQMacEmuTrilogy's 20-byte variant is the Mac client, NOT v29c PC
+/*018*/	uint8	unknown018[4];	// CLIENT DISAGREES: the client's close packet is 20 bytes
+/*022*/						// (0x4176a0) and it reads nothing past 17; we send 22
 };
 
 /*
 ** TeleportPC_Struct
 ** Opcode:  OP_TeleportPC = 0x4d21
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: TeleportPC_Struct
+** Source:  eqgame.exe 0x496743 case 0x214d: needs "<zone>.s3d" to exist, then
+**          0x414ced(zone, +32 y, +36 x, +40 z, +44 heading)
 ** Size:    48 bytes
 **
 ** The Trilogy client automatically decides whether to zone or intra-zone teleport
 ** based on whether zone[] matches the current zone short name.
 ** heading is sent *2 by the server; the client divides by 2.
-** If zPos == 0, send 0.1f instead (EQClassic client bug with exact 0 z).
+** If zPos == 0, the server sends 0.1f instead.  CLIENT DISAGREES that this is
+** needed: 0x414ced has no zero-z case (it skips coords >= 999999.0 only).
 */
 struct TeleportPC_Struct
 {
@@ -1914,7 +2113,7 @@ struct TeleportPC_Struct
 ** ClientTarget_Struct
 ** Opcode:  OP_ClientTarget = 0x6221
 ** Direction: client -> zone server
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: ClientTarget_Struct
+** Source:  eqgame.exe 0x425d5a (send len 4: target's entity id dword, 0 = none)
 ** Size:    4 bytes
 */
 struct ClientTarget_Struct
@@ -1928,7 +2127,7 @@ struct ClientTarget_Struct
 ** MoneyOnCorpse_Struct
 ** Opcode:  OP_MoneyOnCorpse = 0x5020
 ** Direction: zone server -> client
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: MoneyOnCorpse_Struct
+** Source:  eqgame.exe 0x496743 case 0x2050 -> 0x464e5b(byte +0, dwords +4..+16)
 ** Size:    20 bytes
 **
 ** Identical layout to EQEmu moneyOnCorpseStruct — pass-through.
@@ -1950,7 +2149,8 @@ struct MoneyOnCorpse_Struct
 ** LootingItem_Struct
 ** Opcode:  OP_LootItem = 0xa020
 ** Direction: client -> server (request), server -> client (echo)
-** Source:  EQClassic Common/Include/eq_packet_structs.h :: LootingItem_Struct
+** Source:  eqgame.exe 0x457cd6 (send len 0x10: corpse id +0, own id +4, slot
+**          word +8, auto-loot +12) and 0x496743 jt[33] -> 0x4960f2 (slot +8)
 ** Size:    16 bytes
 **
 ** Compatible with EQEmu LootingItem_Struct (same field order/sizes).
@@ -1968,7 +2168,8 @@ struct LootingItem_Struct
 
 // v29c OP_Surname (0xc421) — client sends when confirming /surname.  Server
 // echoes back with s_unknown1 filled with 1s to mark acceptance.
-// Source: EQClassic Common/Include/eq_packet_structs.h Surname_Struct.
+// Source: eqgame.exe 0x4818cb (send len 0x38: name +0, dword 0 at +32, surname
+// +36); 0x496743 case 0x21c4 accepts when the dword at +32 is non-zero.
 struct Surname_Struct
 {
 /*000*/	char	name[16];			// requesting player's first name
@@ -1980,7 +2181,8 @@ struct Surname_Struct
 // v29c OP_GMSurname (0x6e21) — broadcast to nearby clients after any surname
 // change so their nameplates refresh.  unknown[0]=1 tells the client to
 // display the new surname.
-// Source: EQClassic Common/Include/eq_packet_structs.h GMSurname_Struct.
+// Source: eqgame.exe 0x4a4c6d (/lastname send len 0x5e: name +0, gmname +30,
+// surname +60) and 0x496743 case 0x216e (applies +60 when the word at +92 != 0).
 struct GMSurname_Struct
 {
 /*000*/	char	name[PC_MAX_NAME_LENGTH];		// character being renamed
@@ -1996,10 +2198,15 @@ struct GMSurname_Struct
 //   OP_RezzAnswer   (0x9b21, client -> server): action=1 accept, action=0 decline.
 //   OP_RezzComplete (0xec21, server -> client): terminates the pending-rez state.
 //
-// Length: 160 bytes.  Field offsets from EQClassic Common/Include/eq_packet_structs.h
-// Resurrect_Struct (Tazadar / Yeahlight annotations).  The v29c client only reads
-// targetName to decide whom the popup is aimed at ("If its wrong you wont see any
-// window"); the corpse entity ID drives lookup on the caster side.
+// Length: 160 bytes.  0x496743 case 0x212a -> 0x495c57 memcpy's 0xa0 bytes and
+// shows the popup only if targetName (+52) matches the player's name; it reads
+// casterName (+88) and spellID (+120).  The answer goes back verbatim with
+// action (+156) set (0x4818cb, len 0xa0).  0x21ec -> 0x495d83 checks action == 1,
+// then moves the player to zoneName/y/x/z (+4, +36..+44) of the stored request.
+// The corpse entity ID drives lookup on the caster side.
+// CLIENT DISAGREES on fullGMRez: 0x495d83 applies resurrection sickness when
+// the dword at +48 is < 100 and restores full HP/mana with none when >= 100, so
+// 1 is an ordinary rez.  The server always sends 0.
 struct Resurrect_Struct
 {
 /*000*/	uint32	corpseEntityID;                        // corpse spawn id in caster's zone
@@ -2040,7 +2247,7 @@ struct Resurrect_Struct
 //        offset 84 is written.  Every other field is garbage and must be
 //        ignored; the server owns the pending translocate state.
 //
-//   3. zone -> client, confirmed = 1 (EQClassic's TranslocatePC) would make the
+//   3. zone -> client, confirmed = 1 (the translocate itself) would make the
 //        client move itself.  We do NOT use step 3 -- Client::Handle_OP_Translocate
 //        drives MovePC/GoToBind instead, which reaches v29c through the existing
 //        OP_TeleportPC / OP_RequestClientZoneChange translators.  Recorded here
@@ -2052,7 +2259,7 @@ struct Resurrect_Struct
 //
 // Length: 88 bytes.  Offsets 0x20 (spellID), 0x28 (caster), 0x48/0x4c/0x50
 // (y/x/z) and 0x54 (confirmed) are all direct reads in the disassembly above;
-// field names follow EQClassic Common/Include/eq_packet_structs.h.
+// the field names are our own labels for what the client does with them.
 struct Translocate_Struct
 {
 /*000*/	char	zone[16];       // destination zone SHORT name; client resolves the
@@ -2073,9 +2280,8 @@ struct Translocate_Struct
 // -------------------------------------------------------------------------
 // Petition / bug-report family
 //
-// Every offset below was pinned against eqgame.exe (v29c, 22 Aug 2001)
-// rather than taken from a reference server -- EQClassic's declarations for
-// this family are wrong in two places (noted inline).
+// Every offset below was pinned against eqgame.exe (v29c, 22 Aug 2001).
+// Two of them are easy to get wrong (noted inline).
 // -------------------------------------------------------------------------
 
 /*
@@ -2134,10 +2340,9 @@ struct PetitionUpdate_Struct
 **   +072 "ZONE: %s"          +1188 "GM TEXT: %s"
 **   +104 "CHARACTER: %s"
 **
-** NOTE vs EQClassic (Common/Include/eq_packet_structs.h:1520): it declares
-** senttime at 148 and a 4-byte unknown at 160.  The client reads TIME from
-** 160 -- the two are swapped.  It also stops at petitiontext and never
-** declares gmtext, which the client does send.  EQEmu's own internal
+** NOTE: the client reads TIME from 160 (after CHECKOUTS 152 and UNAVAILABLE
+** 156); nothing reads 148, so senttime is NOT at 148.  The client also sends
+** gmtext after petitiontext (0x437c90).  EQEmu's own internal
 ** Petition_Struct has the field ORDER right (unknown, checkouts, unavail,
 ** senttime); only the widths differ.
 */
@@ -2170,8 +2375,7 @@ static const uint32 PETITION_FIXED_SIZE = 1188;
 ** (/feedback).  Same struct both ways; the client picks the opcode from the
 ** window's mode field, set by the command that opened it (eqgame.exe
 ** 0x4dbf36: /bugreport passes 0, /feedback passes 1) and branched on at
-** 0x463622.  Neither opcode appears in EQClassic's opcode list, and 0x3c21
-** appears in no reference tree at all.
+** 0x463622.
 **
 ** Size: 1099 bytes (0x44b), pinned at the send site (eqgame.exe 0x46362d).
 ** playername is strcpy'd from the player object at 0x46360e, so offset 0 is
@@ -2182,8 +2386,7 @@ static const uint32 PETITION_FIXED_SIZE = 1188;
 ** straight to edit controls.  They are carried through verbatim and logged
 ** rather than guessed at.
 **
-** Flag polarity is taken from the client's own label rendering, NOT from
-** EQClassic's comments, which say the opposite for both bytes:
+** Flag polarity is taken from the client's own label rendering:
 **   offset 73 (eqgame.exe 0x44e96b): 0 draws "cannot", non-zero draws "can"
 **   offset 74 (eqgame.exe 0x44eaa7): 0 draws "non-crash", non-zero "crash"
 ** Both raw bytes are also copied into the stored report body so a live

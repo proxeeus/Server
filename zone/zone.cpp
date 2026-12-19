@@ -2277,9 +2277,9 @@ bool ZoneDatabase::LoadTrilogyZonePoints(std::vector<TrilogyZoneLineNode>* out_l
 		// don't need any CenterPoint/Min/Max lookup — skip the DB round-trip
 		// for the ~96% of rows that are old-mode.
 		//
-		// For plane-crossing rows we mirror EQClassic's runtime query pattern
-		// (see EQClassic/Common/Source/database.cpp:1380-1470,
-		// getTargetZoneCenter/Max/Min). Doing it once per row at load time
+		// For plane-crossing rows we look up the paired line's CenterPoint /
+		// MaxVert / MinVert (a server-side choice; the client has no part in
+		// it). Doing it once per row at load time
 		// instead of per fire keeps the hot path DB-free. If the query returns
 		// zero rows (some plane-crossing entries in the imported dataset don't
 		// have a valid pair — e.g. 1 Y-plane row has CenterPoint set but

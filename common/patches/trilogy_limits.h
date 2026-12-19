@@ -84,9 +84,11 @@ namespace Trilogy
 		// slot at 34 which v29c's fixed 30-entry corpse array would truncate — so
 		// HandleItemPacket ItemPacketLoot renumbers wire slots 1..N sequentially at the
 		// translation boundary (via TrilogyClient's per-session loot slot map).  Corpse::
-		// MakeLootRequestPackets iterates whichever bits are set here; renumbering keeps
-		// EQClassic wire semantics (Zone/Source/PlayerCorpse.cpp:626-653 `counter++`)
-		// while the EQEmu core keeps its bitmask-driven iteration untouched.
+		// MakeLootRequestPackets iterates whichever bits are set here; renumbering gives
+		// the client what its loot window needs (eqgame.exe 0x496743 case 0x2052: items
+		// fill a 30-entry table in arrival order, a slot < 30 is a top-level loot slot
+		// and 30..399 a bag slot found as (slot-30)/10) while the EQEmu core keeps its
+		// bitmask-driven iteration untouched.
 		static const uint64 CORPSE_BITMASK      = GENERAL_BITMASK | CURSOR_BITMASK |
 		                                          (EQUIPMENT_BITMASK << 34);
 	}

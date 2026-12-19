@@ -4836,8 +4836,8 @@ void Mob::CommonDamage(Mob* attacker, int64 &damage, const uint16 spell_id, cons
 			// OP_CastOn(0x4620) flush — no OP_Damage arrival meant no
 			// FlushPendingCastOn(true), so bot offensive spell landings showed
 			// no particles, no debuff icon, and no landing text on the wire.
-			// EQClassic sends OP_CastOn unconditionally to observers; here we
-			// achieve the equivalent by ensuring OP_Damage reaches them.
+			// Observers should always get OP_CastOn (server-side choice); here
+			// we achieve that by ensuring OP_Damage reaches them.
 			if (owner->IsClient()) {
 				if (FromDamageShield && damage > 0) {
 					//special crap for spell damage, looks hackish to me

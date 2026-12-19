@@ -80,10 +80,10 @@ struct ZonePoint {
 };
 
 // Trilogy client zoning uses a completely separate table (trilogy_zone_points)
-// imported directly from EQClassic. The struct layout mirrors EQClassic's
-// runtime ZoneLineNode field-for-field, so their detection code (box vs
-// plane crossing, keepX/Y/Z + CenterPoint/MinVert/MaxVert coordinate handoff)
-// ports over 1:1. All Trilogy client zoning reads from
+// imported directly from EQClassic. The struct holds one table row field-for-
+// field, which is all the server-side detection needs (box vs plane
+// crossing, keepX/Y/Z + CenterPoint/MinVert/MaxVert coordinate handoff).
+// All Trilogy client zoning reads from
 // zone->trilogy_zone_line_list and never touches ZonePoint / zone_point_list.
 struct TrilogyZoneLineNode {
 	int32  id;
@@ -105,10 +105,10 @@ struct TrilogyZoneLineNode {
 	float  MaxVert;              // this line's vert max (source-side; Z-wall in plane-crossing modes)
 	float  MinVert;              // this line's vert min (source-side; Z-wall in plane-crossing modes)
 	int32  ToZoneID;             // paired destination line id (for symmetric coord handoff)
-	// Preloaded destination-side geometry for plane-crossing modes. EQClassic's
-	// runtime issues per-fire DB queries (getTargetZoneCenter/Max/Min at
-	// EQClassic/Common/Source/database.cpp:1380-1470) against the paired line.
-	// We resolve those once at LoadTrilogyZonePoints time by ToZoneID lookup
+	// Preloaded destination-side geometry for plane-crossing modes: the paired
+	// line's CenterPoint/MaxVert/MinVert (server-side data; the client has no
+	// part in it). Instead of a DB query per fire, we resolve those once at
+	// LoadTrilogyZonePoints time by ToZoneID lookup
 	// and cache here, so the fire path is a struct read, not a DB round-trip.
 	// Zero + dest_resolved=false for old-mode rows (they don't use these) and
 	// for plane-crossing rows whose paired line couldn't be resolved (fire

@@ -3578,9 +3578,8 @@ void Mob::DoAnim(const int animation_id, int animation_speed, bool ackreq, eqFil
 //   Stringed     -> 0x28 (40) — lute / strumming pose
 //   Percussion   -> 0x28 (40) — drum pose. The proper drum ID is 0x27 but
 //                              v29c renders nothing for it (confirmed by
-//                              in-game test 2026-06-17); EQClassic noted the
-//                              same. Fall back to the string anim so the
-//                              bard still visibly plays.
+//                              in-game test 2026-06-17). Fall back to the
+//                              string anim so the bard still visibly plays.
 //   Wind / Brass -> 0x29 (41) — flute / horn pose
 //   Singing      -> no animation (no dedicated gesture in v29c)
 //
@@ -3588,9 +3587,10 @@ void Mob::DoAnim(const int animation_id, int animation_speed, bool ackreq, eqFil
 // OP_Attack 0x9f20 by TrilogyClient::HandleAnimation, and other in-range
 // observers see the same gesture natively.
 //
-// Reference: EQClassic Zone/Source/spells.cpp Mob::DoBardSongAnim
-// (Pinedepain) — the function exists there but was left disabled at the
-// call site; the skill/anim table is correct for v29c.
+// The skill -> anim table is a server-side choice. The client's own cast
+// animation comes from the spell record instead (byte +0x254, played at
+// eqgame.exe 0x4c86f8 and 0x4b3b47). That 0x28 / 0x29 are the lute / flute
+// poses is (not yet confirmed in the client).
 // ============================================================
 void Mob::DoBardSongAnim(uint16 spell_id)
 {

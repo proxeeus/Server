@@ -40,10 +40,10 @@
 --     resisttype               89
 --     max2                     88
 --
--- Layout: EQClassic Zone/Include/spdat.h SPDat_Spell_Struct (608 bytes,
--- record = id), pinned against the client's own reads (recovery +0x1b4 at
--- 0x491f5c, recast +0x1b8, resist type +0x221).  Bytes EQClassic left as
--- spacers were matched to columns over all 1783 records: 506/508 icon/memicon,
+-- Layout: 608 bytes, record = id (the client reads it whole at id * 0x260,
+-- eqgame.exe 0x48760d), pinned against the client's own reads (recovery
+-- +0x1b4 at 0x491f5c, recast +0x1b8, resist type +0x221).  Bytes with no
+-- named field were matched to columns over all 1783 records: 506/508 icon/memicon,
 -- 542 LightType, 544 Activated, 559 basediff (signed; the client fizzle code
 -- reads it), 561 zonetype (signed), 562 EnvironmentType, 563 TimeOfDay,
 -- 596-598 CastingAnim/TargetAnim/TravelType, 604 SpellAffectIndex.

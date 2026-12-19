@@ -527,10 +527,10 @@ struct ServerZoneIncomingClient_Struct {
 // Trilogy counterpart of ServerZoneIncomingClient_Struct.  World sends it to the
 // destination zone immediately before it hands a v29c client that zone's
 // address (0x0480), and TrilogyZoneServer::HandleZoneEntry refuses any ZoneEntry
-// that does not match one.  EQClassic does the same through its `authentication`
-// table (World client.cpp SetAuthentication / Zone GetAuthentication).
-// ServerOP_ZoneIncClient is not reused: its zone handler kicks by lsid, and a
-// Trilogy client's lsid is usually 0, which would match every other one.
+// that does not match one (a server-side check of our own; the client has no
+// part in it).  ServerOP_ZoneIncClient is not reused: its zone handler kicks
+// by lsid, and a Trilogy client's lsid is usually 0, which would match every
+// other one.
 struct ServerTrilogyZoneAuth_Struct {
 	uint32	char_id;
 	uint32	account_id;
