@@ -572,7 +572,7 @@ void Lua_EntityList::SignalAllClients(int signal_id) {
 
 void Lua_EntityList::ChannelMessage(Lua_Mob from, int channel_num, uint8 language_id, const char *message) {
 	Lua_Safe_Call_Void();
-	self->ChannelMessage(from, channel_num, language_id, message);
+	self->ChannelMessage(from, channel_num, language_id, "%s", message);
 }
 
 Lua_Mob Lua_EntityList::GetRandomMob() {

@@ -938,17 +938,17 @@ void Perl_Mob_Message_StringID(Mob* self, uint32 type, uint32 string_id, uint32 
 
 void Perl_Mob_Say(Mob* self, const char* message) // @categories Script Utility
 {
-	self->Say(message);
+	self->Say("%s", message);
 }
 
 void Perl_Mob_Shout(Mob* self, const char* message) // @categories Script Utility
 {
-	self->Shout(message);
+	self->Shout("%s", message);
 }
 
 void Perl_Mob_Emote(Mob* self, const char* message) // @categories Script Utility
 {
-	self->Emote(message);
+	self->Emote("%s", message);
 }
 
 void Perl_Mob_InterruptSpell(Mob* self) // @categories Script Utility

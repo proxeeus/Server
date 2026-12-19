@@ -1297,7 +1297,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 			MessageString(Chat::DefaultText, GUILD_NOT_MEMBER2);	//You are not a member of any guild.
 		} else if (!guild_mgr.CheckPermission(GuildID(), GuildRank(), GUILD_ACTION_GUILD_CHAT_SPEAK_IN)) {
 			MessageString(Chat::EchoGuild, NO_PROPER_ACCESS);
-		} else if (!worldserver.SendChannelMessage(this, targetname, chan_num, GuildID(), language, lang_skill, message)) {
+		} else if (!worldserver.SendChannelMessage(this, targetname, chan_num, GuildID(), language, lang_skill, "%s", message)) {
 			Message(Chat::White, "Error: World server disconnected");
 		} else if (
 			RuleB(PlayerBotChat, ChatEnabled) && !is_silent && strcmp(targetname, "discard") != 0 &&
@@ -1375,7 +1375,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 		if (GetPet() && GetTarget() == GetPet() && GetPet()->FindType(SE_VoiceGraft))
 			sender = GetPet();
 
-		entity_list.ChannelMessage(sender, chan_num, language, lang_skill, message);
+		entity_list.ChannelMessage(sender, chan_num, language, lang_skill, "%s", message);
 
 		// PlayerBot chat ingress.  `this`, not `sender`: sender becomes the pet
 		// under SE_VoiceGraft and the engine wants the player who typed.
@@ -1411,7 +1411,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 				}
 			}
 
-			if (!worldserver.SendChannelMessage(this, 0, chan_num, 0, language, lang_skill, message))
+			if (!worldserver.SendChannelMessage(this, 0, chan_num, 0, language, lang_skill, "%s", message))
 			Message(0, "Error: World server disconnected");
 		}
 		else if(!RuleB(Chat, ServerWideAuction)) {
@@ -1420,7 +1420,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 			if (GetPet() && GetTarget() == GetPet() && GetPet()->FindType(SE_VoiceGraft))
 			sender = GetPet();
 
-			entity_list.ChannelMessage(sender, chan_num, language, lang_skill, message);
+			entity_list.ChannelMessage(sender, chan_num, language, lang_skill, "%s", message);
 
 			// PlayerBot chat ingress (zone-local auction only).
 			if (RuleB(PlayerBotChat, ChatEnabled) && !is_silent && strcmp(targetname, "discard") != 0 &&
@@ -1461,7 +1461,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 				}
 			}
 
-			if (!worldserver.SendChannelMessage(this, 0, chan_num, 0, language, lang_skill, message))
+			if (!worldserver.SendChannelMessage(this, 0, chan_num, 0, language, lang_skill, "%s", message))
 			{
 				Message(0, "Error: World server disconnected");
 			}
@@ -1473,7 +1473,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 			if (GetPet() && GetTarget() == GetPet() && GetPet()->FindType(SE_VoiceGraft))
 				sender = GetPet();
 
-			entity_list.ChannelMessage(sender, chan_num, language, lang_skill, message);
+			entity_list.ChannelMessage(sender, chan_num, language, lang_skill, "%s", message);
 
 			// PlayerBot chat ingress (zone-local OOC only).
 			if (RuleB(PlayerBotChat, ChatEnabled) && !is_silent && strcmp(targetname, "discard") != 0 &&
@@ -1487,7 +1487,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 	case ChatChannel_GMSAY: { /* GM Say */
 		if (!(admin >= AccountStatus::QuestTroupe))
 			Message(0, "Error: Only GMs can use this channel");
-		else if (!worldserver.SendChannelMessage(this, targetname, chan_num, 0, language, lang_skill, message))
+		else if (!worldserver.SendChannelMessage(this, targetname, chan_num, 0, language, lang_skill, "%s", message))
 			Message(0, "Error: World server disconnected");
 		break;
 	}
@@ -1618,7 +1618,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 				}
 			}
 
-			if(!worldserver.SendChannelMessage(this, target_name, chan_num, 0, language, lang_skill, message))
+			if(!worldserver.SendChannelMessage(this, target_name, chan_num, 0, language, lang_skill, "%s", message))
 				Message(0, "Error: World server disconnected");
 		break;
 	}
@@ -1694,7 +1694,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 		}
 
 		if (!is_silent) {
-			entity_list.ChannelMessage(sender, chan_num, language, lang_skill, message);
+			entity_list.ChannelMessage(sender, chan_num, language, lang_skill, "%s", message);
 
 			// PlayerBot chat ingress.  Everything that must never be classified
 			// -- '#' and '^' commands, the censor pass, is_silent -- has already
@@ -1786,7 +1786,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 	case ChatChannel_UCSRelay:
 	{
 		// UCS Relay for Underfoot and later.
-		if(!worldserver.SendChannelMessage(this, 0, chan_num, 0, language, lang_skill, message))
+		if(!worldserver.SendChannelMessage(this, 0, chan_num, 0, language, lang_skill, "%s", message))
 			Message(0, "Error: World server disconnected");
 		break;
 	}

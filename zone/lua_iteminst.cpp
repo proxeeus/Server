@@ -308,13 +308,13 @@ std::string Lua_ItemInst::GetName() {
 void Lua_ItemInst::ItemSay(const char* text) // @categories Inventory and Items
 {
 	Lua_Safe_Call_Void();
-	quest_manager.GetInitiator()->ChannelMessageSend(self->GetItem()->Name, 0, ChatChannel_Say, Language::CommonTongue, Language::MaxValue, text);
+	quest_manager.GetInitiator()->ChannelMessageSend(self->GetItem()->Name, 0, ChatChannel_Say, Language::CommonTongue, Language::MaxValue, "%s", text);
 }
 
 void Lua_ItemInst::ItemSay(const char* text, uint8 language_id) // @categories Inventory and Items
 {
 	Lua_Safe_Call_Void();
-	quest_manager.GetInitiator()->ChannelMessageSend(self->GetItem()->Name, 0, ChatChannel_Say, language_id, Language::MaxValue, text);
+	quest_manager.GetInitiator()->ChannelMessageSend(self->GetItem()->Name, 0, ChatChannel_Say, language_id, Language::MaxValue, "%s", text);
 }
 
 luabind::object Lua_ItemInst::GetAugmentIDs(lua_State* L)

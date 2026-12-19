@@ -1310,7 +1310,16 @@ uint16 EntityList::GetFreeID()
 // if no language skill is specified, sent with 100 skill
 void EntityList::ChannelMessage(Mob *from, uint8 chan_num, uint8 language, const char *message, ...)
 {
-	ChannelMessage(from, chan_num, language, Language::MaxValue, message);
+	// Format here and pass the result on as "%s": forwarding `message` as
+	// the format dropped this call's arguments, and read a '%' in the text.
+	va_list argptr;
+	char buffer[4096];
+
+	va_start(argptr, message);
+	vsnprintf(buffer, sizeof(buffer), message, argptr);
+	va_end(argptr);
+
+	ChannelMessage(from, chan_num, language, Language::MaxValue, "%s", buffer);
 }
 
 void EntityList::ChannelMessage(Mob *from, uint8 chan_num, uint8 language,
@@ -1335,7 +1344,7 @@ void EntityList::ChannelMessage(Mob *from, uint8 chan_num, uint8 language,
 		// Only say is limited in range
 		if (chan_num != ChatChannel_Say || Distance(client->GetPosition(), from->GetPosition()) < 200)
 			if (filter == FilterNone || client->GetFilter(filter) != FilterHide)
-				client->ChannelMessageSend(from->GetName(), 0, chan_num, language, lang_skill, buffer);
+				client->ChannelMessageSend(from->GetName(), 0, chan_num, language, lang_skill, "%s", buffer);
 		++it;
 	}
 }
@@ -2367,7 +2376,7 @@ void EntityList::ChannelMessageFromWorld(const char *from, const char *to,
 			if (client->GetFilter(FilterOOC) == FilterHide)
 				continue;
 		}
-		client->ChannelMessageSend(from, to, chan_num, language, lang_skill, message);
+		client->ChannelMessageSend(from, to, chan_num, language, lang_skill, "%s", message);
 	}
 }
 
