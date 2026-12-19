@@ -176,7 +176,7 @@ public:
 	// (eqgame.exe 0x426ee4) — Mob::CalcEraHPRegen / CalcEraManaRegen in
 	// client_mods.cpp — so the bar no longer snaps on every server update.
 	// With the rule off: stock Client::CalcHPRegen, and for mana the classic
-	// EQClassic formula (LS/zone/client_process.cpp L6643-6669):
+	// server-side formula (a server choice; see CalcManaRegen):
 	//   standing → +2
 	//   sitting + below 50% mana → +(MEDITATE/10) + (Level - Level/4) + 4
 	//   sitting + at/above 50% mana → +(Level + 6)
@@ -236,9 +236,9 @@ public:
 	// meditates whether or not the book is up.
 	static constexpr uint8 kMeditateNoBookLevel = 35;
 
-	// XP-for-level (override) — use the exact EQClassic v29c race×class formula
-	// from EQClassic\Zone\Source\client.cpp:771-857.  The v29c eqgame.exe computes
-	// the XP-bar fill internally using this same hardcoded table, so the
+	// XP-for-level (override) — use the exact v29c race×class formula.  The
+	// v29c eqgame.exe computes the XP-bar fill internally using this same
+	// hardcoded table (0x4807fc / 0x480391; class 900 for a warrior), so the
 	// server-side threshold MUST match or the bar visually fills before the
 	// server-side ding fires (Human Warrior level 2 = 900 in v29c, but EQEmu's
 	// default formula yields 1000 — that 100-exp window is what made the user
@@ -261,11 +261,10 @@ public:
 	// and broadcast movement to nearby Titanium clients.
 	void TrilogyPositionUpdate(float x, float y, float z, float heading);
 
-	// EQClassic-parity server-side zone-line detection.
+	// Server-side zone-line detection (a server-side design).
 	//
 	// Iterates zone->trilogy_zone_line_list (populated from trilogy_zone_points,
-	// direct EQClassic import) and mirrors EQClassic's ScanForZoneLines
-	// (Client_Commands / Zone/Source/client.cpp:3780+) semantics:
+	// direct EQClassic import) with these semantics:
 	//
 	//   UseNewZoning=0  -> old-mode box test |dx|<=Zrange && |dy|<=Zrange with
 	//                      Z tolerance (maxZDiff, 50000 if 0) and eye-level
@@ -274,7 +273,7 @@ public:
 	//                      per sign of triggerX) with MinVert/MaxVert Z-wall.
 	//   UseNewZoning=2  -> Y-based plane crossing, same idea.
 	//
-	// On fire, computes the destination via EQClassic's keepX/Y/Z + preloaded
+	// On fire, computes the destination via the keepX/Y/Z + preloaded
 	// dest_CenterPoint/dest_MinVert/dest_MaxVert (see zone.h TrilogyZoneLineNode)
 	// remap, stores it in m_ZoneSummonLocation, sets m_trilogy_use_eqclassic_dest
 	// so Handle_OP_ZoneChange takes it verbatim, and dispatches
@@ -293,7 +292,7 @@ public:
 
 	uint16_t GetPlayerSpawnId() const { return m_player_spawn_id; }
 
-	// Build and send every door in the current zone as an EQClassic OP_SpawnDoor
+	// Build and send every door in the current zone as a v29c OP_SpawnDoor
 	// (0x9520) packet — one packet per door.  Called from TrilogyZoneServer at
 	// zone-in completion.  While m_is_zoning is true the packets are buffered in
 	// m_deferred_spawns and released by OnClientReady() once the 3D world is up.
@@ -375,17 +374,18 @@ public:
 	uint16_t GetMerchantNpcId() const { return m_merchant_npc_id; }
 	void FlushPendingLootEcho();
 
-	// ---- v29c cursor deferred-delivery queue (EQClassic parity) ----
+	// ---- v29c cursor deferred-delivery queue (server-side design) ----
 	// The v29c client only renders ONE item on cursor at a time — sending a
 	// second OP_SummonedItem while the client already holds a cursor item is
 	// silently dropped client-side, so the item vanishes visually even though
-	// the server thinks it was delivered.  EQClassic solves this with a
-	// per-client deferred queue: SummonItem checks pp.inventory[0] (cursor),
-	// and if occupied it appends a SummonedItemWaiting_Struct to a vector and
-	// returns; the queue is popped when the client clears the cursor
-	// (EQClassic Zone/Source/client.cpp:1614-1652 + client_process.cpp:1774-1779).
+	// the server thinks it was delivered.  CLIENT DISAGREES in part: its 0x7821
+	// handler (0x496743 compare 0x2178 → 0x494884) keeps its own 36-slot
+	// summoned-item list (0x6b67b4) and only rejects an item whose id matches
+	// the cursor item or one already listed (answering with 0x2c21 to=-1); the
+	// code below still holds every item server-side until the cursor clears.
 	//
-	// We mirror the same model here:
+	// The model: a per-client deferred queue — if the cursor is occupied, append
+	// the item and return; pop the queue when the client clears the cursor:
 	//   • Every cursor-directed delivery (ItemPacketTrade@slotCursor, ItemPacketLimbo,
 	//     any direct OP_SummonedItem) is routed through EnqueueOrSendSummonedItem.
 	//   • If the client cursor is free (m_client_cursor_busy == false) we send
@@ -404,8 +404,8 @@ public:
 	void EnqueueOrSendSummonedItem(const uint8_t* wire, uint32_t size);
 
 	// ---- v29c corpse loot slot renumbering + retransmit dedup ----
-	// v29c's corpse UI is a fixed 30-slot array indexed by the 1-based `counter`
-	// EQClassic emits (PlayerCorpse.cpp:626-653).  EQEmu's Corpse::MakeLootRequestPackets
+	// v29c's corpse UI is a fixed 30-entry list (0x496743 compare 0x2052; a slot
+	// >= 30 is taken as bag content of slot (n-30)/10).  EQEmu's Corpse::MakeLootRequestPackets
 	// walks loot_slot from CORPSE_BEGIN (23) using whichever bits are set in the
 	// CORPSE_BITMASK, producing sparse, non-1-based slot IDs (e.g. 23-30, 33, 34-54, 56
 	// under the `<<34` layout).  That gives wire slots 1-8, 11, 12-32, 34 — gaps at 9,
@@ -525,8 +525,8 @@ private:
 	// Uses A120 (not F320) because F320 to self is a hard XY position correction
 	// that teleports past client-side collision (walls). A120 tells the client
 	// "here's this mob + its animation" and the v29c client renders the run
-	// cycle with local collision applied — matches EQClassic SendPosUpdate
-	// (Zone/Source/mob.cpp:547) which is what SE_Fear calls.
+	// cycle with local collision applied (A120 decode: 0x491075 → 0x4a3717;
+	// the local-collision part not yet confirmed in the client).
 	void SendForcedSelfPositionUpdate(
 		const struct PlayerPositionUpdateServer_Struct* p);
 	// Small helper: wrap a single SpawnPositionUpdate_Struct in the A120
@@ -554,8 +554,8 @@ private:
 	// the shared chat token bucket.
 	void SendSystemLine(uint32_t msg_type, const std::string& text);
 	// Social-command responses.  Assist and yell relay a translated entity id;
-	// /random has no v29c wire format and is rendered as chat, the way
-	// EQClassic broadcasts it.
+	// /random has no v29c wire format (no result text in eqgame.exe) and is
+	// rendered as chat, a server-side choice.
 	void HandleOutgoingAssist(const EQApplicationPacket* app);
 	void HandleOutgoingYellForHelp(const EQApplicationPacket* app);
 	void HandleOutgoingRandomReply(const EQApplicationPacket* app);
@@ -563,8 +563,9 @@ private:
 	// Duels — OP_RequestDuel (0xcf20) and OP_DuelDecline (0xd020); OP_DuelAccept
 	// is accepted here and dropped, because v29c discards inbound 0x5d21.
 	void HandleOutgoingDuel(const EQApplicationPacket* app);
-	// Guild responses.  The invite popup has a real v29c opcode; the MOTD does
-	// not and is rendered as guild-channel chat, the way EQClassic does it.
+	// Guild responses.  The invite popup has a real v29c opcode; the MOTD is
+	// rendered as guild-channel chat (server-side choice; 0x0422 exists on the
+	// client but only prints the text @36, see HandleOutgoingGuildMOTD).
 	// The guilds list is re-sent as the same 0x9221 table world builds at
 	// char-select, which is how a guild created mid-session reaches clients
 	// already in a zone.
@@ -661,14 +662,15 @@ public:
 	void FlushPendingMobUpdates();
 
 	// Per-Tick hook called from TrilogyZoneServer::Tick.  In the current
-	// EQClassic-parity design this only resets the transition state
+	// one-push-per-leg design this only resets the transition state
 	// (m_last_forced_self_push_ms + m_last_forced_self_anim) when
 	// IsAIControlled() flips false, so the next fear/charm re-logs its
 	// first push.  No per-tick wire traffic — server-driven position
 	// updates come entirely from MoveToCommand's start / speed-change /
-	// 5s cadence through HandleClientUpdate's self-branch.  EQClassic
-	// sends one A120 per fear leg and the client extrapolates
-	// heading × anim_type between packets; a tick heartbeat over-corrects
+	// 5s cadence through HandleClientUpdate's self-branch.  The server
+	// sends one A120 per fear leg (server-side design) and the client
+	// extrapolates heading × anim_type between packets (not yet confirmed
+	// in the client); a tick heartbeat over-corrects
 	// and causes visible jitter.
 	void MaybeResetForcedSelfPushState();
 
@@ -687,8 +689,8 @@ private:
 	uint32_t m_channels_off        = 0;
 	bool     m_channels_off_loaded = false;
 
-	// EQClassic sends item delivery before the loot echo; we defer the echo
-	// until after the item packet so the client processes them in the right order.
+	// Item delivery goes before the loot echo (server-side ordering); we defer the
+	// echo until after the item packet so the client processes them in that order.
 	bool m_pending_loot_echo = false;
 	Trilogy::structs::LootingItem_Struct m_pending_echo_out{};
 
@@ -764,8 +766,9 @@ private:
 
 	// ---- Deferred OP_CastOn for correct resist behaviour ----
 	// EQEmu sends OP_Action (→ OP_CastOn for Trilogy) BEFORE the resist check.
-	// EQClassic sends OP_CastOn AFTER, with unknown2[1]=0x04 for landed spells
-	// and 0x00 for resisted spells (0x04 makes the client add the buff icon).
+	// OP_CastOn must go AFTER, with unknown2[1]=0x04 for landed spells and 0x00
+	// for resisted ones (0x4b3c9d runs the effect applier 0x420505, which adds
+	// the buff icon, only when byte @35 has bit 0x04).
 	// We defer the send until we know the outcome.
 	bool m_pending_caston_active = false;
 	Trilogy::structs::CastOn_Struct m_pending_caston_data{};
@@ -839,8 +842,8 @@ private:
 	// the chat window on unrelated guild events.
 	std::string m_last_guild_motd;
 
-	// Per-mob position-broadcast throttle for the EQClassic-faithful
-	// event-driven A120 path (HandleClientUpdate).  Without this, EQEmu's
+	// Per-mob position-broadcast throttle for the event-driven A120 path
+	// (HandleClientUpdate).  Without this, EQEmu's
 	// MovementManager can fire OP_ClientUpdate 100-500 times/sec across all
 	// in-zone mobs during heavy traffic, flooding v29c's ARQ window.  Caps
 	// each mob's per-session position broadcast rate at ~4 Hz (250 ms gap).
@@ -903,10 +906,10 @@ public:
 	// a player walks backward, and every server-side speed accessor
 	// (GetRunspeed/GetWalkspeed) is unsigned.  It cannot be re-derived.
 	//
-	// EQClassic stores exactly this (client_process.cpp:2373
-	// `animation = cu->anim_type`) and relays it to observers untouched
-	// (mob.cpp:568 `spu->anim_type = animation` in MakeSpawnUpdate).  We
-	// mirror that: capture on the way in, relay on the way out.
+	// We store exactly this and relay it to observers untouched (server-side
+	// design): capture on the way in, relay on the way out.  The observer's
+	// A120 decode (0x4a3717) reads that byte as SIGNED for any spawn that is
+	// not an NPC (spawn+0x98 != 1), so the backpedal sign survives.
 	//
 	// Stored raw — it is ALREADY a v29c wire byte and must NOT be passed
 	// through EncodeTrilogyAnim, whose /40 and x10/x12 factors are tuned
@@ -926,8 +929,8 @@ public:
 
 	// True when this client sent a position update within max_age_ms, with
 	// the reported byte in out_anim.  A fresh report of 0 is meaningful
-	// (stopped, or strafing -- see the maalanar note at
-	// EQClassic client_process.cpp:2396), so "have a report" is returned
+	// (stopped, or strafing -- a strafing client reports anim 0; not yet
+	// confirmed in the client), so "have a report" is returned
 	// separately from its value rather than overloading 0 as a sentinel.
 	bool GetSelfReportedAnim(uint64_t now_ms, int8_t& out_anim,
 	                         uint64_t max_age_ms = 1500) const {
@@ -950,9 +953,9 @@ public:
 	// character snap between a handful of facings.
 	// ── Linkdead ─────────────────────────────────────────────────────────
 	// Set when the client stops talking without camping out.  The Client
-	// object deliberately stays alive and in entity_list for a grace period,
-	// mirroring EQClassic, where CLIENT_LINKDEAD is still "in zone"
-	// (LS/zone/client.h:96) so the body can be aggroed and killed rather than
+	// object deliberately stays alive and in entity_list for a grace period
+	// (server-side choice: a linkdead player is still "in zone") so the body
+	// can be aggroed and killed rather than
 	// vanishing mid-fight.  Read by the spawn builders to stamp Spawn_Struct
 	// .LD, so someone zoning in during the window sees the flag too.
 	void SetLinkdead(bool v) { m_linkdead = v; }
@@ -966,9 +969,9 @@ public:
 	}
 
 	// ── Self-reported turn rate ──────────────────────────────────────────
-	// v29c fills delta_heading on its own position updates and EQClassic
-	// relays it verbatim to observers for PCs (client_process.cpp:2390 stores
-	// it, mob.cpp:571 sends it).  Measured on the wire at ~3.2 updates/sec
+	// v29c fills delta_heading on its own position updates and we relay it
+	// verbatim to observers for PCs (server-side design; the observer's
+	// 0x4a3717 stores it as the spawn's turn rate).  Measured on the wire at ~3.2 updates/sec
 	// during a sustained pivot, holding a steady -12 and returning to 0 when
 	// the turn stops.  It is the only field that lets an observing v29c sweep
 	// between two headings rather than snap, which is what 3.2 Hz of absolute
@@ -1050,14 +1053,12 @@ private:
 
 
 	// Authoritative model of the v29c client's current equipment-material
-	// state, per (spawn_id, slot).  Mirrors EQClassic's `equipment[]` arrays
-	// on the Mob object — same role (record of truth for what the client
-	// rendered), different location (here, because EQEmu's Mob doesn't know
-	// what specifically a v29c client has been told vs. a Titanium/RoF
-	// client).  Drives a pure "fire WearChange only on actual material
-	// change" relay in HandleOutgoingWearChange, matching EQClassic's
-	// surgical one-packet-per-mutation pattern instead of EQEmu's bulk
-	// re-broadcast philosophy.
+	// state, per (spawn_id, slot) — a record of truth for what the client
+	// rendered, kept here because EQEmu's Mob doesn't know what specifically
+	// a v29c client has been told vs. a Titanium/RoF client.  Drives a pure
+	// "fire WearChange only on actual material change" relay in
+	// HandleOutgoingWearChange: a one-packet-per-mutation pattern (server-side
+	// design) instead of EQEmu's bulk re-broadcast philosophy.
 	//
 	// Initialized at every spawn-build site (SendZoneSpawns, HandleNewSpawn,
 	// HandleSendZoneEntrySpawn, corpse spawn paths) to mirror the
@@ -1108,7 +1109,7 @@ private:
 	std::vector<Trilogy::structs::SpawnPositionUpdate_Struct> m_pending_mob_updates;
 
 	// Log-transition state for the server-authoritative self-position push.
-	// NOT a wire throttle despite the _ms name: PR#23 landed on EQClassic's
+	// NOT a wire throttle despite the _ms name: PR#23 landed on an
 	// event-driven cadence (one A120 per movement leg, client extrapolates
 	// between them) and deleted the 100ms tick heartbeat that used to read
 	// this, because over-correcting the client's extrapolation caused

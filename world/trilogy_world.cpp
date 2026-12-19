@@ -52,8 +52,15 @@
 #include <cstdlib>
 #include <cstdio>
 
-// EQNetwork world opcodes (host byte order)
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// EQNetwork world opcodes (host byte order; the client's constant is the
+// byte-swapped value).  Client evidence, eqgame.exe:
+//   0x5818 sent by 0x4e013c (name\0key\0 in a 196-byte buffer); 0x0710 is read
+//   there too (any 0x1007 reply = approved, payload unused; 0x1005 = bad login).
+//   0x4720 -> 0x496743 jt[11] (0x4923c8); 0xd821 -> 0x496743 (reads bits 0-2 of
+//   byte 0); 0x0480 -> 0x496743 (copies 0x82 bytes: IP string + port at +0x80).
+//   0x0180 is sent by the client (0x4d2fb6 / 0x4da043).  CLIENT DISAGREES: the
+//   client has no receive handler for 0x8001, so WS_SEND_ENTERWORLD_ACK is
+//   dropped on arrival; we still send it.
 static constexpr uint16_t WS_SEND_LOGIN_INFO     = 0x5818; // client -> world: session_id\0key\0
 static constexpr uint16_t WS_SEND_LOGIN_APPROVED = 0x0710; // world -> client: 1-byte 0x00
 static constexpr uint16_t WS_OP_WEAR_CHANGE      = 0x9220; // both: WearChange_Struct (16 bytes)
@@ -65,7 +72,7 @@ static constexpr uint16_t OP_ENTERWORLD          = 0x0180; // client -> world: c
 static constexpr uint16_t TRI_OP_ZoneServerInfo  = 0x0480; // world -> client: ZoneServerInfo_Struct
 static constexpr uint16_t OP_GUILDS_LIST         = 0x9221; // client -> world: request guilds (4 bytes)
 static constexpr uint16_t OP_NAME_APPROVAL       = 0x8B20; // bidirectional: name approval
-static constexpr uint16_t OP_CHAR_CREATE         = 0x4920; // client -> world: PlayerProfile (EQClassic)
+static constexpr uint16_t OP_CHAR_CREATE         = 0x4920; // client -> world: PlayerProfile (0x4d1166 sends 0x1fa4 = 8100 bytes)
 static constexpr uint16_t OP_DELETE_CHARACTER    = 0x5a20; // client -> world: 30-byte char name (null-terminated)
 static constexpr uint16_t OP_WORLD_LOGOUT        = 0x2320; // client -> world: user clicked "Quit" at char select (no payload)
 // world -> client: "the zone you asked for is not available".  The v29c handler
@@ -79,10 +86,9 @@ static constexpr uint16_t OP_WORLD_LOGOUT        = 0x2320; // client -> world: u
 //   ds:0x6b6490 = 0  → re-enables char-select slot clicks (the click handler at
 //                      0x431135 refuses to run while this is non-zero, and
 //                      0x431163 clears ds:0x6b61b4 again on the next click).
-// EQClassic's world sends it with the zone name ZEROED
-// (World/Source/client.cpp Client::SendZoneUnavail), which matches: the payload
-// is decorative.  We still send the 24-byte ZoneUnavail_Struct EQEmu and
-// EQClassic agree on so a packet log reads sensibly.
+// Since the handler reads no payload, the payload is decorative.  We still
+// send EQEmu's 24-byte ZoneUnavail_Struct with the zone name filled in so a
+// packet log reads sensibly; that is a server-side choice.
 static constexpr uint16_t TRI_OP_ZoneUnavail     = 0x0580;
 // client -> world / client -> zone: MSG_LOGOUT_PLAYER.  v29c emits this from
 // 0x4da92b once it has torn its player object down after a ZoneUnavailable, and
@@ -170,7 +176,11 @@ void TrilogyWorldServer::OnDatagram(const std::string& addr, int port, Session& 
 	if (o + 2 > size - 4) return;
 	o += 2; // SEQ
 
-	// HDR1 optional fields (per EQClassic DecodePacket; b3/0x08 skips no bytes)
+	// HDR1 ack fields.  Client parser 0x4f2990 (from 0x4f1a40): if 0x04 or 0x08
+	// is set, a 2-byte ack follows, then (hdr1 >> 4) ack-mask bytes — the same
+	// total as the 1/2/4/8 per-bit skips below.  CLIENT DISAGREES: 0x08 also
+	// carries the 2-byte ack (the client's ack writer 0x4f60a0 emits 0x08 + ack
+	// when its ack window is 9+ behind); this code skips nothing for 0x08.
 	if (hdr1 & HDR1_ARSP) { if (o + 2 > size - 4) return; o += 2; }
 	if (hdr1 & 0x10)       { if (o + 1 > size - 4) return; o += 1; }
 	if (hdr1 & 0x20)       { if (o + 2 > size - 4) return; o += 2; }
@@ -191,8 +201,9 @@ void TrilogyWorldServer::OnDatagram(const std::string& addr, int port, Session& 
 		uint16_t fcurr  = ntohs(*reinterpret_cast<const uint16_t*>(data + o)); o += 2;
 		uint16_t ftotal = ntohs(*reinterpret_cast<const uint16_t*>(data + o)); o += 2;
 
-		// EQClassic wire order (EQNetwork.cpp ReturnPacket): fraginfo → ASQ → opcode.
-		// ASQ is only present in the first fragment (a4_ASQ set only when i==0 in MakeEQPacket).
+		// Wire order (client parser 0x4f1a40): ARQ → fraginfo → ASQ → opcode.
+		// ASQ is only present in the first fragment (client sender 0x4f3570 sets
+		// the ASQ flag only on fragment 0).
 		// Must consume these bytes before reading the opcode or the opcode is misread.
 		if (fcurr == 0 && (hdr0 & HDR0_ASQ)) {
 			if (o + 1 > size - 4) return;
@@ -216,7 +227,7 @@ void TrilogyWorldServer::OnDatagram(const std::string& addr, int port, Session& 
 		LogNetcode("[TrilogyWorld] rx FRAGMENT fseq={} fcurr={}/{} has_arq={} cli_arq={:04X} opcode={:04X} dlen={} size={}",
 		           fseq, fcurr, ftotal, has_arq, cli_arq, fopcode, fdata_len, size);
 
-		// Fragment reassembly — EQNetwork fraginfo: dwSeq/dwCurr/dwTotal (EQClassic EQNetwork.cpp)
+		// Fragment reassembly — EQNetwork fraginfo: dwSeq/dwCurr/dwTotal (client 0x4f1a40 reads 3 shorts)
 		// 's' is the session for this addr/port (passed in from OnRawPacket via m_sessions[key])
 		auto& fg = s.frag_groups[fseq];
 		if (fcurr == 0) fg.opcode = fopcode;
@@ -263,9 +274,12 @@ void TrilogyWorldServer::OnDatagram(const std::string& addr, int port, Session& 
 		}
 	}
 
-	// a2_Closing + a6_Closing: EQNetwork graceful-close signal.
-	// EQClassic (EQPacketManager.cpp PM_FINISHING): responds with a2_Closing|a6_Closing|server_ARQ
-	// — no ARSP. Client waits for this before proceeding (e.g. sending OP_CHAR_CREATE).
+	// a2_Closing + a6_Closing: EQNetwork graceful-close signal.  The client's own
+	// close (0x4f21d0 -> 0x4f3260) is FIN 0x40 | ARQ 0x02 with 0x04 added by 0x4f4280
+	// while closing; we answer with the same shape, a2_Closing|a6_Closing|server_ARQ,
+	// no ARSP.  On 0x04 the client's 0x4f3d40 marks the peer closed and flushes its
+	// queues.  That the client waits for this before proceeding (e.g. sending
+	// OP_CHAR_CREATE) is not yet confirmed in the client.
 	bool is_close = (hdr0 & 0x04) && (hdr0 & 0x40);
 	if (is_close) {
 		uint64_t key = SessionKey(addr, port);
@@ -416,10 +430,10 @@ void TrilogyWorldServer::OnOpcode(const std::string& addr, int port, Session& s,
 	case OP_GUILDS_LIST:
 		// Client requests guilds on char-select load — without a reply the
 		// uint16 GuildID in Spawn_Struct never resolves to a tag string and no
-		// guild banner is rendered above the entity.  EQClassic
-		// WorldGuildManager::SendGuildsList replies with the full 30724-byte
-		// GuildsList_Struct (4-byte head + 512 entries).  See
-		// SendGuildsList below.
+		// guild banner is rendered above the entity.  The client's 0x2192
+		// handler (0x496743) skips a 4-byte head and reads (size-4)/60 entries,
+		// capped at 512, so we reply with the full 30724-byte GuildsList_Struct
+		// (4-byte head + 512 entries).  See SendGuildsList below.
 		SendGuildsList(addr, port, s);
 		break;
 	case OP_NAME_APPROVAL:
@@ -449,7 +463,7 @@ void TrilogyWorldServer::OnOpcode(const std::string& addr, int port, Session& s,
 		        addr, port, s.char_name);
 		HandleWorldLogout(addr, port, s);
 		break;
-	case 0xa980: // unknown size-0 opcodes seen in EQClassic world — echo back
+	case 0xa980: // CLIENT DISAGREES: eqgame.exe never sends 0x80a9/0xab00/0xac00/0xad00 (no such constant); still echoed back
 	case 0x00ab:
 	case 0x00ac:
 	case 0x00ad:
@@ -594,8 +608,11 @@ void TrilogyWorldServer::HandleLoginInfo(const std::string& addr, int port, Sess
 	// client; `lastused` and the address list are what matter.
 	database.LoginIP(s.account_id, addr);
 
-	// EQClassic sequence (client_process.cpp ProcessOP_SendLoginInfo):
+	// Reply order (server-side choice):
 	//   SendLoginApproved() -> SendEnterWorld() -> SendExpansionInfo() -> SendCharInfo()
+	// The client only needs 0x1007 to leave its login wait (0x4e013c); the
+	// EnterWorld ack is dropped (no 0x8001 handler), 0xd821 and 0x4720 are
+	// handled by the dispatcher 0x496743.
 	SendLoginApproved(addr, port, s);
 	SendEnterWorldAck(addr, port, s);
 	SendExpansionInfo(addr, port, s);
@@ -643,8 +660,8 @@ void TrilogyWorldServer::SendExpansionInfo(const std::string& addr, int port, Se
 // sub_op and flag are never written there (stack garbage).  sub_op 32767 is
 // a separate "selection changed" notice.
 //
-// We used to answer them (EQClassic's design, with 0x01010101 markers in the
-// model fields so the report carried the char index).  Every answer was
+// We used to answer them (an old server-side design, with 0x01010101 markers in
+// the model fields so the report carried the char index).  Every answer was
 // attached and reported again, and a model number in 1..roster was read as
 // another char's index — the ~1 s weapon delay, other characters' weapons on
 // the paperdoll, and the missing offhand (dropped by the old ARSP filter).
@@ -683,8 +700,9 @@ void TrilogyWorldServer::SendCharSelect(const std::string& addr, int port, Sessi
 	Trilogy::structs::CharacterSelect_Struct cs{};
 	memset(&cs, 0, sizeof(cs));
 
-	// EQClassic initializes all 10 slots to "<none>" before filling real characters.
-	// The Trilogy client checks for this sentinel to decide whether a slot shows a character
+	// Initialize all 10 slots to "<none>" before filling real characters.  The
+	// Trilogy client strcmp's each name against "<none>" (string 0x5454f0; e.g. the
+	// char-select code at 0x4307fc / 0x430831) to decide whether a slot shows a character
 	// or a "Create new Character" button. An empty string ("") leaves the slot visually blank.
 	for (int i = 0; i < 10; ++i) {
 		strncpy(cs.name[i], "<none>", sizeof(cs.name[i]) - 1);
@@ -731,7 +749,9 @@ void TrilogyWorldServer::SendCharSelect(const std::string& addr, int port, Sessi
 		strncpy(cs.zone[slot],  row[7], sizeof(cs.zone[slot]) - 1);
 
 		// Populate armor appearance and colors for the paperdoll.
-		// EQClassic slot mapping (inventory[] indices → equip[] index):
+		// Slot mapping (server inventory slotid → equip[] index).  The client applies
+		// equip[s] as wear slot s on the paperdoll (0x4d2fb6: slot 0 via 0x407334,
+		// 1..8 via 0x40798e); the slotid side is our DB layout:
 		//   2=head→0, 17=chest→1, 7=arms→2, 10=wrist→3, 12=hands→4, 18=legs→5, 19=feet→6
 		//   13=primary→7, 14=secondary→8
 		// equip[0..6] = armor material (0=none,1=leather,2=chain,3=plate,4=monk straps).
@@ -986,9 +1006,9 @@ void TrilogyWorldServer::HandleEnterWorld(const std::string& addr, int port, Ses
 		uint32_t boot_id = zoneserver_list.TriggerBootup(zone_id, 0);
 		if (boot_id == 0) {
 			LogInfo("[TrilogyWorld] No zone server available for zone [{}]", zone_id);
-			// EQClassic does exactly this (World/Source/client.cpp: TriggerBootup
-			// returned nothing -> SendZoneUnavail).  Without it the client sits on
-			// the connecting screen until the user kills the process.
+			// TriggerBootup returned nothing -> SendZoneUnavail.  Without it the
+			// client sits on the connecting screen until the user kills the process
+			// (0x8005 is what makes its connect state machine at 0x4da6ea give up).
 			if (s.ack_due) SendAck(addr, port, s);
 			SendZoneUnavailable(addr, port, s, "no zone server available");
 			return;
@@ -1021,9 +1041,9 @@ void TrilogyWorldServer::HandleEnterWorld(const std::string& addr, int port, Ses
 // ============================================================
 // OP_DeleteCharacter (0x5a20): delete a character from char-select.
 //
-// Wire payload: 30-byte null-terminated character name (same shape as
-// OP_ENTERWORLD). Mirrors the EQEmu world handler (Client::HandleDeleteCharacterPacket)
-// and the EQClassic reference (Client::ProcessOP_DeleteCharacter):
+// Wire payload: null-terminated character name, at most 30 bytes (client
+// 0x4d2f41 sends strlen+1 bytes of the selected 30-byte char-select name, same
+// as OP_ENTERWORLD). Mirrors the EQEmu world handler (Client::HandleDeleteCharacterPacket):
 //   1. Verify the character belongs to this session's account.
 //   2. Call database.DeleteCharacter(name) — honors RuleB(Character, SoftDeletes)
 //      (sets deleted_at + renames to "<name>-deleted-<unix_ts>").
@@ -1070,8 +1090,8 @@ void TrilogyWorldServer::HandleDeleteCharacter(const std::string& addr, int port
 //
 // Wire payload: the raw MOTD text plus its terminating null (size =
 // strlen + 1).  An empty MOTD is sent as a single 0x00 byte.  This mirrors
-// EQClassic (ClientNetwork::SendServerMOTD) and EQEmu's own world OP_MOTD
-// send in world/client.cpp, so Trilogy clients get the same text — and the
+// EQEmu's own world OP_MOTD send in world/client.cpp, so Trilogy clients get
+// the same text — and the
 // same rule-then-variable precedence — as every other client.
 //
 // v29c handling, from eqgame.exe (handler at 0x49fb3f):
@@ -1088,14 +1108,14 @@ void TrilogyWorldServer::HandleDeleteCharacter(const std::string& addr, int port
 // Two consequences drive where this is called from:
 //   * it must reach the client BEFORE it enters a zone.  The print site has
 //     already run by the time an in-zone send would land, so this goes out at
-//     EnterWorld — exactly where EQClassic sends it.
+//     EnterWorld.
 //   * the '~' sentinel means the client consumes a MOTD only once per
 //     process, so it shows on the first zone-in and not on every zone change.
 //     Re-sending on a later EnterWorld is harmless (it just clears the
-//     already-empty pending buffer), which is what EQClassic does too.
+//     already-empty pending buffer).
 //
-// Capped at 500 bytes to match EQClassic's SERVER_MOTD_LENGTH and to stay
-// inside the client's 512-byte buffer.
+// Capped at 500 bytes to stay inside the client's 512-byte buffer (the
+// handler strcpy's into 0x6b7128, and the next buffer, last_motd, is 0x6b7328).
 // ============================================================
 
 void TrilogyWorldServer::SendServerMOTD(const std::string& addr, int port, Session& s)
@@ -1179,7 +1199,7 @@ void TrilogyWorldServer::SendZoneServerInfo(const std::string& addr, int port, S
 		}
 	}
 
-	// EQClassic wire format: port in network byte order (confirmed: ClientNetwork.cpp *temp = ntohs(port))
+	// Port in network byte order: the client's 0x8004 handler (0x496743) ntohs's the short at +0x80
 	zsi.port = htons(zs->GetCPort());
 
 	LogInfo("[TrilogyWorld] Sending ZoneServerInfo ip=[{}] port=[{}] zone_name=[{}] zone_id=[{}] to {}:{}",
@@ -1230,10 +1250,9 @@ void TrilogyWorldServer::SendZoneServerInfo(const std::string& addr, int port, S
 // but tells the game layer nothing.
 //
 // This mirrors EQEmu's own Client::TellClientZoneUnavailable (world/client.cpp)
-// for modern clients and EQClassic's Client::SendZoneUnavail: zero the pending
-// zone state on our side, then hand the client the opcode that sends it back to
-// character select.  EQClassic blanks the zone name before sending and v29c
-// reads no payload at all, so the name here is purely for packet logs.
+// for modern clients: zero the pending zone state on our side, then hand the
+// client the opcode that sends it back to character select.  v29c reads no
+// payload at all (handler 0x49c732), so the name here is purely for packet logs.
 // ============================================================
 
 void TrilogyWorldServer::SendZoneUnavailable(const std::string& addr, int port,
@@ -1403,8 +1422,8 @@ void TrilogyWorldServer::CheckPendingZoneEntry(const std::string& addr, int port
 		// ACK whatever the client last sent so its transport layer doesn't hang,
 		// then tell the game layer the zone never came up.  The ACK alone (all
 		// this arm used to do) leaves the client waiting on a zone redirect that
-		// is never coming — this is EQClassic's autobootup_timeout arm, which
-		// calls SendZoneUnavail for the same reason.
+		// is never coming, so this arm sends ZoneUnavail as well (a server-side
+		// boot timeout).
 		if (s.ack_due) SendAck(addr, port, s);
 		SendZoneUnavailable(addr, port, s, "zone bootup timed out");
 		return;
@@ -1426,9 +1445,10 @@ void TrilogyWorldServer::CheckPendingZoneEntry(const std::string& addr, int port
 
 // ============================================================
 // OP_NAME_APPROVAL (0x8B20): validate, reserve, and create character.
-// Trilogy sends race/class in this packet (EQClassic NameApproval_Struct, 40 bytes):
+// Trilogy sends race/class in this packet (NameApproval_Struct, 40 bytes; client
+// 0x4d1166 sends 0x28 bytes: name, then race and class as int32 at +32 / +36):
 //   charname[30] + unknown[2] + race(uint8)[32] + unknown[3] + class_(uint8)[36] + unknown[3]
-// OP_CharacterCreate (0x4920) is never sent separately by this client.
+// Once approved, the same routine sends OP_CharacterCreate (0x4920, 8100 bytes).
 // Response: same opcode, 1 byte (1=approved, 0=rejected), then CharInfo.
 // ============================================================
 
@@ -1527,7 +1547,7 @@ void TrilogyWorldServer::HandleNameApproval(const std::string& addr, int port, S
 	LogInfo("[TrilogyWorld] Name approval [{}]: {} for account [{}] id [{}] from {}:{}",
 	        name, valid ? "approved" : "rejected", s.account_name, s.account_id, addr, port);
 
-	// EQClassic server sends 1 byte: 0x01=approved, 0x00=rejected.
+	// 1 byte: non-zero=approved, 0x00=rejected (client 0x496743 jt[25] reads byte 0).
 	// Client will then send OP_CHAR_CREATE (0x4920) with the full character data.
 	uint8_t response[1] = { valid ? 1u : 0u };
 	SendApp(addr, port, s, OP_NAME_APPROVAL, response, 1);
@@ -1733,9 +1753,11 @@ void TrilogyWorldServer::HandleCharCreate(const std::string& addr, int port, Ses
 
 	// Determine starting zone and deity.
 	//
-	// EQClassic SetStartingLocations reads cc.current_zone (struct[2424], payload[2420]) to get
-	// the starting city zone name, then queries start_zones by zone_id+class+race.  We replicate
-	// that here, with start_point_zone slots (payload[2860+]) as a secondary fallback.
+	// Read cc.current_zone (struct[2424], payload[2420]) to get the starting city zone name,
+	// then query start_zones by zone_id+class+race (server-side), with start_point_zone slots
+	// (payload[2860+]) as a secondary fallback.  payload[2420] is the profile's zone-name field
+	// in the client (profile+0x974: written at 0x40a340, read at 0x40dfb3); that char create
+	// fills it with the chosen city is not yet confirmed in the client.
 	//
 	// Deity: the client transmits the chosen deity at wire byte 4152 (= our struct byte 4156);
 	// we already extracted it into `eqemu_deity` earlier in this handler.  Pass it into the
@@ -1877,7 +1899,7 @@ void TrilogyWorldServer::HandleCharCreate(const std::string& addr, int port, Ses
 			}
 		}
 
-		// 1. Primary: current_zone (the field EQClassic SetStartingLocations uses)
+		// 1. Primary: current_zone (payload[2420], see above)
 		if (!placed && current_zone_name[0] != '\0') {
 			uint32_t zid = resolve_zone_id(current_zone_name);
 			int level = try_start_zone(zid);
@@ -2090,8 +2112,8 @@ void TrilogyWorldServer::HandleCharCreate(const std::string& addr, int port, Ses
 	// is the client's own PlayerProfile (minus the checksum), and the v29c
 	// client fills these in itself at creation — class skills (eqgame.exe
 	// 0x41cb8b), racial skills (0x41d17e), languages plus an INT bonus
-	// (0x41a4fc), 5 practices (0x4d29a7).  EQClassic saves that profile as sent
-	// (ProcessOP_CharacterCreate).  Class skills arrive at 0, never at their
+	// (0x41a4fc), 5 practices (0x4d29a7); keeping those values as sent is a
+	// server-side choice.  Class skills arrive at 0, never at their
 	// cap; the stock SetClassStartingSkills raises every one to its level-1 cap
 	// (a 2014 match-live change), which left a fresh Warrior at 1H Slashing 10
 	// of 10 with nothing to train.  The stock helpers stay as the fallback for
@@ -2215,13 +2237,16 @@ void TrilogyWorldServer::SendApp(const std::string& addr, int port, Session& s,
 	bool first = !s.seq_sent;
 	s.seq_sent = true;
 
-	// EQNetwork fragments packets whose payload exceeds 512 bytes (EQClassic MakeEQPacket:
-	// frags = app->size >> 9). Sending large packets unfragmented causes clients to show
+	// EQNetwork fragments large packets.  The client's own sender (0x4f3570) splits when
+	// opcode+payload exceeds 512 bytes, into ceil((plen+2)/512) fragments of 512 with the
+	// opcode in fragment 0.  CLIENT DISAGREES on the edge: this code splits on plen >= 512
+	// (frags = plen >> 9), so a 511-byte payload goes out whole and plen % 512 == 511 leaves
+	// a 513-byte last chunk. Sending large packets unfragmented causes clients to show
 	// empty character select (CharSelect=1248 bytes) or miss opcodes entirely.
 	int frags = static_cast<int>(plen >> 9); // number of extra fragments (total = frags+1)
 
 	if (frags > 0) {
-		// Fragmented send: EQClassic wire order per fragment is:
+		// Fragmented send: wire order per fragment (client parser 0x4f1a40, sender 0x4f3570):
 		//   hdr0|hdr1, SEQ, [ARSP], ARQ, fraginfo(seq/curr/total),
 		//   [ASQ_hi+ASQ_lo on frag 0 only], [opcode on frag 0 only], payload, CRC
 		uint16_t frag_group_seq = s.frag_seq++;
@@ -2270,7 +2295,8 @@ void TrilogyWorldServer::SendApp(const std::string& addr, int port, Session& s,
 				uint16_t op = htons(opcode); memcpy(buf + o, &op, 2); o += 2;
 			}
 
-			// payload chunk sizes match EQClassic: 510 for frag0, 512 for middle, remainder for last
+			// payload chunk sizes as the client's sender 0x4f3570 cuts them: 510 for frag0
+		// (512 with the opcode), 512 for middle, remainder for last
 			uint32_t chunk;
 			if (i == frags) {
 				chunk = remaining;
@@ -2377,9 +2403,10 @@ void TrilogyWorldServer::SendAck(const std::string& addr, int port, Session& s)
 	m_send_fn(addr, port, buf, static_cast<size_t>(o));
 }
 
-// EQClassic close handshake response (mirrors PM_FINISHING in EQPacketManager.cpp):
-// a2_Closing(0x04)|a6_Closing(0x40)|a1_ARQ(0x02), server's own ARQ, no ARSP.
-// Client waits for this before sending OP_CHAR_CREATE.
+// Close handshake response (same header as the client's own close, 0x4f3260 sent
+// via 0x4f4280): a2_Closing(0x04)|a6_Closing(0x40)|a1_ARQ(0x02), server's own ARQ,
+// no ARSP.  Client waits for this before sending OP_CHAR_CREATE (not yet confirmed
+// in the client).
 void TrilogyWorldServer::SendZoneServerInfoForChar(const char* char_name, uint32_t zone_id, ZoneServer* zs)
 {
 	// Only reached for an approved zone-to-zone (world/zoneserver.cpp, response
@@ -2418,17 +2445,15 @@ void TrilogyWorldServer::SendZoneServerInfoForChar(const char* char_name, uint32
 // ============================================================
 // OP_WorldLogout (0x2320): user clicked "Quit" at char select.
 //
-// v29c sends this 0-byte opcode (per EQMacEmuTrilogy/utils/patches/patch_Trilogy.conf
-// OP_WorldLogout=0x2320) when the Quit button is clicked from CharSelect.  EQClassic
-// guessed wrong and silently echoed it back; that left our world session ESTABLISHED,
+// v29c sends this 0-byte opcode when the Quit button is clicked from CharSelect
+// (eqgame.exe 0x4d2fb6 logs "Quitting normally." and sends client 0x2023 with no
+// payload).  An earlier version silently echoed it back; that left our world session ESTABLISHED,
 // the CLE in CharSelect state, and the client falling back through its server-select
 // UI still attached to world.  Any subsequent SEQSTART on the same socket then hit
 // the `returning_from_zone` branch in HandleLoginInfo and re-pushed CharSelect — the
 // loop the user observed.
 //
-// Proper handling matches EQMacEmuTrilogy's world handler:
-//   eqs->Close();
-//   cle->SetOnline(CLE_Status::Offline);
+// Handling (server-side): close the session and mark the CLE offline.
 // We send the Verant close handshake so the client tears down its UDP transport,
 // mark the CLE offline so world bookkeeping reflects the departure, and clear the
 // session's auth fields so any stale packet arriving on this 4-tuple is treated as
@@ -2446,10 +2471,12 @@ void TrilogyWorldServer::SendZoneServerInfoForChar(const char* char_name, uint32
 // banner ever displays for clients, Bots, or Playerbots even when the spawn
 // struct's GuildID field is populated.
 //
-// Wire format (EQClassic Common/Include/GuildNetwork.h::GuildsList_Struct):
+// Wire format (client 0x2192 handler in 0x496743: skips 4 bytes, copies
+// (size-4)/0x3c entries, at most 0x200, into the table at 0x6e5490):
 //   4-byte head + 512 × GuildsListEntry_Struct (60B each) = 30724 bytes.
-// Empty slots use guild_id=0xFFFFFFFF, exists=0, and the 0xFF/0x00 fill
-// pattern from WorldGuildManager::CreateBlankGuildsListEntry_Struct.
+// Empty slots use guild_id=0xFFFFFFFF, exists=0 (the client's lookup 0x4dfe8d
+// skips entries whose exists field at +0x28 is 0); the rest of the 0xFF/0x00
+// fill pattern is a server-side choice.
 // SendApp's fragmentation handles the large payload (~60 frags).
 // ============================================================
 
@@ -2464,8 +2491,9 @@ void TrilogyWorldServer::SendGuildsList(const std::string& addr, int port, Sessi
 
 	// Fill from the world's loaded guild table.  guild_mgr is the world-side
 	// BaseGuildManager populated at boot via world_boot.cpp::LoadGuilds().
-	// Indexing by guild ID matches EQClassic's WorldGuildManager::SendGuildsList:
-	// Guilds[id] holds the entry for the guild with that ID, leaving gaps empty.
+	// Indexing by guild ID (a server-side choice): Guilds[id] holds the entry for
+	// the guild with that ID, leaving gaps empty.  The client does not depend on it:
+	// 0x4dfe8d searches the table for the entry whose guild_id matches.
 	auto guilds_list = guild_mgr.MakeGuildList();
 	uint32_t populated = 0;
 	for (auto const& entry : guilds_list.guild_detail) {

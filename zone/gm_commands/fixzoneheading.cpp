@@ -40,11 +40,13 @@
 // is updated; that zone will pick up the new heading on its next
 // #reload static or process restart.
 //
-// Heading conversion: EQClassic stores heading in the 0-255 wire scale
-// (players face +Y=north at 0, +X=west at 64, south at 128, east at 192).
-// Our runtime uses the EQEmu 0-512 internal scale (double resolution).
+// Heading conversion: trilogy_zone_points stores heading in the 0-255 wire
+// scale (players face +Y=north at 0, +X=west at 64, south at 128, east at 192).
+// The client keeps heading as a float in [0, 512), like our runtime's EQEmu
+// 0-512 internal scale (double resolution), and packs it into one byte for
+// its position update 0x20f3 (eqgame.exe 0x4a3534).
 // GM's current heading (from GetHeading()) is in EQEmu scale; we divide by
-// 2 to convert to the EQClassic wire scale for storage. CheckTrilogyZoneLines
+// 2 to convert to the 0-255 wire scale for storage. CheckTrilogyZoneLines
 // then multiplies by 2 at fire time to recover the EQEmu heading.
 
 void command_fixzoneheading(Client *c, const Seperator *sep)
@@ -165,7 +167,7 @@ void command_fixzoneheading(Client *c, const Seperator *sep)
 	const auto&  row    = rows[0];
 	const int32  row_id = row.id;
 
-	// Convert GM heading from EQEmu 0-512 to EQClassic 0-255 wire scale.
+	// Convert GM heading from EQEmu 0-512 to the 0-255 wire scale.
 	// Divide by 2 and snap to [0, 255].
 	const float eqemu_heading   = c->GetHeading();
 	float       classic_heading = eqemu_heading * 0.5f;

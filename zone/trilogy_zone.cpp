@@ -72,7 +72,13 @@ extern EntityList  entity_list;
 
 // ============================================================
 // Zone-entry EQNetwork opcodes (host byte order)
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// Names are our own labels.  Client evidence (eqgame.exe; client constant is
+// the byte-swap): handled by the zone dispatcher 0x496743 -- 0x2a20 jt[5],
+// 0x0721 jt[59], 0x2d20 jt[7], 0x5b20 jt[12], 0xf220 jt[53], 0x3120 jt[9];
+// 0x3621/0x6121/0x4921/0xf520/0xa120/0x5721/0xdf20/0x6421/0x6521/0x6621 by
+// explicit compare.  Sent via 0x4e1c45 -- 0xe821 and 0x2a20 from 0x4d4c19,
+// 0xf320 from 0x4d5d0f.  0x6f20 (SetAvatar) has NO client handler: its
+// dispatch-table entry is the "not handled" index 72.
 // ============================================================
 static constexpr uint16_t ZN_OP_SetDataRate  = 0xe821; // client -> zone: first packet
 static constexpr uint16_t ZN_OP_ZoneEntry    = 0x2a20; // bidirectional: client name / ServerZoneEntry
@@ -89,7 +95,8 @@ static constexpr uint16_t ZN_OP_TimeOfDay    = 0xf220; // zone -> client: TimeOf
 static constexpr uint16_t ZN_OP_Stamina      = 0x5721; // zone -> client: Stamina_Struct (8 bytes)
 static constexpr uint16_t ZN_OP_SetAvatar    = 0x6f20; // zone -> client: MSG_SET_AVATAR (1 byte, zeroed) — signals gameplay mode start
 static constexpr uint16_t ZN_OP_MerchantItem = 0x3120; // zone -> client: merchant item (raw ClassicItem_Struct, 292 bytes)
-static constexpr uint16_t ZN_OP_TradeItemPacket = 0xdf20; // zone -> client: TradeItemsPacket (uint16 fromid + uint16 slotid + uint8 + ClassicItem_Struct + uint8[5]); places by EXPLICIT slotid (no equipSlot bleed) — EQMacEmu phantom-slot resync uses this
+static constexpr uint16_t ZN_OP_TradeItemPacket = 0xdf20; // zone -> client: trade-window item.  Client handler (0x496743, compare 0x20df): needs an open trade window; int16 slot @+4 (0..7 trade slots, 30+10i+j their bag contents), uint8 kind @+6 (0 item 0x124 B, 1 container 0xdc B, 2 book 0xd0 B, -1 clear), item body @+7.
+// CLIENT DISAGREES: send_bank_trade in SendInventoryItems builds it as uint16 fromid + uint16 slotid @+2 + uint8 + item @+5 and uses it for bank slots 2000+, which the client cannot place (dormant while kBankVia3120 is true).
 static constexpr uint16_t ZN_OP_CPlayerItem  = 0x6421; // zone -> client: single normal item at zone-in (raw ClassicItem_Struct, 292 bytes)
 static constexpr uint16_t ZN_OP_CPlayerBook  = 0x6521; // zone -> client: single book item at zone-in (raw ClassicItem_Struct, 292 bytes)
 static constexpr uint16_t ZN_OP_CPlayerCont  = 0x6621; // zone -> client: single container at zone-in (raw ClassicItem_Struct, 292 bytes)
@@ -100,7 +107,7 @@ static constexpr uint16_t ZN_OP_CPlayerCont  = 0x6621; // zone -> client: single
 // ── PP-blanking experiment knobs (test DB) — see SendInventoryItems / SendPlayerProfile ──
 // SUPERSEDED.  SendInventoryItems sends INDIVIDUAL per-item packets (0x6421/0x6521/0x6621)
 // for every slot and nothing else.  It used to follow them with a deflated 0xf621 bulk in
-// EQMacEmu's Mac-client layout, credited here with building bag contents; the binary shows
+// a Mac-client layout, credited here with building bag contents; the binary shows
 // v29c could never parse that layout, so the per-item packets were doing all of it (see the
 // end of SendInventoryItems).
 // These two constants now ONLY gate the dormant PP-blanking diagnostic below; leave both at their
@@ -115,16 +122,17 @@ static constexpr bool kBlankBankPP   = true;  // Blank PP bank arrays to PREVENT
                                               // 0x3120 (loose) / 0x6621 (container) is sole allocator.
                                               // Container's 0x6621 expected to also allocate the bag-
                                               // content array (otherwise bag-open will crash — diagnostic).
-static constexpr bool kSkipBankItems = false; // Bank items participate in items[] (per EQClassic).
+static constexpr bool kSkipBankItems = false; // Bank items participate in items[] (server-side choice).
 
-// EQClassic-faithful bank zone-in: send each occupied bank slot (top 2000+i AND bag content
+// Bank zone-in: send each occupied bank slot (top 2000+i AND bag content
 // 2030+i) as a single 0x3120 (OP_ItemTradeIn = ZN_OP_MerchantItem) carrying the full
-// 292-byte ClassicItem_Struct.  Confirmed from EQClassic Zone/Source/client_process.cpp
-// lines 911-967.  EQClassic interleaves these with inventory delivery in one big function;
-// we replicate the same per-item delivery (NO bulk for bank — EQClassic doesn't send one)
+// 292-byte ClassicItem_Struct.  The client's 0x3120 handler (0x496743 jt[9] -> 0x496213)
+// copies 0x124 bytes and places the item by its own equipslot (+0x86): <30 worn/general,
+// <0x155 bag contents, 2000-2008 bank top, 2030+ bank-bag contents.  Per-item delivery,
+// no bulk for bank, interleaved with the inventory packets in slot order,
 // while PP-bank arrays remain populated so the client's container-content arrays exist.
-static constexpr bool kBankVia3120 = true;    // route bank items to 0x3120 (EQClassic scheme)
-                                              // instead of EQMacEmu 0x6421/0x6621/0xdf20 mix
+static constexpr bool kBankVia3120 = true;    // route bank items to 0x3120 (equipslot placement)
+                                              // instead of the 0x6421/0x6621/0xdf20 mix
 static constexpr uint16_t ZN_OP_WearChange   = 0x9220; // bidirectional: WearChange_Struct (16 bytes); echoed back during zone-in
 static constexpr uint16_t ZN_OP_MoveItem    = 0x2c21; // client -> zone: MoveItem_Struct (12 bytes)
 static constexpr uint16_t ZN_OP_DropItem    = 0x3520; // client -> zone: player drops cursor item on ground
@@ -132,17 +140,19 @@ static constexpr uint16_t ZN_OP_PickupItem  = 0x3620; // client -> zone: player 
 static constexpr uint16_t ZN_OP_Camp        = 0x0722; // client -> zone: /camp command (no payload)
 // Client -> zone: sent at T+30s from OP_Camp if the client's local countdown
 // completed without interruption.  This is the authoritative "camp finished"
-// signal in the Verant-era protocol; EQClassic ProcessOP_DeleteSpawn
-// (LS/zone/client_process.cpp:2241) saves, broadcasts DeleteSpawn to nearby
-// clients, sends 0x5941, then Disconnects.  We do the same via CompleteCamp.
+// signal: eqgame.exe 0x425d5a sends it, empty, once the camp timer runs out
+// (an interrupted camp clears the timer instead).  Our answer is a server-side
+// choice: save, broadcast DeleteSpawn to nearby clients, then Disconnect --
+// CompleteCamp does that.
 static constexpr uint16_t ZN_OP_DeleteSpawn = 0x5021;
-// Client -> zone: fragmented ~8100-byte PlayerProfile dump sent alongside
-// OP_DeleteSpawn during camp-out (and again on zone transitions).  EQClassic
-// just calls Save() and does not ack — the client does not wait for a reply.
+// Client -> zone: fragmented 8100-byte (0x1fa4) PlayerProfile dump from
+// eqgame.exe 0x4c71a3, sent around camp/quit (0x4d5d0f, "Saving PC before
+// quiting") and on zone transitions (0x4dc1b5).  We just Save() and do not
+// ack: the client sends it reliable and does not wait for a reply.
 static constexpr uint16_t ZN_OP_PlayerSave2 = 0x5521;
-// Sibling of ZN_OP_PlayerSave2: EQClassic dispatches BOTH 0x5421 and 0x5521 to
-// the same ProcessOP_PlayerSave (Client_Packet.cpp:157-158); Harakiri's note is
-// that the client picks one of the two "before zoning or every couple minutes".
+// Sibling of ZN_OP_PlayerSave2: the same 0x4c71a3 builds both and picks 0x5421
+// when its argument is non-zero (it calls 0x4806cb first), 0x5521 otherwise;
+// the zone-switch path 0x4dc1b5 passes its own flag through.
 // We only mirror the Save() on 0x5521 (0x5421 previously fell through to the
 // UNHANDLED logger); 0x5421 is wired up so the air probe sees that sample too.
 static constexpr uint16_t ZN_OP_PlayerSave  = 0x5421;
@@ -165,15 +175,21 @@ static constexpr uint16_t ZN_OP_ZoneChange  = 0xa320; // bidirectional: ZoneChan
 static constexpr uint16_t ZN_OP_ForceLogOut = 0xd920;
 
 // Combat / looting opcodes
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// Names are ours.  Client evidence: 0x4a20 sent from 0x422a48; 0x5820 sent from
+// 0x4247f0/0x4818cb and handled by compare in 0x496743; 0x1e20 sent from
+// 0x4247f0; 0x5121/0x6021/0x6221 sent from 0x425d5a; 0x3721 sent from 0x4a6a08;
+// 0x4e20 from 0x4dd440; 0xa020 jt[33]; 0x4f20 from 0x464c8d/0x48048e; 0x5f21
+// from 0x4a4327.
 static constexpr uint16_t ZN_OP_Death          = 0x4a20; // client -> zone: Death_Struct (20 bytes) — client-initiated death
-// Environmental damage, client -> zone.  v29c aliases OP_Action / OP_Damage /
-// OP_EnvDamage onto the SAME opcode (EQClassic eq_opcodes.h:145 and :246), so a
+// Environmental damage, client -> zone.  v29c uses ONE opcode for every damage
+// event (the client's damage routine 0x4247f0 sends 0x5820, 0x1c bytes, and the
+// dispatcher 0x496743 reads the same opcode back), so a
 // 28-byte inbound 0x5820 is the client telling us it hurt itself: Action_Struct
 // with type = 0xFA lava / 0xFB drowning / 0xFC falling / 0xFD trap and the amount
-// in `damage`.  0x1e20 (OP_ENVDAMAGE2) is the 36-byte sibling the client sends in
-// the same tick; EQClassic relays it to everyone so observers see the hit, and
-// never treats it as damage — it carries the same type and amount, so applying
+// in `damage`.  0x1e20 (OP_ENVDAMAGE2) is the 36-byte (0x24) sibling 0x4247f0
+// sends first in the same call for types 0xf6 and 0xfa-0xfd.  We relay it to
+// everyone so observers see the hit (server-side choice), and
+// never treat it as damage — it carries the same type and amount, so applying
 // both would charge the player twice.
 static constexpr uint16_t ZN_OP_EnvDamage      = 0x5820; // client -> zone: Action_Struct (28 bytes)
 static constexpr uint16_t ZN_OP_EnvDamage2     = 0x1e20; // client -> zone: 36 bytes, rebroadcast only
@@ -187,7 +203,8 @@ static constexpr uint16_t ZN_OP_EndLootRequest = 0x4F20; // client -> zone: int3
 static constexpr uint16_t ZN_OP_CombatAbility  = 0x5f21; // client -> zone: CombatAbility_Struct (12 bytes: m_id,m_atk,m_type)
 
 // ── Controllable boats (race 141 rowboats; the ferries need none of this) ──
-// Source: EQClassic/Common/Include/eq_opcodes.h 104-106, confirmed on the wire
+// Client senders: 0xbb21 and 0xbc21 from eqgame.exe 0x425d5a, 0x2621 from
+// 0x415efb and 0x4d6f06 (also handled, 0x496743 jt[71]); also seen on the wire
 // 2026-09-13 from an oot session.  The client sends 0xbb21 on stepping aboard
 // and 0xbc21 on stepping off; right-clicking the hull sends 0x2621 and then
 // KEEPS RESENDING IT (13 times in 5 s was measured) until the server echoes it
@@ -195,14 +212,17 @@ static constexpr uint16_t ZN_OP_CombatAbility  = 0x5f21; // client -> zone: Comb
 //
 // 0x2621's payload is the modern ::ControlBoat_Struct byte for byte:
 //   85 00 00 00 01 00 00 00  ->  uint32 boatId = 133, bool TakeControl = 1, pad[3].
-// EQMacEmu's trilogy_structs.h documents a 4-byte { uint16, bool, uint8 } here;
-// that layout is wrong and would have read the id fine and the flag as garbage.
+// The client builds exactly that (0x415efb: spawn id from +0x80 of a race-0x8d
+// spawn, flag byte at +4, len 8); a 4-byte { uint16, bool, uint8 } layout would
+// have read the id fine and the flag as garbage.
 static constexpr uint16_t ZN_OP_BoardBoat   = 0xbb21; // client -> zone: boat wire name, NUL-padded
 static constexpr uint16_t ZN_OP_LeaveBoat   = 0xbc21; // client -> zone: empty payload
 static constexpr uint16_t ZN_OP_ControlBoat = 0x2621; // bidirectional: ControlBoat_Struct (8 bytes), MUST be echoed
 
 // Empty-payload skill opcodes (client -> zone, no body)
-// Source: EQClassic/Common/Include/eq_opcodes.h "General / Class Skills" block.
+// Client sender: the skill-button routine eqgame.exe 0x41d790 sends each of these
+// with length 0 (forage = skill 27, hide 29, sneak 42, mend 32, tracking 53,
+// fishing 55, sense traps 62, disarm traps 17, sense heading 40).
 // Every entry below is a pure "I pressed the button" notification — the server
 // runs the timer / skill-check / RNG roll and emits its own response packets.
 static constexpr uint16_t ZN_OP_Forage      = 0x9420; // OP_Forage      -> OP_Forage
@@ -219,19 +239,20 @@ static constexpr uint16_t ZN_OP_DisarmTraps = 0xf321; // OP_DisarmTraps -> OP_Di
 static constexpr uint16_t ZN_OP_SenseHeading = 0x8721; // OP_SenseHeading -> OP_SenseHeading
 
 // Payload-bearing skill opcodes (client -> zone, bespoke struct each).
-// Source: EQClassic/Common/Include/eq_opcodes.h + EQClassic Zone/Source
-// handlers (ProcessOP_*).  Wire sizes verified from the legacy struct
-// definitions and the matching size-checks in the EQClassic handlers.
+// Send sizes are the length argument at each client send in the skill-button
+// routine eqgame.exe 0x41d790 (ApplyPoison is sent from 0x425d5a, where Ghidra
+// lost the length; its buffer is an 8-byte local).
 static constexpr uint16_t ZN_OP_ApplyPoison  = 0xba21; //  8 B {uint32 invSlot; uint32 success}
 static constexpr uint16_t ZN_OP_BindWound    = 0x9320; //  8 B {int16 to; int16 unk; int16 type; int16 unk}
-static constexpr uint16_t ZN_OP_FeignDeath   = 0xac20; //  1 B placeholder; payload ignored by legacy handler
+static constexpr uint16_t ZN_OP_FeignDeath   = 0xac20; // 12 B {u32 self; u32 last attacker; u8} (0x41d790); payload ignored here
 static constexpr uint16_t ZN_OP_PickPockets  = 0xad20; // 18 B {uint16 to; uint16 from; uint8 myskill; ...}
 static constexpr uint16_t ZN_OP_Beg          = 0x2521; // 18 B {int32 target; int32 begger; ...}
-static constexpr uint16_t ZN_OP_InstillDoubt = 0x9c21; // 12 B {12 × int8 — fields not consumed server-side}
+static constexpr uint16_t ZN_OP_InstillDoubt = 0x9c21; //  0 B: 0x41d790 sends it EMPTY, for skill 71 (Intimidation, "intimidate" messages)
 static constexpr uint16_t ZN_OP_Taunt        = 0x3b21; // 12 B {int16 tauntTarget; int16; int16 tauntUser; int8[6]}
 static constexpr uint16_t ZN_OP_Disarm       = 0xaa20; // 12 B {uint32 source; uint32 target; uint8[4] tail}
                                                        // Same opcode v29c uses for the server's success/fail notification
-                                                       // ("OP_DisarmComplete" in EQClassic source) — bidirectional.
+                                                       // (inbound handler 0x493fe8: "You disarmed %s!" / "Your attempt
+                                                       // to disarm failed." / "You have been disarmed!") — bidirectional.
 
 // Item-consume opcodes (client -> zone).  V29c splits consume across two
 // opcodes; modern EQEmu has dedicated handlers for each:
@@ -265,8 +286,8 @@ static constexpr uint16_t ZN_OP_ConsumeFoodDrink = 0x5621; // 16 B {int32 slot; 
 // toggles, and the busiest inbound opcode the client sends that we do not
 // consume — every preference set in the Options panel used to be discarded.
 //
-// The slot ORDER is documented nowhere: EQClassic declares this struct as
-// `int8 unknown[60]` (eq_packet_structs.h:1622) and never decodes it, and
+// The slot ORDER is named nowhere: the client's sender (eqgame.exe 0x4cf829)
+// just ships a 0x3c-byte local of int32 toggles with no labels, and
 // EQEmu's SetServerFilter_Struct is a 29-entry array on its own ordering
 // (eqFilterType, eq_constants.h:736-764).  The order was pinned by walking the
 // Options panel; the VALUE semantics — which are not eqFilterMode, and which
@@ -288,10 +309,9 @@ static constexpr uint16_t ZN_OP_ConsentRequest = 0xb720;
 // exact state machine below were read out of the v29c binary itself
 // (eqgame.exe, the /duel command handler at VA 0x4aa8da, /decline at 0x4aa817,
 // the inbound OP_RequestDuel handler at 0x496598 and the inbound
-// OP_DuelResponse handler at 0x4968be) rather than inferred, because EQClassic
-// carries two conflicting declarations of Duel_Struct — 32-bit fields in
-// Common/Include/eq_packet_structs.h and 16-bit fields in
-// LS/common/eq_packet_structs.h.  The client pushes 8 and 12 as the send sizes
+// OP_DuelResponse handler at 0x4968be) rather than inferred, because a
+// Duel_Struct could plausibly be read with either 32-bit or 16-bit id fields.
+// The client pushes 8 and 12 as the send sizes
 // and reads its ids with 32-bit moves, so the 32-bit pair is the correct one.
 //
 //   0xcf20 OP_RequestDuel    8 B  Duel_Struct         { uint32 other, uint32 self }
@@ -331,18 +351,21 @@ static constexpr uint16_t ZN_OP_DuelFinished  = 0x5e21;
 
 // Guild management (client -> zone unless noted).
 //
-// Names come from EQClassic Common/Include/eq_opcodes.h; the two it does not
-// declare (0x0422, 0x1a21) are named in EQMacEmu's patch_Trilogy.conf, which is
-// a name table only.  EQClassic's OP_GuildMOTD covers 0x0322 alone and treats
-// it as bidirectional, so we do the same and never emit 0x0422 — its payload
-// shape is unverified and guessing at it risks the client, while the MOTD text
-// itself reaches the player as guild-channel chat, exactly as EQClassic does it
-// (LS/zone/client_process.cpp:2531 Message(MT_Guild, "Guild MOTD: %s")).
+// Names are ours.  Client evidence (eqgame.exe): 0x1721 handled (0x496743
+// jt[68]) and sent from 0x4c9ef6; 0x1821 sent from 0x481474/0x4818cb/0x491272;
+// 0x1921 from 0x4ca148; 0x0322 from 0x4a54c8; 0x9521 from 0x4ca495; 0x1a21 from
+// 0x4818cb (2 bytes from the profile); 0x6f21 and 0x9121 handled by compare and
+// sent from 0x481474/0x4cb10b and 0x481474/0x4cb1a5.
+// 0x0322 is client -> zone ONLY: 0x4a54c8 sends 0x224 bytes { name[32] @0;
+// u32 guild id @0x20; text[0x200] @0x24 }, and the dispatcher has no 0x0322
+// case.  The inbound MOTD is 0x0422: 0x496743 prints the text at payload+0x24
+// in chat colour 15.  CLIENT DISAGREES: we never emit 0x0422; the MOTD text
+// reaches the player as guild-channel chat ("Guild MOTD: %s") instead.
 //
 //   0x1721 OP_GuildInvite        68 B  GuildCommand_Struct       bidirectional
 //   0x1821 OP_GuildInviteAccept  68 B  GuildInviteAccept_Struct
 //   0x1921 OP_GuildRemove        68 B  GuildCommand_Struct
-//   0x0322 OP_GuildMOTD          var   name + motd text          bidirectional
+//   0x0322 OP_GuildMOTD         548 B  name + guild id + text    client -> zone
 //   0x9521 OP_GuildLeader        var   bare null-terminated name
 //   0x1a21 OP_GuildDelete        var   payload unused
 //   0x6f21 OP_GuildWar           var   never implemented in this era
@@ -357,8 +380,8 @@ static constexpr uint16_t ZN_OP_GuildDelete       = 0x1a21;
 static constexpr uint16_t ZN_OP_GuildWar          = 0x6f21;
 static constexpr uint16_t ZN_OP_GuildPeace        = 0x9121;
 // Client -> zone, 4 B: "I have a guild id I cannot resolve, send me the table."
-// EQClassic does not declare this opcode at all; the name is from EQMacEmu's
-// patch_Trilogy.conf, and the meaning is from a live session — it arrived with
+// The client sends it (eqgame.exe 0x49286e, 4 bytes) with a spawn's guild id
+// when its guild lookup 0x4dfe8d returns -1; also seen live — it arrived with
 // payload 65 01 00 00 (= 357) moments after guild 357 was created, on a client
 // whose char-select table predated it.  Answered with the full 0x9221 table.
 static constexpr uint16_t ZN_OP_GetGuildsList     = 0x2821;
@@ -372,10 +395,11 @@ static constexpr uint16_t ZN_OP_GetGuildsList     = 0x2821;
 //   /*036*/ int16 firstlvl   0xFFFF = no level filter
 //   /*038*/ int16 secondlvl
 //   /*040*/ int16 gmlookup   0xFFFF = not /who all gm
-//   /*042*/ int16 wguild     guild ID, 0xFFFF = no guild filter.  EQClassic
-//                            folds this into its trailing unknown[34]; a bare
-//                            /who all shows SIX 0xFFFF words at 32..43, one
-//                            more filter slot than it declares.  Confirmed a
+//   /*042*/ int16 wguild     guild ID, 0xFFFF = no guild filter.  The sender
+//                            (eqgame.exe 0x4ca5c7, 0x4c bytes) seeds SIX 0xFFFF
+//                            words at 32..43 and writes the player's own guild
+//                            (+0x90), 0xFFFE/0xFFFD or a looked-up id into the
+//                            sixth, so a bare /who all shows all six.  Confirmed a
 //                            guild ID and not a flag: /who all "Fire" against a
 //                            server whose guild 1 is "Fire and Fury" arrives as
 //                            whom="Fire" wguild=1 -- the client resolves the
@@ -416,7 +440,7 @@ static constexpr uint16_t ZN_OP_FriendsWho     = 0xc521;
 // until it restarts.
 //
 // Client -> zone (spawn_id is the player's own, player+0x80; the board itself
-// is never identified, so the board is one global store like EQClassic's):
+// is never identified, so the board is one global store -- a server-side choice):
 //   0x0821 list    8 B  { u32 spawn_id; u8 category; pad[3] }
 //                       sent on board click (category 2 General), on every
 //                       category button (0x462f46), and by the client itself
@@ -439,8 +463,8 @@ static constexpr uint16_t ZN_OP_FriendsWho     = 0xc521;
 //                       when the selected row's author equals the reader's own
 //                       name (strcmp at 0x462c73 -> window +0xdae).
 // Neither post nor erase waits for an answer: the client frees its list and
-// sends 0x0821 at once, and that request's 0x0e21 is the reply.  EQClassic's
-// extra 0x0e21 after each is redundant (it reopens the empty list a beat
+// sends 0x0821 at once, and that request's 0x0e21 is the reply.  An extra
+// 0x0e21 after each would be redundant (it would reopen the empty list a beat
 // before the real one), so it is not sent here.
 //
 // Zone -> client:
@@ -466,7 +490,7 @@ static constexpr uint16_t ZN_OP_MBPostMessage          = 0x0c21;
 static constexpr uint16_t ZN_OP_MBEraseMessage         = 0x0d21;
 static constexpr uint16_t ZN_OP_MBOpenBoard            = 0x0e21;
 
-static constexpr uint32_t kTrilogyMBRowSize      = 0x58; // header only; EQClassic sent 2136 with an empty body
+static constexpr uint32_t kTrilogyMBRowSize      = 0x58; // header only; row handler 0x4982e9 never reads a body
 static constexpr uint32_t kTrilogyMBDate         = 0x04;
 static constexpr uint32_t kTrilogyMBAuthor       = 0x14;
 static constexpr uint32_t kTrilogyMBLanguage     = 0x34;
@@ -494,20 +518,19 @@ static constexpr size_t   kTrilogyMBMessageMax   = 1023; // client input limit
 // plainly: every "NPC is invisible" and "clicked it, nothing happened" bug this
 // branch has chased had the client asking us to fix it, and being ignored.
 //
-// The name is from EQMacEmuTrilogy's patch_Trilogy.conf, which is the only
-// place either reference tree names it -- EQClassic has neither the opcode nor
-// the concept.  Only the name was taken; the handler below is built on our own
-// spawn senders.
+// The name is ours.  The client sends it (2 bytes, reliable) from the inbound
+// 0xf320 position-update handler in 0x496743 and from 0x491075 (0xa120 rows)
+// whenever an update names a spawn id its spawn table lookup 0x4b1416 cannot
+// find.  The handler below is built on our own spawn senders.
 static constexpr uint16_t ZN_OP_ZoneEntryResend = 0x4121;
 
 // 0x1f20 OP_SetRunMode.  4 B, byte-identical to EQEmu's SetRunMode_Struct
 // { uint8 mode; uint8 unknown[3] } — the wire only ever carries 01 00 00 00 or
 // 00 00 00 00, which is exactly that shape.
 //
-// EQClassic named it OP_MovementUpdate and left the case empty with the comment
-// "Noticed this was going unknown opcode between run/walk"
-// (Zone/Source/client_process.cpp:6406), so the semantics are settled by its own
-// note even though it never used the value.
+// The client's per-frame state sender (eqgame.exe 0x425d5a) emits it, 4 bytes,
+// whenever its mode byte ds:0x6b6405 changes, clamping anything above 1 to 0;
+// the 0/1 values track the player's run/walk toggle on the wire.
 //
 // We should: Client::runmode is initialised false (zone/client.cpp:242) and,
 // with nothing dispatching this, stays false for the whole session on a Trilogy
@@ -517,10 +540,10 @@ static constexpr uint16_t ZN_OP_ZoneEntryResend = 0x4121;
 // client_mods.cpp:1680 gates its is_running term on it.
 static constexpr uint16_t ZN_OP_SetRunMode      = 0x1f20;
 
-// 0x2020 OP_Jump.  0 B, client -> zone, one per jump.  EQClassic's handler
-// (Zone/Source/client_process.cpp:5855) does two things: adds 10 fatigue, and
-// calls DoAnim(20) with the comment "trick to send the jump animation to other
-// players" — v29c renders its own jump locally but broadcasts nothing, so
+// 0x2020 OP_Jump.  0 B, client -> zone, one per jump (sent from eqgame.exe
+// 0x4d5d0f).  The server does two things with it (a server-side choice): adds
+// 10 fatigue, and relays animation 20 to the other players — v29c renders its
+// own jump locally but broadcasts nothing, so
 // without the server relay a jump is invisible to everyone else in the zone.
 //
 // We do both: the fatigue is the client's stamina bar (TrilogyClient::AddFatigue).
@@ -541,12 +564,12 @@ static constexpr uint16_t ZN_OP_SafeFallSuccess = 0xab21; // client -> zone: 0 B
 static constexpr uint16_t ZN_OP_ChannelToggle   = 0x7020; // client -> zone: 1 B
 static constexpr uint16_t ZN_OP_ChannelStatus   = 0x7120; // client -> zone: 0 B
 
-// 0x4721 OP_ClientError.  92 B.  The client reporting its OWN faults — EQClassic
-// (Common/Include/eq_opcodes.h:222) describes it as "client sents this when an
-// error client side happend i.e. a stackable item without charges sent to the
-// client, or an invalid item (got a bogus item) etc".
+// 0x4721 OP_ClientError.  92 B.  The client reporting its OWN faults: about
+// twenty eqgame.exe sites send it with length 0x5c, among them the dispatcher
+// 0x496743 itself and the item-placement handler 0x496213 when it rejects an
+// item ("Got a bogus item, deleting it", codes 0x12-0x18 for each failed slot).
 //
-// Neither reference tree declares a struct for it, so this is logged rather than
+// Each site fills its own fields, so this is logged rather than
 // parsed.  What the captures do show, consistently:
 //
 //   /*000*/ int32  0xFFFFFFFC   (-4)      constant across every sample
@@ -565,11 +588,11 @@ static constexpr uint16_t ZN_OP_ChannelStatus   = 0x7120; // client -> zone: 0 B
 // is largely inventory and spawn desync that is signal worth keeping.
 static constexpr uint16_t ZN_OP_ClientError     = 0x4721;
 
-// 0x1120 OP_PetitionRefresh.  0 B, fires on every zone-in.  Source: EQClassic
-// Common/Include/eq_opcodes.h:262.  The client polling the server for petition
-// queue changes.  EQClassic answers it with a deliberate no-op ("it floods the
-// zones and causes lag if it were to actually do something -- we update on our
-// own schedule now") and so does EQEmu's Handle_OP_PetitionRefresh; the queue
+// 0x1120 OP_PetitionRefresh.  0 B, fires on every zone-in (eqgame.exe
+// 0x4d5d0f), and every 6 s from 0x425d5a while the player has the GM byte
+// (+0xf1) and the 25-row petition table has a free slot.  The client polling
+// the server for petition queue changes.  Answering it is a server-side
+// choice: EQEmu's Handle_OP_PetitionRefresh is a deliberate no-op; the queue
 // is pushed by PetitionList::UpdateGMQueue instead.  Kept as a consumed no-op.
 static constexpr uint16_t ZN_OP_PetitionRefresh = 0x1120;
 
@@ -583,10 +606,9 @@ static constexpr uint16_t ZN_OP_PetitionRefresh = 0x1120;
 // PetitionList, and the `bug_reports` table plus Client::RegisterBug -- so
 // what was missing was purely the Trilogy wire layer.
 //
-// Wire layouts are in trilogy_structs.h and were pinned against eqgame.exe,
-// not against a reference server: EQClassic gets two fields of Petition_Struct
-// wrong, declares neither 0x3c21 nor 0x9f21, and states the inverse polarity
-// for both bug-report flag bytes.
+// Wire layouts are in trilogy_structs.h and were pinned against eqgame.exe
+// (the senders and handlers cited per opcode below), including the polarity
+// of both bug-report flag bytes.
 //
 // Player -> GM:
 //   0x0e20 OP_Petition   /petition <text>.  Payload is the raw text, NUL
@@ -606,7 +628,7 @@ static constexpr uint16_t ZN_OP_PetitionRefresh = 0x1120;
 //                                server -> client: the full Petition_Struct.
 //   0x9e21 OP_PetitionCheckIn    client -> server: Petition_Struct + gmtext.
 //   0x9f21 OP_PetitionUnCheckout client -> server: uint32 petition id.
-//                                Not in EQClassic's opcode list; identified
+//                                Identified
 //                                from the client's own "UNDOING CHECK OUT"
 //                                branch at eqgame.exe 0x437cba.
 //   0xa021 OP_PetitionDelete     client -> server: uint32 petition id.
@@ -640,7 +662,9 @@ static constexpr uint16_t ZN_OP_BugReport           = 0xb320;
 static constexpr uint16_t ZN_OP_Feedback            = 0x3c21;
 
 // Spell opcodes (bidirectional)
-// Source: EQClassic/Common/Include/eq_opcodes.h + trilogy_structs.h comments
+// Client sends (eqgame.exe): 0x3221 20 B from 0x424e30/0x4251b9 (also handled
+// by compare in 0x496743); 0x7e21 16 B from 0x41f381; 0x8221 12 B from 0x457617
+// (also handled by compare).  Struct layouts: trilogy_structs.h.
 // ZN_OP_Buff is bidirectional: outbound it carries duration refreshes and the
 // buff bar (TrilogyClient::HandleBuff); inbound it is the client asking to drop
 // a buff, which is what right-clicking a buff icon sends.
@@ -686,12 +710,12 @@ static constexpr uint16_t ZN_OP_UseDiscipline = 0xe621; // client -> zone: UseDi
 // See the SwapSpell_Struct banner in trilogy_structs.h for the full contract.
 static constexpr uint16_t ZN_OP_SwapSpell     = 0xce21; // bidirectional: SwapSpell_Struct (8 bytes)
 
-// 0x5821 OP_Medding — "Player opens or closes a spell book"
-// (EQClassic Common/Include/eq_opcodes.h:201).  Client -> zone, 4 bytes, and
-// only byte 0 carries anything: 1 when the book opens, 0 when it closes.
+// 0x5821 OP_Medding — the player opens or closes the spell book.  Client ->
+// zone, 4 bytes: eqgame.exe 0x425d5a sends the dword at ds:0x6e4e44 +0xfe4
+// whenever it changes (0x457617 sets it to 1 after a skill-31 Meditate check),
+// so only byte 0 carries anything: 1 when the book opens, 0 when it closes.
 // Confirmed on the wire — every toggle arrives as a strictly alternating
-// 01 00 00 00 / 00 00 00 00 pair — and matches the reference handler
-// (EQClassic Zone/Source/client_process.cpp:6470) byte for byte.
+// 01 00 00 00 / 00 00 00 00 pair.
 //
 // This is the meditate half of sitting.  Pre-Luclin, meditating IS having the
 // book open: below level 35 a seated caster gets no Meditate return and no
@@ -710,24 +734,31 @@ static constexpr uint16_t ZN_OP_SwapSpell     = 0xce21; // bidirectional: SwapSp
 static constexpr uint16_t ZN_OP_Medding       = 0x5821; // client -> zone: 4 B, [0] = book open
 
 // Door opcodes
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// Client (eqgame.exe): 0x9520 handled at 0x496743 jt[30] (builds the door via
+// 0x4bd55f); 0x8d20 sent from 0x4be44e; 0x8e20 handled at jt[27] (byte 0 door
+// id, byte 1 action -> 0x4bdf41).
 static constexpr uint16_t ZN_OP_SpawnDoor   = 0x9520; // zone -> client: Door_Struct (44 bytes), one packet per door
 static constexpr uint16_t ZN_OP_ClickDoor   = 0x8d20; // client -> zone: ClickDoor_Struct (12 bytes)
 static constexpr uint16_t ZN_OP_OpenDoor    = 0x8e20; // zone -> client: DoorOpen_Struct (2 bytes: doorid, action)
 
 // Book / note / parchment reading (right-click on item.ItemClass == 2 / flag 0x7669)
-// Source: EQClassic/Common/Include/eq_opcodes.h, EQClassic/Zone/Source/client.cpp
-//   client -> zone: char txtfile[14]  — filename of the book row (matches items.filename)
-//   zone -> client: raw booktext bytes (no header).  '`' is treated as newline by the
+//   client -> zone: char txtfile[]    — filename of the book row (matches items.filename);
+//                    eqgame.exe 0x41800a sends the item's +0xaf string, strlen+1 bytes
+//                    (a 14-byte name fits; the length is not fixed).
+//   zone -> client: raw booktext bytes (no header): 0x496743 jt[45] strcpy's the payload
+//                    into the book window.  '`' is treated as newline by the
 //                    client's book GUI.
 static constexpr uint16_t ZN_OP_ReadBook    = 0xce20;
 
 // Class trainer (right-click GM trainer to open the skill training window)
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// Client (eqgame.exe): 0x9c20 sent 0x94 B from 0x415efb, handled by 0x493581;
+// 0x9d20 sent 8 B from 0x40c30a and four other sites; 0x4021 sent 12 B from 0x464468.
 //   OP_ClassTraining      0x9c20 (bidirectional) — client requests window;
 //                                                  server replies with ClassTrain_Struct
 //                                                  (148 B) to open it.
-//   OP_ClassEndTraining   0x9d20 (client -> zone) — window closed (ClassTrainEnd_Struct, 4B)
+//   OP_ClassEndTraining   0x9d20 (client -> zone) — window closed, 8 B { u32 trainer id;
+//                                                  u32 player id } (ClassTrainEnd_Struct
+//                                                  reads the first 4)
 //   OP_ClassTrainSkill    0x4021 (client -> zone) — train a single skill / language
 //                                                  (ClassSkillChange_Struct, 12 B)
 static constexpr uint16_t ZN_OP_ClassTraining    = 0x9c20;
@@ -735,7 +766,9 @@ static constexpr uint16_t ZN_OP_ClassEndTraining = 0x9d20;
 static constexpr uint16_t ZN_OP_ClassTrainSkill  = 0x4021;
 
 // GM command opcodes (client -> zone, CONNECTED state)
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// Client senders (eqgame.exe): 0x4f21 84 B and 0x0822 strlen+1 from 0x4a50d0;
+// 0x6e20 108 B from 0x4a920d; 0xc520 108 B from 0x4a6658/0x4a847d; 0x6c20 61 B
+// from 0x4a51d6; 0x6d20 61 B from 0x4a4ebb.
 static constexpr uint16_t ZN_OP_GMZoneRequest = 0x4f21; // /zone leg 1: 84 B, zone @0x20; reply see dispatch
 static constexpr uint16_t ZN_OP_GMZoneRequest2 = 0x0822; // /zone leg 2: zone short name, NUL-terminated
 static constexpr uint16_t ZN_OP_GMGoto        = 0x6e20; // gotoname[30]+myname[30]+unknown[48]
@@ -788,8 +821,8 @@ static constexpr uint16_t ZN_OP_MoveLog        = 0xe421; // /movelog yes, 0 B (s
 //                    payload+0x20, payload+0x40).
 //
 // 0x1421 and 0xa721 therefore share one 96-byte layout — a name at +0x20 and a
-// second name at +0x40 — which is also EQMacEmu's CorpseDrag_Struct field
-// order (CorpseName then DraggerName), just at 32-byte stride and one slot in.
+// second name at +0x40 (0x498699 prints +0x40 as the dragger and +0x20 as the
+// corpse; 0x49b1fd prints +0x20 as the corpse and +0x40 as the zone).
 static constexpr uint16_t ZN_OP_CorpseDragPermission = 0x1421; // zone -> client: "%s has permission to drag corpse %s."
 static constexpr uint16_t ZN_OP_GMSearchCorpse       = 0xa721; // client <-> zone: /searchcorpse request + one reply per corpse
 
@@ -799,23 +832,29 @@ static constexpr uint32_t kTrilogyCorpseInfoName = 0x20; // corpse name
 static constexpr uint32_t kTrilogyCorpseInfoZone = 0x40; // zone name (0xa721) / dragger name (0x1421)
 
 // /surname command
-// Source: EQClassic/Common/Include/eq_opcodes.h + client_process.cpp:2196
+// Client: 0xc421 sent 0x38 (56) B from the confirmation-dialog handler 0x4818cb
+// and answered by compare in 0x496743 ("Congratulations..." / "Your new surname
+// was rejected"); 0x6e21 sent 0x5e (94) B by the GM /lastname command 0x4a4c6d
+// and handled by compare (copies the surname at +0x3c onto the named spawn).
 static constexpr uint16_t ZN_OP_Surname       = 0xc421; // client -> zone: Surname_Struct (56B, /surname submit)
 static constexpr uint16_t ZN_OP_GMSurname     = 0x6e21; // zone -> nearby: GMSurname_Struct (94B, refresh nameplates)
 
-// Socials (/bow, /wave, /emote ...).  EQClassic splits one user action into two
-// independent packets and the client sends whichever apply:
-//   OP_Social_Text   — the chat line.  Payload is the PREDICATE ONLY (" bows.");
-//                      the server prepends the actor's name.
-//   OP_Social_Action — the body animation.  Same 12-byte struct we already emit
+// Socials (/bow, /wave, /emote ...).  The client splits one user action into two
+// independent packets and sends whichever apply (eqgame.exe 0x4cc92f):
+//   OP_Social_Text   — the chat line, strlen+1 bytes.  Payload is the PREDICATE
+//                      ONLY (" bows."); the server prepends the actor's name.
+//                      Also sent by /emote (0x4d0952); inbound handled by
+//                      compare in 0x496743.
+//   OP_Social_Action — the body animation, 12 B { u32 own spawn id; u32 anim;
+//                      float 1.0 }.  Same 12-byte struct we already emit
 //                      outbound for OP_Animation, so `action` sits at byte 4.
-// Source: EQClassic/Common/Include/eq_opcodes.h:265-266,
-//         client_process.cpp:4203 (ProcessOP_Social_Text) and :6525 (OP_Social_Action).
 static constexpr uint16_t ZN_OP_SocialText    = 0x1520; // client <-> nearby: bare NUL-terminated string
 static constexpr uint16_t ZN_OP_SocialAction  = 0x9f20; // client -> zone: Attack_Struct shape, anim id at +4
 
 // Resurrection (all 160B Resurrect_Struct).
-// Source: EQClassic Common/Include/eq_opcodes.h + eq_packet_structs.h
+// Client: 0x2a21 sent 0xa0 B from 0x420505 and handled by compare in 0x496743;
+// 0x9b21 sent 0xa0 B from the confirmation-dialog handler 0x4818cb; 0xec21
+// handled by compare.
 // - ZN_OP_RezzRequest  is bidirectional but we only translate zone->client
 //   (server-side spell effect drives the request; inbound 0x2a21 from the
 //   caster's client would double-fire and is silently dropped).
@@ -829,9 +868,9 @@ static constexpr uint16_t ZN_OP_RezzComplete  = 0xec21; // zone -> client: rez f
 // Handler pinned at eqgame.exe 0x495996; the accept/decline reply is emitted by
 // the generic confirmation-dialog handler at 0x4818cb for dialog kind 0x19.
 // Sent out with confirmed=0 to raise the box; the client replies on the SAME
-// opcode with confirmed=1 (accept) or 0xFFFFFFFF (decline).  We never send the
-// confirmed=1 third leg EQClassic uses — Client::Handle_OP_Translocate drives
-// MovePC/GoToBind, which already has Trilogy translators.
+// opcode with confirmed=1 (accept) or 0xFFFFFFFF (decline).  We never send a
+// confirmed=1 third leg back (a server-side choice) — Client::Handle_OP_Translocate
+// drives MovePC/GoToBind, which already has Trilogy translators.
 static constexpr uint16_t ZN_OP_Translocate   = 0x0622; // bidirectional: ask / answer
 
 // Sacrifice (12B Sacrifice_Struct, one bidirectional opcode) — the same
@@ -845,7 +884,12 @@ static constexpr uint16_t ZN_OP_Translocate   = 0x0622; // bidirectional: ask / 
 static constexpr uint16_t ZN_OP_Sacrifice     = 0xea21; // bidirectional: ask / answer
 
 // Trade opcodes (NPC trade window)
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// Client (eqgame.exe): 0xd120 sent 8 B from 0x4cba05 and handled by compare in
+// 0x496743, which also answers an inbound request with 0xe620 (8 B) or 0xd620
+// (12 B) and 0x1620 (0x118 B); 0xda20/0xdb20 sent from 0x457cd6/0x45cb52;
+// 0xdc20 handled by compare.  0xe420 is handled INBOUND by compare (adds the
+// amount to a trade-window coin slot); no client send site for it was found,
+// so the client -> zone direction below is (not yet confirmed in the client).
 static constexpr uint16_t ZN_OP_TradeRequest = 0xd120; // client -> zone: open trade (Trade_Window_Struct: int32 fromid,toid)
 static constexpr uint16_t ZN_OP_TradeAccept  = 0xe620; // zone -> client: open trade window (Trade_Window_Struct, ids swapped)
 static constexpr uint16_t ZN_OP_TradeBusy    = 0xd620; // both: PC-trade request refused, 12 B {to, from, type}; type 0x62 not trading, 0x63 group only, else busy
@@ -858,7 +902,8 @@ static constexpr uint16_t ZN_OP_CloseTrade   = 0xdc20; // zone -> client: close 
 static constexpr uint16_t ZN_OP_CancelTrade  = 0xdb20; // client -> zone: cancel trade
 
 // Merchant / vendor opcodes
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// Client (eqgame.exe): all seven handled by compare in 0x496743; sent from
+// 0x415efb (0x0b20), 0x463a0e (0x2720), 0x463b5d (0x2820), 0x464ab6 (0x3720).
 static constexpr uint16_t ZN_OP_ShopRequest    = 0x0b20; // bidirectional: Merchant_Click_Struct (right-click → open/close)
 static constexpr uint16_t ZN_OP_ShopItem       = 0x0c20; // zone -> client: Item_Shop_Struct (one item in window)
 static constexpr uint16_t ZN_OP_ShopPlayerBuy  = 0x2720; // bidirectional: Merchant_Purchase_Struct (buy request / confirm)
@@ -868,7 +913,8 @@ static constexpr uint16_t ZN_OP_ShopEnd        = 0x3720; // client -> zone: clos
 static constexpr uint16_t ZN_OP_ShopEndConfirm = 0x4521; // zone -> client: close ack (2 bytes)
 
 // Money move (banker deposit/withdraw, cursor coin)
-// Source: EQClassic/Common/Include/eq_opcodes.h :: OP_MoveCoin
+// Client sends it 0x14 (20) B from eqgame.exe 0x4cba05 (also from 0x457cd6,
+// 0x45cb52, 0x4818cb, 0x48643a and 0x496743).
 static constexpr uint16_t ZN_OP_MoveCoin       = 0x2d21; // client -> zone: MoveCoin_Struct (20 bytes)
 
 // ── Dropped coin piles ──────────────────────────────────────────────────────
@@ -891,7 +937,9 @@ static constexpr uint16_t ZN_OP_DropCoin       = 0x0720;
 static constexpr uint16_t ZN_OP_PickupCoin     = 0x0820;
 
 // Tradeskill / world container opcodes
-// Source: EQClassic/Common/Include/eq_opcodes.h
+// Client (eqgame.exe): 0xd720 handled at 0x496743 jt[51] and sent 0x14 B from
+// 0x4176a0; 0xfb20 handled at jt[55]; 0x0521 handled at jt[58] and sent 0x20 B
+// from 0x41800a.
 //   OP_CraftingStation (0xd720) is BIDIRECTIONAL on the same wire opcode:
 //     zone -> client: open container UI (ClickObjectAck_Struct, 20 B)
 //     client -> zone: player closed UI; server snapshots stationItems back onto
@@ -907,20 +955,34 @@ static constexpr uint16_t ZN_OP_StationItem       = 0xfb20;
 static constexpr uint16_t ZN_OP_TradeSkillCombine = 0x0521;
 
 // Group opcodes
-// Source: EQMacEmuTrilogy patch_Trilogy.conf + EQClassic/LS branch eq_opcodes.h
-// (EQClassic/Common/Include uses different values for Invite/Follow/Update —
-// do not use as reference, see patch_Trilogy.conf comment for context.)
-static constexpr uint16_t ZN_OP_GroupInvite        = 0x3e20; // bidirectional: GroupInvite_Struct (95B)
-static constexpr uint16_t ZN_OP_GroupInvite2       = 0x4020; // client -> zone: alt invite form
+// Client (eqgame.exe): /invite 0x4caf5e sends 0x4020 (91 B, "You invite %s to
+// join your group"); inbound 0x4020 -> 0x4cb248 ("%s invites you to join a
+// group").  0x4cb362 sends 0x4220 (60 B, "You notify %s that you agree to
+// join"); inbound -> 0x4caec9.  0x4120 is sent 61 B from 0x4cb248/0x4cb4fa;
+// inbound -> 0x4caefb ("%s rejects your offer...").  0x4cb4fa sends 0x4420
+// (60 B) and 0x9721 (0 B).
+// 0x3e20 is NOT a group opcode in the client: inbound it is a player-to-player
+// item gift (0x496743: "You received a %s from %s", item body @+0x44), and
+// 0x4cf46a sends it (strlen+0x48 B) to hand the cursor item over.
+// CLIENT DISAGREES: ZN_OP_GroupInvite below routes inbound 0x3e20 into
+// HandleIncomingGroupInvite.
+static constexpr uint16_t ZN_OP_GroupInvite        = 0x3e20; // see above: the client's item-gift opcode, not an invite
+static constexpr uint16_t ZN_OP_GroupInvite2       = 0x4020; // bidirectional: THE invite (91 B = 30 + 30 + 31)
 static constexpr uint16_t ZN_OP_GroupFollow        = 0x4220; // client -> zone: accept invite, GroupFollow_Struct (60B)
-                                                            // NOT 0x3d20 — EQMacEmuTrilogy patch is wrong here, EQClassic Common is right
-static constexpr uint16_t ZN_OP_GroupCancelInvite  = 0x4120; // bidirectional: decline, GroupInviteDecline_Struct (65B)
+                                                            // NOT 0x3d20 — in the client 0x3d20 is the gift "hands are full" reply
+static constexpr uint16_t ZN_OP_GroupCancelInvite  = 0x4120; // bidirectional: decline, GroupInviteDecline_Struct (61B)
 static constexpr uint16_t ZN_OP_GroupDisband       = 0x4420; // client -> zone: leave / kick / disband, GroupDisband_Struct (60B)
 static constexpr uint16_t ZN_OP_GroupDelete        = 0x9721; // client -> zone: leader disbands the whole party, 0 B (eqgame.exe 0x4cb5e8)
+// CLIENT DISAGREES: 0x2620 has no client handler (dispatch-table entry 72).  The
+// roster update the client reads is 0x2640 (compare in 0x496743), which is what
+// trilogy_client.cpp actually sends; this constant is unused.
 static constexpr uint16_t ZN_OP_GroupUpdate        = 0x2620; // zone -> client: GroupUpdate_Struct (228B)
 
 // Inspect opcodes (right-click another player → equipment window + about-me text)
-// Source: EQClassic/Common/Include/eq_opcodes.h + EQClassic/Zone/Source/client_process.cpp:4590
+// Client (eqgame.exe): 0xb520 sent 8 B from 0x4d9cac; the target's client answers
+// an inbound 0xb520 itself (0x496743 jt[38]) by sending 0xb620, 0x414 B:
+// +0 requester id, +4 own id, +8 22 worn-item names (32 B each), +0x2c8 their
+// icon numbers (int16, 0xFFFF empty), +0x2f4 inspect text, +0x3f4 32 more bytes.
 //   Model: pure client-to-client relay.  Server does NOT construct the answer
 //   payload — the v29c client builds it itself from local equipment + inspect
 //   text, and the server just forwards the packet to the requester/target.
@@ -950,7 +1012,7 @@ static constexpr uint8_t HDR1_ARSP     = 0x04;
 //
 // The Trilogy client renders the *local player's* movement speed from the
 // walkspeed/runspeed floats in their own Spawn_Struct (sent once at zone-in).
-// EQClassic Client::Client() seeds these to (0.46, 0.70). EQEmu's modern
+// We seed these to (0.46, 0.70), a server-side choice. EQEmu's modern
 // baseline is 1.25 runspeed — sending that to v29c makes the player feel
 // ~2x faster than authentic Verant-era movement.
 //
@@ -1080,15 +1142,11 @@ static inline void ReadDeltaBitfield(const Trilogy::structs::SpawnPositionUpdate
 
 // Server-side velocity (EQ-units/sec) → 10-bit wire delta value.
 //
-// FORCED TO 0 (2026-06-27): matches EQClassic's effective wire-out behavior.
-// Reread EQClassic mob.cpp:581-583 after empirical failures at scale=10 and
-// scale=1.  Their outbound encoder does `spu->delta_y = stored / 125` where
-// `stored` is:
-//   - For NPCs: 0 (never written by their server code).
-//   - For PCs observed by others: cu->delta_y (the small wire value the v29c
-//     client itself sent inbound, typically 5-25), divided by 125 → also 0.
-// So the v29c client receives delta = 0 for ALL entities from EQClassic's
-// server.
+// FORCED TO 0 (2026-06-27), a server-side choice made after empirical failures
+// at scale=10 and scale=1: the server sends delta = 0 for every entity it
+// synthesises a velocity for.  (The client does read the field: 0x4a3717
+// unpacks the 32-bit word at +11 of each update row into three sign-extended
+// velocity components and scales them by ds:0x5356b4.)
 //
 // Both empirical iterations (scale=10 and scale=1) reproduced the same
 // "strafing as if destination is evolving" symptom — varying-direction
@@ -1119,13 +1177,13 @@ static constexpr uint64_t kDeltaDebugMs      = 1000;   // 1 sec per log line
 
 // IMPORTANT: SpawnPositionUpdate_Struct::delta_heading is NOT an
 // interpolation hint between sent heading values — it is the SPIN-STUN
-// rotation-per-tick rate.  EQClassic's mob.cpp:570-574 sets it to 100 only
-// while NPC::GetSpin() is true (the spin-stun spell effect):
-//   if (IsNPC() && CastToNPC()->GetSpin()) spu->delta_heading = 100;
-//   else                                   spu->delta_heading = delta_heading;
-// EQClassic's stored `delta_heading` on a Mob is 0 except when the player
-// CLIENT sends a non-zero delta_heading in cu->delta_heading (player keyboard
-// turning, fed back to other clients).  For NPCs the value is always 0.
+// rotation-per-tick rate.  The client's update routine (eqgame.exe 0x4a3717)
+// stores the signed byte at +4 of each row as the spawn's persistent heading
+// rate (actor +0x24), so any non-zero value keeps the spawn turning until the
+// next update changes it.  Server-side, the only legitimate non-zero sources
+// are the spin-stun spell effect (a server choice, 100 while spinning) and a
+// player CLIENT's own delta_heading (keyboard turning, fed back to other
+// clients).  For NPCs the server sends 0.
 //
 // A previous attempt here computed delta_heading from the per-heartbeat
 // heading change to "smooth" pathgrid rotation; the v29c client interpreted
@@ -1157,30 +1215,32 @@ static constexpr uint64_t kDeltaDebugMs      = 1000;   // 1 sec per log line
 // Encode a Mob's current movement speed into Trilogy's SpawnPositionUpdate
 // anim_type byte.
 //
-// EQClassic semantics (Zone/Source/npc.cpp:1716-1726):
+// Baseline mapping (a server-side formula):
 //   stationary (eqemu_anim == 0)                       → 0
 //   walking    (eqemu_anim ≤ walkspeed +1 fudge)       → walkspeed_float × 4
 //   running    (otherwise)                             → runspeed_float  × 7
 //   fleeing                                            → negated walk/run
 //
-// The v29c client treats anim_type as an unsigned-ish "velocity" — magnitude
+// The v29c client treats anim_type as a velocity: 0x4a3717 reads byte +2 of
+// each row (signed for NPCs, unsigned for actor type 1) and multiplies it by
+// ds:0x5352ec into the spawn's speed — magnitude
 // drives leg-cycle playback rate and there's a threshold (≈6) above which the
 // client switches from the walk animation to the run animation.  The client's
-// extrapolation rate per unit anim is much larger than the EQClassic
+// extrapolation rate per unit anim is much larger than the
 // server-side formula `npc_walking_units_per_second = anim * 2.3/5` suggests
-// (that's the SERVER's rate, not the client's interpretation).  Empirically
+// (that's a SERVER rate, not the client's interpretation).  Empirically
 // confirmed 2026-06-27 by an "option 2" experiment that scaled anim up to
 // match EQEmu's faster server motion: NPCs zoomed across zones at apparent
 // hundreds of units/sec, proving the client applies a much higher
-// per-anim-unit multiplier than naive math suggests.  Stick to EQClassic's
+// per-anim-unit multiplier than naive math suggests.  Stick to
 // small byte values even though they mean the client's extrapolation
 // undershoots EQEmu's actual server motion (residual jagged trajectory).
 //
-// We deviate from EQClassic's literal multiplier-of-4 for the walk case
-// because EQEmu's NPC walkspeed scale is significantly slower than EQClassic's:
-//   - EQClassic default NPC walkspeed_float = 0.70  → byte = 0.70 × 4 ≈ 2
-//   - EQEmu default NPC walkspeed_float    = 0.45  → byte = 0.45 × 4 ≈ 1
-// At byte=1 the v29c client plays the walk cycle at ~half EQClassic's rate,
+// We deviate from the baseline multiplier-of-4 for the walk case
+// because EQEmu's NPC walkspeed scale is slower than the 0.70 baseline:
+//   - baseline NPC walkspeed_float      = 0.70  → byte = 0.70 × 4 ≈ 2
+//   - EQEmu default NPC walkspeed_float = 0.45  → byte = 0.45 × 4 ≈ 1
+// At byte=1 the v29c client plays the walk cycle at ~half the byte-2 rate,
 // so EQEmu NPCs visually shuffle when patrolling. Using multiplier 7 for
 // walking and clamping the result to [2,5] keeps the byte inside the walk-
 // animation band while restoring a perceptible cycle rate at EQEmu speeds.
@@ -1321,11 +1381,12 @@ static void TrilogyWireNameToEntityName(const char* wire, char* out, size_t out_
 // ============================================================
 // FillIllusionBuf — build a 72-byte Trilogy Illusion packet.
 //
-// EQClassic's SendIllusionPacket uses strcpy (no length limit), so names
-// longer than 15 chars overflow the name[16] field into the adjacent unknown
-// bytes.  The Trilogy client reads the name as a null-terminated string from
-// offset 0, so we replicate that behaviour: copy the full name (up to 29
-// chars before the target field at offset 30) without truncating.
+// The name field is nominally name[16], but the client's 0x9120 handler
+// (0x496743 jt[28]) finds the spawn with a by-name lookup (0x4b1435) on the
+// null-terminated string at offset 0, then applies race @62, gender @64,
+// texture @66, helm @68 and face @70 (0xFFFF = keep).  So we copy the full
+// name (up to 29 chars before the target field at offset 30) without
+// truncating, letting a long name run into the bytes after name[16].
 // ============================================================
 // See trilogy_zone.h for the full rationale and kill-switch instructions.
 const char* TrilogyWireName(Mob* m)
@@ -1404,9 +1465,12 @@ static void FillIllusionBuf(uint8_t* buf, const char* name,
 // ============================================================
 // Trilogy → EQEmu skill-ID translation.
 //
-// Source: EQClassic/LS/zone/skills.h (HIGHEST_SKILL = 73; active
-// macro block at the top of the file — the commented "Socket
-// 12/28/01" variant is NOT in use).  The active EQClassic enum is
+// The client's skill numbering runs 0-73; its skill-button routine
+// eqgame.exe 0x41d790 dispatches on the same ids
+// (9 bind wound, 16 disarm, 17 disarm traps, 25 feign death, 27 forage,
+// 29 hide, 32 mend, 40 sense heading, 42 sneak, 48 pick pockets,
+// 53 tracking, 55 fishing, 62 sense traps, 67 begging, 71 intimidation,
+// 73 taunt).  That enum is
 // numerically identical to EQ::skills::SkillType for indices 0-73,
 // so the active-skill mapping is the identity function.  This
 // helper exists as the single chokepoint so:
@@ -1427,7 +1491,7 @@ static void FillIllusionBuf(uint8_t* buf, const char* name,
 // ============================================================
 static int TranslateTrilogySkillId(uint8_t classic_skill)
 {
-	// EQClassic active skill IDs (skills.h, top block):
+	// Trilogy skill IDs (ids cross-checked against 0x41d790 above):
 	//   0  1H_BLUNT          25 FEIGN_DEATH       50 SWIMMING        (P)
 	//   1  1H_SLASHING       26 FLYING_KICK       51 THROWING
 	//   2  2H_BLUNT          27 FORAGE            52 TIGER_CLAW
@@ -1488,7 +1552,7 @@ static int TranslateTrilogySkillId(uint8_t classic_skill)
 		case 66: // ALCOHOL_TOLERANCE
 			return -1;
 		default:
-			// 0-73 identity: EQClassic and EQ::skills::SkillType share
+			// 0-73 identity: the client and EQ::skills::SkillType share
 			// the same ordering through SkillTaunt.  Verified against
 			// Server/common/skills.h.
 			return static_cast<int>(classic_skill);
@@ -1500,12 +1564,14 @@ static int TranslateTrilogySkillId(uint8_t classic_skill)
 // (0x5f21) into the modern EQEmu OP_CombatAbility shape and feed
 // it to Client::Handle_OP_CombatAbility.
 //
-// Trilogy CombatAbility_Struct (12 bytes, EQClassic LS
-// eq_packet_structs.h):
+// Trilogy CombatAbility_Struct (12 bytes; sent by the client's attack
+// routine eqgame.exe 0x4a4327 as { target +0x80, slot arg, skill id },
+// never for slots 13/14 — the 100 marker and the per-class meanings
+// below are (not yet confirmed in the client)):
 //     int32 m_id;    // target entity id
 //     int32 m_atk;   // attack-slot flag — 11 = ranged slot,
 //                    // 100 = SLAM / Backstab marker, else 0
-//     int32 m_type;  // for monks: raw EQClassic skill id
+//     int32 m_type;  // for monks: raw Trilogy skill id
 //                    //   (FLYING_KICK=26, TIGER_CLAW=52,
 //                    //    EAGLE_STRIKE=23, DRAGON_PUNCH=21,
 //                    //    ROUND_KICK=38, KICK=30)
@@ -1519,16 +1585,15 @@ static int TranslateTrilogySkillId(uint8_t classic_skill)
 //     uint32 m_atk;     // forwarded unchanged
 //     uint32 m_skill;   // EQ::skills::SkillType
 //
-// The dispatch rules mirror EQClassic Zone/Source/client_process.cpp
-// :: Client::ProcessOP_CombatAbility (lines 2945-3234):
+// The dispatch rules are a server-side choice:
 //   1. SLAM   — m_atk == 100 && m_type == 10        → SkillBash
 //   2. ARCHER — m_atk == 11  && m_type == 7         → SkillArchery
 //   3. THROW  — m_atk == 11  && m_type == 51        → SkillThrowing
 //   4. Class fallback (no skill in payload):
 //        WARRIOR / RANGER / PALADIN / SHADOWKNIGHT  → SkillKick
 //        MONK                                       → m_type
-//                                                     (already an
-//                                                     EQClassic id)
+//                                                     (already a
+//                                                     Trilogy skill id)
 //        ROGUE  && m_atk == 100                     → SkillBackstab
 // Anything else → drop (returns false).
 // ============================================================
@@ -1574,7 +1639,7 @@ static bool TranslateTrilogyCombatAbility(
 				skill = static_cast<int>(EQ::skills::SkillKick);
 				break;
 			case Class::Monk: {
-				// Monk's m_type IS the EQClassic skill id; route it
+				// Monk's m_type IS the Trilogy skill id; route it
 				// through the matrix so passive/garbage values get
 				// rejected.  All five monk specials (FLYING_KICK,
 				// TIGER_CLAW, EAGLE_STRIKE, DRAGON_PUNCH, ROUND_KICK)
@@ -1638,8 +1703,9 @@ static int TrilogyWireSlotToEmuSlot(uint32_t wire, int cursor_from_db)
 
 // ============================================================
 // EncryptTrilogyProfilePacket — rolling-key stream cipher applied
-// to the zlib-compressed PlayerProfile buffer (EQClassic
-// packet_functions.cpp :: EncryptProfilePacket).
+// to the zlib-compressed PlayerProfile buffer.  Inverse of the client's
+// decrypt, eqgame.exe 0x4a3977 (key ds:0x5fe78c + 0x65e7, step 0x37a9,
+// then swaps dword 0 with dword size/8).
 // 'size' must be padded to a multiple of 4 before calling.
 // ============================================================
 static void EncryptTrilogyProfilePacket(uint8_t* buf, uint32_t size)
@@ -1647,7 +1713,7 @@ static void EncryptTrilogyProfilePacket(uint8_t* buf, uint32_t size)
 	int32_t* data  = reinterpret_cast<int32_t*>(buf);
 	int32_t  crypt = 0x65e7;
 
-	// Swap first and middle int32 (EQClassic quirk)
+	// Swap first and middle int32 (undone last by 0x4a3977)
 	int32_t tmp      = data[0];
 	data[0]          = data[size / 8];
 	data[size / 8]   = tmp;
@@ -1663,7 +1729,8 @@ static void EncryptTrilogyProfilePacket(uint8_t* buf, uint32_t size)
 
 // ============================================================
 // EncryptTrilogyZoneSpawnPacket — cipher applied to the zlib-compressed
-// OP_ZoneSpawns payload (EQClassic packet_functions.cpp :: EncryptZoneSpawnPacket).
+// OP_ZoneSpawns payload.  Inverse of the client's decrypt, eqgame.exe
+// 0x4a3911 (0x4a38d0 is the single-NewSpawn form: 0x2a dwords, no swap).
 // Same stream as EncryptNewSpawnPacket but with an initial dword swap.
 // 'size' must be a multiple of 4 before calling.
 // ============================================================
@@ -1762,9 +1829,10 @@ void TrilogyZoneServer::RemoveSession(uint64_t key)
 // ============================================================
 // EnterLinkdead — begin the grace window for a session whose client is gone.
 //
-// EQClassic (LS/zone/client_process.cpp:6769): on a dead connection it sets
-// CLIENT_LINKDEAD, starts server AI for CLIENT_LD_TIMEOUT and sends
-// AT_LD=1.  CLIENT_LINKDEAD still counts as in-zone (client.h:96), so the
+// Server-side behaviour (the client has no part in it): on a dead connection
+// the server marks the client linkdead, runs server AI for the LD timeout and
+// sends the LD appearance (AT_LD=1).  A linkdead client still counts as
+// in-zone, so the
 // body keeps taking aggro and can die rather than blinking out mid-fight.
 //
 // Called from two places: the CLOSE handler, which is what an abrupt /q or a
@@ -1951,16 +2019,18 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 	if (hdr1 & HDR1_ARSP) {
 		if (o + 2 > size - 4) return;
 		// Client's cumulative ack of our outbound ARQs.  Drives the
-		// unacked-pending gate in SendApp (EQClassic gap-16 prevention)
-		// AND pops acked entries from the EQClassic-faithful resend queue.
+		// unacked-pending gate in SendApp (gap-16 prevention)
+		// AND pops acked entries from the resend queue.
 		uint16_t arsp = ntohs(*reinterpret_cast<const uint16_t*>(data + o));
 		if (s.sack_init) {
 			int16_t delta = static_cast<int16_t>(arsp - s.acked_arq);
 			if (delta > 0) {
 				s.acked_arq = arsp; // monotonic, wrap-safe
-				// Drop every queued ARQ that's now acknowledged.  Match
-				// EQClassic IncomingARSP: `dwARSP - top->dwARQ >= 0`
-				// (signed-int16 diff, wrap-safe).
+				// Drop every queued ARQ that's now acknowledged, treating the
+				// ARSP as cumulative: `arsp - head.arq >= 0` (signed-int16
+				// diff, wrap-safe).  The client's own ack handling reads it the
+				// same way: eqgame.exe 0x4f2cd0 ("ackthru %u") releases every
+				// pending packet up to the ARSP value.
 				while (!s.resend_queue.empty()) {
 					int16_t d = static_cast<int16_t>(arsp - s.resend_queue.front().arq);
 					if (d < 0) break; // queue head still pending
@@ -2066,8 +2136,8 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 			// a completed camp-out, which sets `camping` when 0x0722 arrives,
 			// and a zone transfer, where the client closes the old zone's
 			// connection on purpose.  Everything else is the link going away
-			// while the character is still standing in the world, which is
-			// exactly what EQClassic treats as linkdead.
+			// while the character is still standing in the world, which the
+			// server treats as linkdead (a server-side choice).
 			const bool clean_exit =
 				cs.camping ||
 				(cs.trilogy_client && cs.trilogy_client->IsZoning());
@@ -2286,17 +2356,14 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 //   bar and drowns immediately, regardless of how much breath he had.
 //   Modern EQEmu fixes this by stamping the field at zone-entry
 //   (client_packet.cpp:1647 "Reset to max so they dont drown on zone in if its
-//   underwater"), and EQMacEmu does the same for the Mac client
-//   (mac_structs.h:1245 air_remaining @5900).  Neither EQClassic nor EQMacEmu
-//   ever located the field for the 8104-byte Trilogy PP — EQMacEmu still lists
-//   `OUT(air_remaining);` in its unresolved "Find these:" block
-//   (EQMacEmuTrilogy/common/patches/trilogy.cpp:302).  We cannot port the fix
-//   until we know the offset, hence this probe.
+//   underwater").  The offset of that field in the 8104-byte Trilogy PP was
+//   unknown, and we could not port the fix
+//   until we knew the offset, hence this probe.
 //
 // HOW IT WORKS
 //   The v29c client hands us its OWN full PlayerProfile on camp / NPC-trade
-//   (0x2e20) and before zoning (0x5421 / 0x5521 — Harakiri: "Client sends this
-//   before zoning or every couple minutes", EQClassic client_process.cpp:6862).
+//   (0x2e20, eqgame.exe 0x4ce8c0) and around zoning and quitting (0x5421 /
+//   0x5521, both from 0x4c71a3).
 //   That upload is ground truth for every field the client maintains locally,
 //   air included.  We ship the unknown regions as zeros, so any NON-ZERO byte
 //   in them is client-owned state.  Take two samples and diff the NONZERO line:
@@ -2305,15 +2372,16 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 //   The air slot is the small integer that shrank between A and B.
 //
 // PAYLOAD FRAMING
-//   0x2e20 arrives as the full 8104-byte struct.  The 0x54xx / 0x55xx saves
-//   arrive checksum-stripped at 8100 bytes — EQClassic performs the same
-//   rebase (`pBuffer - PLAYERPROFILE_CHECKSUM_LENGTH`) in ProcessOP_PlayerSave.
+//   0x2e20 arrives as the full 8104-byte struct (0x4ce8c0 sends 0x1fa8 bytes:
+//   a 4-byte checksum from 0x4e04a2, then the profile).  The 0x54xx / 0x55xx
+//   saves arrive checksum-stripped at 8100 bytes (0x4c71a3 sends 0x1fa4 bytes
+//   of the profile alone).
 //   Both are normalised into an 8104-byte view here so every printed offset is
 //   a real struct offset you can look up in trilogy_structs.h.
 //
 // This is read-only.  Nothing here writes to the DB or to m_pp; the uploaded
-// profile is never trusted (same stance as EQClassic, which keeps only
-// `drunkeness` from it).  air_supply (byte 2633) was pinned this way on
+// profile is never trusted (a server-side choice).  air_supply (byte 2633) was
+// pinned this way on
 // 2026-08-27; the probe is kept because the same two lines will crack the next
 // unknown PP field, and it only fires on a PP upload (camp / NPC-trade / the
 // client's periodic save), not per tick.
@@ -2408,14 +2476,11 @@ static void LogTrilogyAirProbe(uint32_t char_id, const char* src,
 			static_cast<unsigned>(pp[4170]),
 			static_cast<unsigned>(pp[4176]));
 
-	// PRIME suspect window: struct 2582..2743, the gap between skills[74] and
-	// autosplit.  In the PoP-era Mac PlayerProfile - the direct descendant of
-	// this layout - the same gap holds innate[], a 1-byte void, air_supply
-	// (uint16), texture, height/width/length/view_height, boat[32] and 60 bytes
-	// of pad (mac_structs.h 3136..3348 = 212 bytes).  Widening skills[] and
-	// innate[] from int8 to uint16 accounts for the size difference EXACTLY
-	// (212 - 162 = 50 = the innate entry count), which lands air at ~2633 here.
-	// Dumped in full so the hypothesis can be confirmed or killed by eye.
+	// Window: struct 2582..2743, the gap between skills[74] and autosplit.  The
+	// client keeps air supply here as a signed byte at profile-object +0xa45 =
+	// PP 2633 (ProcessAirSupply 0x425867), and the boat name at +0xa58 = PP 2652
+	// (0x4c71a3, 0x4d5968).  Dumped in full so the rest of the gap can be read
+	// by eye.
 	{
 		std::string hex;
 		hex.reserve(162 * 3);
@@ -2514,8 +2579,10 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		if (opcode == 0x5d20)
 			HandlePostInventory(addr, port, s);
 		else if (opcode == ZN_OP_WearChange) {
-			// EQClassic CONNECTING3: echo WearChange back so the client confirms
-			// each item it receives and updates its character model correctly.
+			// CONNECTING3: echo WearChange back so the client confirms each item
+			// it receives and updates its character model correctly (the client
+			// sends one per worn item it places, eqgame.exe 0x4d56b0; that it
+			// waits on the echo is (not yet confirmed in the client)).
 			if (s.ack_due) SendAck(addr, port, s);
 			SendApp(addr, port, s, ZN_OP_WearChange, payload, plen);
 		}
@@ -2529,8 +2596,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		if (opcode == 0x0a20)
 			HandleZoneDataRequest(addr, port, s);
 		else if (opcode == ZN_OP_WearChange) {
-			// EQClassic CONNECTING4: echo WearChange back so the client knows all
-			// equipped items are confirmed before it advances to zone-data state.
+			// CONNECTING4: echo WearChange back so the client knows all
+			// equipped items are confirmed before it advances to zone-data state
+			// (seen live; the client-side wait is (not yet confirmed in the client)).
 			// Without this, the client sends 0x0a20 prematurely (before all items
 			// arrive), causing ZoneSpawns to interleave with in-flight item packets
 			// and crash the client.
@@ -2538,8 +2606,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			SendApp(addr, port, s, ZN_OP_WearChange, payload, plen);
 		}
 		else if (opcode == 0x4721) {
-			// EQClassic CONNECTING4: echo OP_ClientError back to let the client
-			// retry any item that reported an error (stackable without charges, etc.)
+			// The client only SENDS 0x4721: the dispatcher 0x496743 has no case
+			// for it, so an echo cannot make it retry anything.
+			// CLIENT DISAGREES: we still echo OP_ClientError back here.
 			if (s.ack_due) SendAck(addr, port, s);
 			SendApp(addr, port, s, 0x4721, payload, plen);
 		}
@@ -2554,10 +2623,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			//     that does nothing (client_packet.cpp, "don't do anything with
 			//     this"), and the server computes worn-item light itself, so
 			//     there is no state to record.
-			//   * EQClassic tried the echo here and backed it out — the
-			//     `else if (app->opcode == 0xf520) { QueuePacket(app); }` arm of
-			//     Process_ClientConnection4 is commented out in the reference.
-			//     CONNECTING5 is where the echo is actually required.
+			//   * An echo here was tried and backed out; CONNECTING5 is where
+			//     the echo is actually required.
 			//
 			// Anything other than Light during this state would be a genuine
 			// state change mid-handshake, so that still gets logged.
@@ -2571,14 +2638,12 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		}
 		else if (opcode == 0x5d20) {
 			// OP_ReqNewZone repeating after CONNECTING3 already consumed it.
-			// Payload is the character name again — EQClassic's own comment on
-			// this packet is "the client sends tha character name again.. not
-			// sure why, nothing else in this packet".
+			// Payload is the character name again (eqgame.exe 0x4d4f3a sends
+			// 0x5d20; nothing else is in the packet).
 			//
 			// Deliberately NOT re-running HandlePostInventory: that is the bulk
 			// inventory send, and doing it twice would push every item at a
 			// client that is mid-way through acknowledging the first copy.
-			// EQClassic drops it here too.
 			LogInfo("[TrilogyZone] ReqNewZone (0x5d20) repeated in CONNECTING4 — "
 			        "inventory already sent, ignoring");
 			if (s.ack_due) SendAck(addr, port, s);
@@ -2593,16 +2658,18 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		if (opcode == 0xd820)
 			HandleZoneInComplete(addr, port, s);
 		else if (opcode == ZN_OP_WearChange || opcode == ZN_OP_Appearance) {
-			// EQClassic QueuePacket forces ack_req=true for all outgoing packets.
+			// The echo is sent reliable (ack_req=true).
 			// The Trilogy client requires ARQ (reliable) echoes here to advance past
 			// WearChange and send SpawnAppearance (F520). Non-ARQ echoes are silently
-			// ignored by the client's CONNECTING5 state machine, causing infinite retry.
-			// ARSP is embedded in the echo itself (s.ack_due still set) — one packet,
-			// matching EQClassic's single-QueuePacket-per-echo behavior.
+			// ignored by the client's CONNECTING5 state machine, causing infinite retry
+			// (observed live; (not yet confirmed in the client)).
+			// ARSP is embedded in the echo itself (s.ack_due still set) — one packet
+			// per echo.
 			SendApp(addr, port, s, opcode, payload, plen, true);
 		}
 		else if (opcode == 0x4721) {
-			// EQClassic Process_ClientConnection5: echo ClientError back (same as CONNECTING4).
+			// CLIENT DISAGREES: echoes ClientError back as in CONNECTING4, but the
+			// client has no inbound 0x4721 case (0x496743), so the echo is ignored.
 			if (s.ack_due) SendAck(addr, port, s);
 			SendApp(addr, port, s, 0x4721, payload, plen);
 		}
@@ -2639,9 +2706,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			// Snapshot from_slot BEFORE HandleMoveItem runs — if it was 0 the client
 			// just emptied its cursor (drop, destroy, equip, place-in-bag).  We use
 			// that as the trigger to dispatch any queued OP_SummonedItem (deferred
-			// cursor deliveries from rapid multi-loot / #si / spells) — matches
-			// EQClassic's client_process.cpp:1774-1779 "pop summonedItems when
-			// pp.inventory[0] == 0xFFFF" post-move check.  See
+			// cursor deliveries from rapid multi-loot / #si / spells) — a
+			// server-side post-move check: pop the next summoned item once the
+			// cursor slot is empty.  See
 			// TrilogyClient::OnClientCursorCleared for full rationale.
 			uint32_t cursor_clear_probe = 0xFFFFFFFFu;
 			if (plen >= sizeof(Trilogy::structs::MoveItem_Struct)) {
@@ -2681,10 +2748,12 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			HandlePickupCoin(addr, port, s, payload, plen);
 		else if (opcode == ZN_OP_ClickDoor && s.trilogy_client)
 		{
-			// Player clicked a door.  EQClassic ClickDoor_Struct (12 bytes):
-			//   [0] int8  doorid   — zone-local door id
-			//   [4] int16 keyinhand
-			//   [8] int8  playerid
+			// Player clicked a door.  ClickDoor_Struct (12 bytes, built at
+			// eqgame.exe 0x4be5a2 just before the send at 0x4be5cc):
+			//   [0] int8  doorid   — zone-local door id (door +0xc)
+			//   [2] int16 (from %bx)
+			//   [4] int16 keyinhand (second argument)
+			//   [8] int32 playerid  (first argument)
 			// EQEmu's Doors::HandleClick reads keys/lockpick state from the player's
 			// inventory, so only the doorid needs to cross over.  Route through
 			// Client::Handle_OP_ClickDoor to reuse all of EQEmu's door logic
@@ -2722,10 +2791,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				//       the door is closed but the client doesn't — next click sends
 				//       OPEN again and the platform never goes back down.
 				//
-				// EQClassic's working implementation (Zone/Source/client_process.cpp
-				// ProcessOP_ClickDoor, ~L4869) instead sends ONE OP_OpenDoor for the
-				// TRIGGER (platform) only, with a per-click alternating action.  Mirror
-				// that: skip the button, toggle the platform's m_is_open directly (no
+				// Instead (a server-side choice) send ONE OP_OpenDoor for the
+				// TRIGGER (platform) only, with a per-click alternating action:
+				// skip the button, toggle the platform's m_is_open directly (no
 				// timer involved), send a single 0x8E20 with the alternating action.
 				static constexpr uint8 kOpenDoor   = 0x02;
 				static constexpr uint8 kCloseDoor  = 0x03;
@@ -2848,14 +2916,15 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			s.trilogy_client->AddFatigue(10);
 
 			// Relay the jump so everyone else in the zone sees it.
-			// Animation 20 is EQClassic's jump pose, and
+			// Animation 20 is the jump pose (not yet confirmed in the client:
+			// its own jump at 0x4d5d0f is physics only, no animation id), and
 			// TrilogyClient::HandleAnimation re-encodes OP_Animation as the
 			// 0x9f20 Attack_Struct v29c expects.
 			s.trilogy_client->DoAnim(20);
 		}
 		else if (opcode == ZN_OP_SafeFallSuccess && s.trilogy_client) {
 			// The fall already happened client-side; this is the skill-up roll,
-			// as in EQClassic's ProcessOP_SafeFallSuccess and EQEmu's handler.
+			// as in EQEmu's handler (server-side).
 			if (s.trilogy_client->HasSkill(EQ::skills::SkillSafeFall)) {
 				s.trilogy_client->CheckIncreaseSkill(EQ::skills::SkillSafeFall, nullptr);
 			}
@@ -2926,10 +2995,12 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			// Object::HandleCombine actually reads ingredients live from the
 			// container's bag — so we only need to translate the container_slot.
 			//
-			// Wire containerslot semantics (per EQClassic + Combine_Struct comment):
+			// Wire containerslot semantics (eqgame.exe 0x41800a builds it):
 			//   1000      = world container (m_tradeskill_object set on click)
-			//   22-29     = personal inventory bag slot 1-8
-			//   2000-2007 = bank top slot (combine-in-bank is rare; pass through)
+			//   22-29     = personal inventory bag slot 1-8 (the client searches
+			//               its slots 0-29 for the container)
+			//   2000-2007 = bank top slot — the client never sends this (it only
+			//               searches slots 0-29); passed through anyway
 			// Trilogy v29c wire ↔ EQEmu DB slot mapping (mirrors HandleMoveItem):
 			//   wire 21-29 → DB 22-30 (+1 shift, EQEmu has a charm slot v29c lacks).
 			// Object::HandleCombine treats container_slot == 1000 specially and
@@ -3005,10 +3076,12 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				s.trilogy_client->Handle_OP_TradeSkillCombine(&pkt);
 
 				// Echo the original 32-byte Combine_Struct back as the wire ack.
-				// EQClassic's ProcessOP_TradeSkillCombine re-queues `pApp` verbatim
-				// at the end of the handler (Zone/Source/Tradeskills.cpp:218); the
-				// v29c client treats this as the "combine processed" confirmation
-				// and ignores 0-byte versions.  Sending it AFTER Handle_OP_TradeSkillCombine
+				// The client bumps a pending counter (window ds:0x6e4e44 +0x94) when
+				// it sends a combine (0x41800a) and its inbound 0x0521 case
+				// (0x496743 jt[58]) only decrements it — the payload is not read, so
+				// this is the "combine processed" confirmation.  (That 0-byte
+				// versions are ignored is (not yet confirmed in the client).)
+				// Sending it AFTER Handle_OP_TradeSkillCombine
 				// keeps the ordering right (cursor result + container clear arrive
 				// first via the standard outgoing path, ack last).
 				SendApp(addr, port, s, ZN_OP_TradeSkillCombine,
@@ -3018,8 +3091,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		else if (opcode == ZN_OP_CraftingStation && s.trilogy_client)
 		{
 			// Player closed the tradeskill container UI (v29c sends the same 20-byte
-			// ClickObjectAck_Struct back with open=0).  Match EQClassic's
-			// ProcessOP_CraftingStation semantics: persist the m_inst contents
+			// ClickObjectAck_Struct back with open=0, eqgame.exe 0x4176a0, 0x14 B).
+			// Server-side handling: persist the m_inst contents
 			// back to DB and release the server-side "in use" reference.
 			// Items remain in the container so the next player who clicks it
 			// sees them — exactly like the real Verant behaviour.
@@ -3077,7 +3150,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			// +0x4c into its position as Y/X/Z/heading, and reads a uint32 success
 			// at +0x50.  Only on success does it send the second leg, 0x0822, which
 			// is what actually zones.  The old code read the zone at +30 and replied
-			// in EQClassic's layout (zone @30, success byte @78), which matches none
+			// with the zone @30 and a success byte @78, which matches none
 			// of that, and zoned immediately instead.
 			if (plen >= 0x40) {
 				const char* zn = reinterpret_cast<const char*>(payload + 0x20);
@@ -3265,9 +3338,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			//
 			// Nothing to do: the zone-in is complete by definition, and re-running
 			// HandleZoneInComplete would re-broadcast the spawn and re-send the
-			// closing sequence to a client already playing.  EQClassic has no
-			// CONNECTED-state case for it either — it falls through
-			// ProcessOP_Default and is dropped.  Consumed so the handshake echo
+			// closing sequence to a client already playing.  Dropping it is a
+			// server-side choice.  Consumed so the handshake echo
 			// stops reading as a gap.
 		}
 		else if (s.trilogy_client &&
@@ -3349,8 +3421,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		else if ((opcode == ZN_OP_PlayerSave || opcode == ZN_OP_PlayerSave2) &&
 		         s.trilogy_client) {
 			// Fragmented PlayerProfile dump the client sends alongside
-			// OP_DeleteSpawn (and on zone-out).  EQClassic just Save()s
-			// and sends no ack — the client does not wait for a reply.
+			// OP_DeleteSpawn (and on zone-out).  We just Save() and send no
+			// ack — the client (0x4c71a3) does not wait for a reply.
 			// Content of the packet is not trusted; our DB save from
 			// TrilogyClient::Save() is authoritative.
 			//
@@ -3920,8 +3992,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				// ships zero-initialised on request, finalised on response).
 				//
 				// Same opcode (0xaa20) carries both the request and the
-				// server's success/fail notification ("OP_DisarmComplete" in
-				// EQClassic), but only the inbound direction needs wiring:
+				// server's success/fail notification (the client's inbound
+				// handler is 0x493fe8), but only the inbound direction needs wiring:
 				// NPC::Disarm fires the WearChange to remove the weapon
 				// visual and a Chat::Skills MessageString (DISARM_SUCCESS/
 				// FAILED, allowlisted in TrilogySystemStringTemplate so they
@@ -3968,8 +4040,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			//
 			// Without this bridge, alcohol-tolerance never skills up AND the
 			// inventory stack stays full server-side (m_inv-vs-DB desync on the
-			// next save).  Matches EQClassic ProcessOP_ConsumeItem semantics
-			// (client_process.cpp:5140-5168) — decrement on every consume,
+			// next save).  Server-side semantics: decrement on every consume,
 			// skill-up only when the item is flagged ItemTypeAlcohol.
 			if (plen < 12) {
 				// Drop silently — malformed packet, not worth logging.
@@ -4094,8 +4165,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		}
 		else if (opcode == ZN_OP_LootItem && s.trilogy_client) {
 			// LootingItem_Struct (16 bytes) — compatible with EQEmu LootingItem_Struct.
-			// Wire slot is a 1-based counter (per EQClassic wire spec + our
-			// AssignLootWireSlot in HandleItemPacket).  Convert back to the EQEmu
+			// Wire slot is a 1-based counter (our AssignLootWireSlot in
+			// HandleItemPacket; the client side is (not yet confirmed in the
+			// client)).  Convert back to the EQEmu
 			// corpse slot using the per-session wire→emu map that was populated when
 			// MakeLootRequestPackets was translated outbound.
 			if (plen >= 16) {
@@ -4135,10 +4207,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				// Without this, right-click of a filled bag placed it on cursor →
 				// contents went to cursor bag (DB 351+) → HandleMoveItem has no
 				// cursor-bag content migration, so the bag arrived empty in
-				// inventory after the player moved it off cursor.  This mirrors
-				// EQClassic behaviour for the failure mode: EQClassic's server
-				// treats bags on cursor consistently because its cursor-bag DB
-				// storage matches its wire format 1:1, which is not true for us.
+				// inventory after the player moved it off cursor.  A server-side
+				// workaround: our cursor-bag DB storage does not match the wire
+				// format 1:1, so a filled bag is never left on the cursor.
 				// Non-bag items and empty bags still honour the client's chosen
 				// auto_loot value (0=cursor, 1=auto-inventory).
 				if (raw_auto == 0 && raw_lootee > 0) {
@@ -4199,7 +4270,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			// locally and sends OP_Death before the server's damage tick calls
 			// Client::Death().  Without this handler the server never creates a
 			// corpse, never strips items, and never charges exp loss.
-			// EQClassic: ProcessOP_Death (attack.cpp:444).
+			// Sent 0x14 B by eqgame.exe 0x422a48.
 			if (plen >= sizeof(Trilogy::structs::Death_Struct)) {
 				const auto* td = reinterpret_cast<const Trilogy::structs::Death_Struct*>(payload);
 				Mob* killer = nullptr;
@@ -4216,8 +4287,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			// Client-reported environmental damage (drowning / lava / falling /
 			// trap).  v29c reuses OP_Action for this, so the same 28-byte
 			// Action_Struct that carries combat notifications outbound arrives
-			// inbound meaning "I hurt myself".  EQClassic: Process_Action
-			// (client_process.cpp:5918) switches on exactly these type bytes.
+			// inbound meaning "I hurt myself".  The client's damage routine
+			// 0x4247f0 reports self-damage with these type bytes (0xfa-0xfd).
 			//
 			// Guard on the type range: 0x5820 is only ever an environmental
 			// report in the client -> server direction, and refusing anything
@@ -4249,16 +4320,16 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			}
 		}
 		else if (opcode == ZN_OP_EnvDamage2 && s.trilogy_client) {
-			// The 36-byte sibling the client emits in the same tick as 0x5820.
-			// EQClassic relays it verbatim so bystanders see the hit
-			// (ProcessOP_Default -> entity_list.QueueClients(this, app, false),
-			// client_process.cpp:6411) and never reads a damage value out of it.
-			// We must not either: it repeats the type and amount from 0x5820, so
+			// The 36-byte sibling the client emits in the same call as 0x5820
+			// (eqgame.exe 0x4247f0 sends 0x1e20 first, then 0x5820).
+			// We relay it verbatim so bystanders see the hit (server-side
+			// choice) and never read a damage value out of it:
+			// it repeats the type and amount from 0x5820, so
 			// treating both as damage would charge the player twice.
 			//
 			// Relayed per-session rather than through entity_list because this is
 			// a raw v29c wire format with no modern opcode behind it — only other
-			// Trilogy clients can parse it.  Unlike EQClassic we skip the sender:
+			// Trilogy clients can parse it.  We skip the sender:
 			// it generated the packet and renders its own hit locally, and the
 			// acknowledgement it actually waits for is the HP update that
 			// Handle_OP_EnvDamage already sent.
@@ -4500,8 +4571,8 @@ void TrilogyZoneServer::HandleSetDataRate(const std::string& addr, int port, Ses
 void TrilogyZoneServer::HandleZoneEntry(const std::string& addr, int port, Session& s,
                                          const uint8_t* payload, uint32_t plen)
 {
-	// EQClassic ClientZoneEntry: uint32 unknown[0..3] + char name[4..33]
-	// Confirmed by EQClassic QuagmireGhostCheck: strncpy(tmp, &app->pBuffer[4], 16)
+	// ClientZoneEntry, 0x24 B (eqgame.exe 0x4d4c19): uint32 checksum of the
+	// name (0x4e04a2 over 0x20 bytes) at [0..3] + char name[32] at [4..35]
 	if (plen < 5) {
 		if (s.ack_due) SendAck(addr, port, s);
 		return;
@@ -4830,9 +4901,11 @@ void TrilogyZoneServer::SendInventoryItems(const std::string& addr, int port, Se
 		                        row[12] ? Strings::ToUnsignedInt(row[12]) : 0u);
 		strncpy(ci.idfile, src_idfile.c_str(), sizeof(ci.idfile) - 1);
 
-		// Lore prefix.  EQClassic/Trilogy clients use the first character of
-		// the Lore string as a flag marker (confirmed in EQClassic source):
+		// Lore prefix.  The Trilogy client uses the first character of
+		// the Lore string as a flag marker (item display, eqgame.exe 0x438ad4):
 		//   '*' = Lore, '&' = Summoned, '#' = Artifact, '~' = Pending Lore.
+		// The client checks '*'/'~' first and then reads '#'/'&' from the NEXT
+		// character, so two markers can stack ("*#..."); we emit only one.
 		// EQEmu stores these as separate columns (loregroup / summonedflag /
 		// artifactflag / pendingloreflag) and a clean lore name, so reconstruct
 		// the marker — without this the Trilogy client never displays the
@@ -5091,25 +5164,30 @@ void TrilogyZoneServer::SendInventoryItems(const std::string& addr, int port, Se
 	}
 
 	// ── ZONE-IN INVENTORY DELIVERY ─────────────────────────────────────────────────────────
-	// Modelled on EQMacEmu's Handle_Connect_OP_SendExpZonein (client_packet.cpp:1512-1514),
-	// which does (1) BulkSendItems — one INDIVIDUAL per-item packet per occupied slot,
-	// 0x6421 item / 0x6621 container / 0x6521 book — then (2) BulkSendInventoryItems, a deflated
-	// 0xf621 bulk.  Only (1) is done here.  (2) was carried over for a while and credited with
-	// building bag contents and fixing the bank "bleed", but it was in the Al'Kabor Mac client's
-	// layout, which v29c cannot parse — see the end of this function.  Everything credited to it
+	// (1) one INDIVIDUAL per-item packet per occupied slot, 0x6421 item / 0x6621 container /
+	// 0x6521 book (each handled by compare in 0x496743, placing the item by its equipslot).
+	// A deflated 0xf621 bulk (2) used to follow and was credited with
+	// building bag contents and fixing the bank "bleed", but it was in a layout v29c cannot parse
+	// (its 0xf621 handler 0x495456 wants an int16 count, then deflated 294-byte entries) — see
+	// the end of this function.  Everything credited to it
 	// was the per-item packets.
-	// The PP bank arrays stay POPULATED (EQMacEmu populates them; kInventoryMode==0 keeps the
+	// The PP bank arrays stay POPULATED (a server-side choice; kInventoryMode==0 keeps the
 	// SendPlayerProfile blanking dormant).
-	// Items are iterated in DB-slot order (query is ORDER BY slotid), which already yields
-	// EQMacEmu's order — worn, general, general-bags, bank-top, bank-bags — so every parent
-	// container precedes its contents.  [[project-trilogy-banker]]
+	// Items are iterated in DB-slot order (query is ORDER BY slotid), which yields
+	// worn, general, general-bags, bank-top, bank-bags — so every parent container precedes
+	// its contents, which the client needs: its placement code deletes a bag-content item
+	// whose parent container is not there yet (0x496213, codes 0x14/0x16).  [[project-trilogy-banker]]
 
 	// (1) INDIVIDUAL per-item packets — every item, inline, in slot order.
-	// ONE deviation from EQMacEmu's plain-0x6421-for-everything: a LOOSE (non-container) item in a
+	// ONE deviation from plain 0x6421-for-everything: a LOOSE (non-container) item in a
 	// bank TOP slot (2000-2007) sent via 0x6421 places by equipSlot and BLEEDS DOWN one slot on the
 	// v29c client — item@N also draws a phantom copy at N-1 (proven: a lone naginata at bank slot 2
 	// rendered at slots 1 AND 2).  So send bank-top LOOSE items via OP_TradeItemPacket (0xdf20),
-	// which carries an EXPLICIT slotid — the client places by slotid, no bleed.  Containers (0x6621)
+	// which carries an EXPLICIT slotid — the client places by slotid, no bleed.
+	// CLIENT DISAGREES: 0xdf20 only fills the trade window (slots 0..7 and 30+; int16 @+4, item @+7;
+	// see ZN_OP_TradeItemPacket), so it cannot place a bank item; and the 0x6421 and 0x3120
+	// handlers place bank-top items with the same code (profile +0xf44 + 4*(slot-2000)).
+	// The send_bank_trade path below is only reached with kBankVia3120 off.  Containers (0x6621)
 	// only bleed down to slot 1999 (invalid → harmless) and bank-bag contents (2030+) do NOT bleed
 	// (their render was pixel-perfect), so both keep the normal opcode.
 	int sent_packets = 0;
@@ -5136,8 +5214,8 @@ void TrilogyZoneServer::SendInventoryItems(const std::string& addr, int port, Se
 		SendApp(addr, port, s, ZN_OP_TradeItemPacket, buf, static_cast<uint32_t>(sizeof(buf)));
 		++bank_trade;
 	};
-	// EQClassic-faithful bank delivery: send each occupied bank slot via 0x3120 with
-	// equipSlot already encoded (2000+i for top, 2030+i for bag content).  The
+	// Bank delivery: send each occupied bank slot via 0x3120 (client handler 0x496213 places
+	// by equipslot) with equipSlot already encoded (2000+i for top, 2030+i for bag content).  The
 	// ClassicItem_Struct.equipslot field is set to the same value during DB build above.
 	auto send_bank_3120 = [&](const Trilogy::structs::ClassicItem_Struct& ci) {
 		SendApp(addr, port, s, ZN_OP_MerchantItem,
@@ -5169,11 +5247,11 @@ void TrilogyZoneServer::SendInventoryItems(const std::string& addr, int port, Se
 	}
 
 	// (2) NO 0xf621 bulk.  One used to follow here, and it never worked: it was built in the
-	//     EQMacEmu Mac-client layout, [uint8 count][uint8 0][deflate(count × 292B)].  v29c's
+	//     Mac-client layout, [uint8 count][uint8 0][deflate(count × 292B)].  v29c's
 	//     0xf621 parser (eqgame.exe 0x495456) inflates the payload and walks it in 294-byte
 	//     entries, {int16 opcode; ClassicItem_Struct}, dispatching each on its own embedded
-	//     opcode — 0x6421 item, 0x6621 container, 0x6521 book, anything else skipped — which
-	//     is exactly EQClassic's CPlayerItems_packet_Struct.  Handed 292-byte entries it
+	//     opcode — 0x6421 item, 0x6621 container, 0x6521 book, anything else skipped.
+	//     Handed 292-byte entries it
 	//     re-derived the count as len/294 and read every entry out of phase: nearly all were
 	//     skipped, and whichever happened to line up with an item opcode became a garbage item
 	//     that failed the client's own check (itemtype@194 == 13 or id@130 < 1000), printed
@@ -5183,8 +5261,8 @@ void TrilogyZoneServer::SendInventoryItems(const std::string& addr, int port, Se
 	//     Not rebuilt in the right layout on purpose: the per-item packets already place every
 	//     item, and v29c's item handlers reject an item for a slot that is already filled
 	//     (0x4721 codes 3–7), so a working bulk on top of them would only add a second copy of
-	//     everything.  EQClassic sends the bulk INSTEAD of per-item packets; switching to that
-	//     would mean retiring the per-item path, which is a separate change.
+	//     everything.  Sending a correct bulk INSTEAD of the per-item packets would mean
+	//     retiring the per-item path, which is a separate change.
 
 	LogInfo("[TrilogyZone] SendInventoryItems | char [{}] db_rows={} built={} individual={} "
 	        "bank_trade={} bank_3120={} (per-item only; bank via 0x3120 EQClassic-faithful; "
@@ -5215,14 +5293,14 @@ void TrilogyZoneServer::HandleZoneDataRequest(const std::string& addr, int port,
 	s.last_time_of_day_ms = static_cast<uint64_t>(
 		std::chrono::duration_cast<std::chrono::milliseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count());
-	// Weather paired with TimeOfDay: EQClassic LS zone sends them in sequence before
+	// Weather paired with TimeOfDay: the server sends them in sequence before
 	// the scene-activation signal.  Resending here reaffirms clear/current weather
 	// at the same moment the client initialises sky state from the TimeOfDay.
 	SendWeather(addr, port, s);
 
 	// 0xd820: signals "scene ready, spawns incoming".
-	// EQClassic sends this before ZoneSpawnsBulk; the client ignores spawn
-	// packets that arrive before this marker.
+	// Sent before ZoneSpawnsBulk; the client ignores spawn
+	// packets that arrive before this marker (not yet confirmed in the client).
 	SendApp(addr, port, s, 0xd820, nullptr, 0);
 
 	if (!TRILOGY_SKIP_SPAWNS)
@@ -5235,7 +5313,7 @@ void TrilogyZoneServer::HandleZoneDataRequest(const std::string& addr, int port,
 
 // ============================================================
 // CONNECTING5 → CONNECTED: client signals zone-in complete
-//   Sequence matches EQClassic Process_ClientConnection5 exactly:
+//   Server-side sequence:
 //     SpawnAppearance(type=0x10) → 0xc321 → 0xd820
 //   Stamina, TimeOfDay, Weather are sent AFTER the final 0xd820.
 // ============================================================
@@ -5244,8 +5322,9 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 {
 	LogInfo("[TrilogyZone] ZoneInComplete (0xd820) — finalising zone-in, CONNECTED");
 
-	// SpawnAppearance type=0x10 tells the client which entity ID is its own player.
-	// EQClassic client_process.cpp: sa->type = 0x10; sa->parameter = GetID();
+	// SpawnAppearance type=0x10 tells the client which entity ID is its own player:
+	// the client's 0xf520 handler 0x4939eb writes `parameter` into the spawn's id
+	// (+0x80) and then sends its 0xff21 filter set (0x4cf829).
 	{
 		Trilogy::structs::SpawnAppearance_Struct sa{};
 		memset(&sa, 0, sizeof(sa));
@@ -5507,9 +5586,8 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 	        s.char_name, s.zone_short, numclients);
 
 	// Send the entering player their own NewSpawn (0x4921) with deity populated.
-	// EQClassic Process_ClientConnection5 does: CreateSpawnPacket → QueueClients(this, outapp, false)
-	// (iIgnoreSender=false → sent to self).  Our QueueClients call above uses true (ignore self)
-	// so we send it manually here, matching EQClassic's ordering (before 0xc321 / final 0xd820).
+	// The player gets its own spawn too (a server-side choice).  Our QueueClients call above
+	// uses true (ignore self) so we send it manually here, before 0xc321 / final 0xd820.
 	if (s.trilogy_client) {
 		TrilogyClient* tc = s.trilogy_client;
 		Trilogy::structs::NewSpawn_Struct ns{};
@@ -5564,7 +5642,8 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 		// reconcile pass skips s.player_spawn_id defensively, so this insert
 		// is informational only — kept for symmetry with the other emit sites.
 		s.known_spawns.insert(static_cast<uint16_t>(sp.spawn_id));
-		// Deity: EQClassic DEITY_* constants match EQEmu IDs (201-216); DEITY_AGNOSTIC=140.
+		// Deity: the client's deity names (eqgame.exe 0x4c9c6d) use EQEmu's IDs 201-216 and
+		// call anything else Agnostic; we send 140 for that.
 		uint8_t deity_wire = (s.char_deity >= 201 && s.char_deity <= 216)
 			? static_cast<uint8_t>(s.char_deity) : 140;
 		sp.deity = static_cast<int8_t>(deity_wire);
@@ -5577,10 +5656,9 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 		SendApp(addr, port, s, ZN_OP_NewSpawn, ns_buf, sizeof(ns_buf));
 	}
 
-	// 0xc321 is OP_LogServer, not the "unknown" EQClassic calls it (their
-	// eq_opcodes.h names it OP_SetServerFilterAck; EQMacEmu's Trilogy conf has
-	// the right name).  EQClassic Process_ClientConnection5 sends it with 8
-	// zeroed bytes immediately before the final 0xd820, and we copied that.
+	// 0xc321 is OP_LogServer (name ours; the client's handler 0x49be2c reads
+	// the server ruleset dword below).  We send it with 8 bytes immediately
+	// before the final 0xd820 (a server-side ordering).
 	//
 	// The dword at offset 4 is the PVP ruleset — the same slot LogServer_Struct
 	// calls enable_pvp.  The v29c handler at 0x49be2c does `mov eax,[ebx+4]` and
@@ -5612,19 +5690,19 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 		SendApp(addr, port, s, 0xc321, log_server, sizeof(log_server));
 	}
 
-	// Final 0xd820 — matches EQClassic Process_ClientConnection5 exactly.
+	// Final 0xd820.
 	// Nothing between 0xc321 and this; extra packets here prevent the client from
-	// recognising this as the zone-in complete signal.
+	// recognising this as the zone-in complete signal (observed; (not yet confirmed
+	// in the client)).
 	SendApp(addr, port, s, 0xd820, nullptr, 0);
 
 	// ---- Post-D820 sends ----
-	// EQClassic Process_ClientConnection5 sends HP/mana/stamina after D820.
+	// HP/mana/stamina go after D820 (server-side ordering).
 	// The UI is not fully initialised until after D820, so these must come after.
 	if (s.trilogy_client) {
 		// HP update (OP_HPUpdate = 0xb220): actual HP values, NOT percentage.
-		// Unreliable per Agz's original-Verant documentation in
-		// EQClassic/Common/Source/EQPacketManager.cpp:412 — "This is used by
-		// the EQ servers for HP and position updates among other things."
+		// Sent unreliable (a server-side choice; the client's handlers do not
+		// require ARQ — (not yet confirmed in the client)).
 		// Loss is harmless because the next HP change (combat/regen) re-sends.
 		// See [[project-trilogy-unreliable-a120-wire-format]] for wire layout.
 		//
@@ -6115,7 +6193,7 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 	Trilogy::structs::PlayerProfile_Struct pp{};
 	memset(&pp, 0, sizeof(pp));
 
-	// EQClassic/Trilogy sentinel for "no item" is 0xFFFF (not 0).
+	// Trilogy sentinel for "no item" is 0xFFFF (not 0) (not yet confirmed in the client).
 	// If an inventory[] or containerinv[] slot is 0, the client treats it as
 	// "item with ID 0" and tries to dereference a null item pointer → crash.
 	// Pre-fill all slots with 0xFFFF; actual item IDs overwrite below.
@@ -6126,8 +6204,8 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 	// (which the client renders purely from the CPlayerItem packets), the v29c bank
 	// WINDOW resolves each slot from these PP arrays — the item-data packets alone
 	// leave it drawing generic bag placeholders that crash on right-click.  So we
-	// must populate the real item IDs here (matching EQClassic, which maintains
-	// pp.bank_inv server-side); the per-item packets streamed in SendInventoryItems
+	// must populate the real item IDs here (pp.bank_inv is maintained
+	// server-side); the per-item packets streamed in SendInventoryItems
 	// supply the full item data the client resolves these IDs against.
 	//   bank_inv[i]      = DB slot 2000+i   (8 bank slots)
 	//   bank_cont_inv[j] = DB slot 2031+j   (80 bank-bag content slots)
@@ -6146,8 +6224,8 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 	memset(pp.bank_inv,      0xFF, sizeof(pp.bank_inv));
 	memset(pp.bank_cont_inv, 0xFF, sizeof(pp.bank_cont_inv));
 	// ── EXPERIMENT (2026-06-01): leave the PP bank arrays EMPTY (all 0xFFFF) ──
-	// The bank is now streamed per-item via 0x3120 (OP_ItemTradeIn), the same opcode and
-	// inline ordering EQClassic uses — and that path renders a LONE banked bag's contents
+	// The bank is now streamed per-item via 0x3120 (OP_ItemTradeIn, client handler 0x496213),
+	// inline in slot order — and that path renders a LONE banked bag's contents
 	// correctly on its own.  But a banked CONTAINER + a loose sibling comes back corrupted
 	// (CLIENTBANK bank_inv=[13916 13916], contents empty — the bag's LAST content leaks into
 	// slot 0 and the contents clear) regardless of per-item opcode or inline-vs-deferred
@@ -6213,8 +6291,7 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 
 	// Populate persistent buffs from character_buffs so buffs survive zoning.  v29c has
 	// no OP_Buff packet at zone-in — the client reads its buff bar exclusively from the
-	// PlayerProfile SpellBuff_Struct array (see EQClassic\Zone\Source\client.cpp:372
-	// where they populate this same field before SetPlayerProfile).  SaveBuffs on the
+	// PlayerProfile SpellBuff_Struct array.  SaveBuffs on the
 	// source zone (Client::Save → SaveBuffs) writes character_buffs before we get here,
 	// so this read picks up the freshly persisted state.  The server-side reapply of
 	// spell effects (illusions, procs, appearance) is handled by CompleteConnect's
@@ -6245,7 +6322,7 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 				pp.buffs[slot].spellid       = static_cast<int16_t>(spell_id);
 				pp.buffs[slot].duration      = static_cast<int32_t>(tics);
 				pp.buffs[slot].level         = static_cast<int8_t>(level);
-				pp.buffs[slot].visable       = 2; // 2 = visible + timed (see EQClassic client.cpp:379)
+				pp.buffs[slot].visable       = 2; // 2 = visible + timed (not yet confirmed in the client)
 				pp.buffs[slot].bard_modifier = static_cast<int8_t>(inst_mod > 0 ? inst_mod : 10);
 			}
 		}
@@ -6326,8 +6403,6 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 		pp.level           = static_cast<int8_t>(Strings::ToInt(row[6]));
 		// v29c PP.exp is the RAW cumulative experience value (the client computes the
 		// XP-bar fill internally from level + exp using its own GetEXPForLevel formula).
-		// Matches EQClassic\Zone\Source\client.cpp:590 (`pp.exp = target_exp`) and
-		// `EQClassic\Common\Include\PlayerProfile.h:61 (\"Current Experience\")`.
 		// The earlier 0-330-normalized write caused \"bar full at login\" at any level
 		// > 1: a small normalized value (e.g. 165) became `(165 - base_for_level)`,
 		// which underflows as unsigned → huge value → bar clips to 100%.
@@ -6403,8 +6478,8 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 		pp.trainingpoints  = static_cast<int16_t>(Strings::ToInt(row[26]));
 		pp.gm              = static_cast<int8_t>(Strings::ToInt(row[27]));
 
-		// The byte the client actually reads.  pp.gm at 2764 is the field both
-		// we and EQClassic have always called gm, and nothing in eqgame.exe
+		// The byte the client actually reads.  pp.gm at 2764 is the field we
+		// have always called gm, and nothing in eqgame.exe
 		// looks at it — the in-client GM console and the /praise, /warn, /edit
 		// and /private commands all gate on PP byte 4174 instead.  See
 		// gm_flag's comment in trilogy_structs.h for how that was pinned.
@@ -6423,9 +6498,9 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 		// the opcode was handled.
 		//
 		// 7 = all three tiers the client knows about: bit 0 warrior/monk/rogue,
-		// bit 1 Paladin/Ranger/Shadowknight/Bard, bit 2 Beastlord.  EQClassic
-		// ships 1, which leaves the hybrids depending on two client-side
-		// expansion globals and leaves Beastlords out entirely; there is no
+		// bit 1 Paladin/Ranger/Shadowknight/Bard, bit 2 Beastlord.  Shipping
+		// 1 would leave the hybrids depending on two client-side
+		// expansion globals and leave Beastlords out entirely; there is no
 		// reason to under-set it — the client still refuses the command for any
 		// class outside that list ("This is a warrior/monk/rogue/Paladin/Ranger/
 		// Shadowknight/Bard/Beastlord only ability."), and the server re-checks
@@ -6448,8 +6523,7 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 		//
 		// Stamping it to full here is the same fix every other EQEmu client path
 		// already has — client_packet.cpp:1647 "Reset to max so they dont drown
-		// on zone in if its underwater", and EQMacEmu's equivalent for the Mac
-		// client (client_packet.cpp:1316).  A zone-in is always a fresh arrival,
+		// on zone in if its underwater".  A zone-in is always a fresh arrival,
 		// so full is the correct value; there is nothing to carry across.
 		//
 		// Full is the client's own maximum, TrilogyMaxAirSupply: 45 at 75 STA,
@@ -6472,10 +6546,10 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 		pp.birthday_time   = static_cast<int32_t>(Strings::ToUnsignedInt(row[28]));
 		pp.time_played_min = static_cast<int32_t>(Strings::ToUnsignedInt(row[29]));
 
-		// PVP flag.  This was previously written to PP byte 2748 on EQClassic's
-		// `pvpEnabled` naming, which is the wrong byte: 2748 is where the CLIENT
-		// stores its answer to the Pkill confirmation dialog, and EQClassic's own
-		// header notes the name does not go red when it is set.  The byte v29c
+		// PVP flag.  This was previously written to PP byte 2748 under a
+		// `pvpEnabled` name, which is the wrong byte: 2748 is where the CLIENT
+		// stores its answer to the Pkill confirmation dialog, and setting it
+		// does not turn the name red.  The byte v29c
 		// actually keeps the flag in is 4171 — the OP_SpawnAppearance type 4
 		// handler mirrors the parameter there for the local player.
 		//
@@ -6499,9 +6573,8 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 		// The guild TAG comes from spawn data, which is why this stayed hidden:
 		// the tag rendered correctly while the commands did not.
 		//
-		// The offsets are confirmed against eqgame.exe, not taken on trust from
-		// EQClassic's header (which is four bytes off for deity in this same
-		// region): the client's own /guildinvite gate reads them at object
+		// The offsets are confirmed against eqgame.exe: the client's own
+		// /guildinvite gate reads them at object
 		// 0x103a / 0x104b.  See the static_asserts below.
 		{
 			uint32 g_id   = GUILD_NONE;
@@ -7033,7 +7106,7 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 	              "deity_wire must be at PP struct byte 4156 (= wire byte 4152) for the char sheet to read it");
 	static_assert(offsetof(Trilogy::structs::PlayerProfile_Struct, bank_cont_inv) == 3996,
 	              "bank_cont_inv must start at struct byte 3996");
-	// Both pinned from eqgame.exe rather than from EQClassic's header: the
+	// Both pinned from eqgame.exe: the
 	// client's /guildinvite gate reads the profile at object offset 0x103a and
 	// 0x104b (0x4c9f07 and 0x4c9f22), and the SpawnAppearance type-22 handler
 	// writes the same word at 0x103a (0x493cb4).  Object offsets run four bytes
@@ -7118,12 +7191,12 @@ void TrilogyZoneServer::SendZoneEntrySpawn(const std::string& addr, int port, Se
 	sze.z         = s.pos_z;
 	sze.heading   = s.pos_heading;
 	sze.anon      = static_cast<int8_t>(Strings::ToInt(row[11]));
-	// PVP flag on the player's own zone-entry spawn.  EQClassic stamps the same
-	// field the same way (LS/zone/client.cpp:5909) and it is what drives the
-	// name colour on every other client that renders this spawn.
+	// PVP flag on the player's own zone-entry spawn.  It is what drives the
+	// name colour on every other client that renders this spawn (not yet
+	// confirmed in the client).
 	sze.pvp       = static_cast<int8_t>(Strings::ToInt(row[13]) ? 1 : 0);
 	// sze.deity: the client reads character sheet deity from ZoneEntry, not pp.deity.
-	// EQClassic sends DEITY_AGNOSTIC=140 in NewSpawn → full EQEmu IDs, not compact.
+	// The client's deity names (0x4c9c6d) take full EQEmu IDs 201-216, not compact.
 	// Hypothesis: sze.deity uses full EQEmu ID (203=Cazic, 0=Agnostic).
 	{
 		uint32_t eq_deity = static_cast<uint32_t>(Strings::ToInt(row[12]));
@@ -7138,7 +7211,7 @@ void TrilogyZoneServer::SendZoneEntrySpawn(const std::string& addr, int port, Se
 	// 0xFF = PC (player character) — not an NPC armor graphic
 	sze.npc_armor_graphic = static_cast<int8_t>(0xFF);
 
-	// EQClassic: set helm material + color from the equipped helm item (pp.inventory[2] = helm slot)
+	// Set helm material + color from the equipped helm item (pp.inventory[2] = helm slot)
 	{
 		auto hq = fmt::format(
 			"SELECT it.material, it.color FROM `inventory` inv"
@@ -7173,8 +7246,9 @@ void TrilogyZoneServer::SendZoneEntrySpawn(const std::string& addr, int port, Se
 }
 
 // ============================================================
-// SendWeather — 8 bytes (EQClassic: opcode 0x3621, 8 bytes,
-//   byte[6] = 0x31 flags rain)
+// SendWeather — 0x3621, 8 bytes: the client's handler (compare in
+//   0x496743) stores dword 0 (type) at ds:0x6b6510 and dword 1 (intensity)
+//   at ds:0x6b6514; nothing else is read.
 // ============================================================
 
 void TrilogyZoneServer::SendWeather(const std::string& addr, int port, Session& s)
@@ -7190,8 +7264,8 @@ void TrilogyZoneServer::SendWeather(const std::string& addr, int port, Session& 
 
 // ============================================================
 // SendTimeOfDay — send OP_TimeOfDay (0xf220) with current EQ time.
-// EQClassic sends this immediately after OP_ZoneSpawns, before
-// the end-of-data 0xd820.  Scale: 1 EQ minute = 3 real seconds;
+// Server-side ordering: sent before the 0xd820 scene marker (see
+// HandleZoneDataRequest).  Scale: 1 EQ minute = 3 real seconds;
 // 1 EQ day = 4320 real seconds (72 real minutes).
 // ============================================================
 
@@ -7299,9 +7373,9 @@ void TrilogyZoneServer::SendNewZone(const std::string& addr, int port, Session& 
 		nz.maxclip   = Strings::ToFloat(row[27]);
 		nz.gravity   = Strings::ToFloat(row[28]);
 		if (nz.gravity == 0.0f) nz.gravity = 0.4f; // 0 in DB means "use default"
-		// zonetype: EQClassic sends the DB value as-is (int8_t cast).
-		// ecommons has ztype=255 in both EQClassic and EQEmu DBs; EQClassic sends
-		// int8_t(255)=-1 and the Trilogy client handles it correctly.
+		// zonetype: sent as the DB value as-is (int8_t cast), a server-side choice.
+		// ecommons has ztype=255 in the EQEmu DB; that goes out as
+		// int8_t(255)=-1 and the Trilogy client handles it correctly (observed).
 		nz.zonetype  = static_cast<int8_t>(Strings::ToInt(row[29]));
 	} else {
 		LogInfo("[TrilogyZone] SendNewZone: zone [{}] not found in DB — using defaults", s.zone_short);
@@ -7368,8 +7442,8 @@ void TrilogyZoneServer::HandleClientUpdate(const std::string& addr, int port, Se
 	// ── Boat-owned update: the client is steering, not walking ──
 	// A v29c client that has taken control of a rowboat reports the HULL's
 	// position on this same opcode, putting the boat's entity id in spawn_id
-	// where its own synthetic player id normally sits.  EQEmu has had this
-	// branch since EQMac (Handle_OP_ClientUpdate, client_packet.cpp:4854); the
+	// where its own synthetic player id normally sits.  EQEmu's own
+	// Handle_OP_ClientUpdate has this branch (client_packet.cpp:4854); the
 	// Trilogy path never read spawn_id at all, so wiring 0x2621 on its own
 	// would have applied every steering update to the PLAYER — hull stationary,
 	// pilot warping across the water.  Mirroring it here is the same rule the
@@ -7400,14 +7474,14 @@ void TrilogyZoneServer::HandleClientUpdate(const std::string& addr, int port, Se
 				// GMMove sends to ClientRangeAny with no exclusion, and the
 				// driving client is dead-reckoning the hull locally, so feeding
 				// our copy back to it fights its own simulation.  ignore_client
-				// is the same guard EQMac uses on this path
-				// (QueueCloseClients(..., this, ...)); SendMobHeartbeat skips
+				// excludes the driving client (QueueCloseClients(..., this, ...)
+				// style, a server-side choice); SendMobHeartbeat skips
 				// s.driving_boat_id for the same reason.  The guard-spot half of
 				// GMMove is wanted and is done explicitly just below.
 				boat->SetPosition(x, y, z);
 				boat->SetHeading(heading);
 				// Move the guard point with the hull.  This is the half of
-				// EQMac's GMMove(..., save_guard_spot = true) that matters:
+				// GMMove(..., save_guard_spot = true) that matters:
 				// without it the NPC is "displaced from home" and AI_Process
 				// navigates it back on the next tick, which is what produced a
 				// boat that rowed itself back to the dock while the pilot was
@@ -7519,9 +7593,9 @@ void TrilogyZoneServer::HandleClientUpdate(const std::string& addr, int port, Se
 	//   updates/sec while the heading byte is changing — if the CLIENT only
 	//     reports a few times a second, no outbound cadence can beat that and
 	//     interpolation is the only route;
-	//   the client's reported delta_heading — EQClassic relays this field for
-	//     PCs (client_process.cpp:2390 -> mob.cpp:571), and it is the only
-	//     mechanism that lets v29c sweep between two headings instead of
+	//   the client's reported delta_heading — relayable to other clients for
+	//     PCs (0x4a3717 stores it as a persistent turn rate), and it is the
+	//     only mechanism that lets v29c sweep between two headings instead of
 	//     snapping.  If it arrives non-zero, the relay is worth doing; if it
 	//     is always zero, the field is not the answer here either.
 	{
@@ -7567,8 +7641,8 @@ void TrilogyZoneServer::HandleClientUpdate(const std::string& addr, int port, Se
 		// Stash the client's OWN signed anim byte so SendMobHeartbeat can
 		// relay it to other observers instead of fabricating one.  This is
 		// the value the diagnostic below has been printing all along; it was
-		// decoded and discarded.  EQClassic keeps it on the Mob
-		// (client_process.cpp:2373) for exactly this purpose.
+		// decoded and discarded.  Keeping it on the Mob for this relay is a
+		// server-side choice.
 		const uint64_t self_report_ms = static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::milliseconds>(
 				std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -7682,8 +7756,8 @@ void TrilogyZoneServer::HandleChannelMessage(const std::string& addr, int port, 
 //
 // NPC trade
 // ---------
-// The EQClassic client opens an NPC trade by sending OP_TradeRequest (0xd120,
-// Trade_Window_Struct {int32 fromid; int32 toid;}); the server echoes
+// The client opens an NPC trade by sending OP_TradeRequest (0xd120, 8 B from
+// eqgame.exe 0x4cba05, Trade_Window_Struct {int32 fromid; int32 toid;}); the server echoes
 // OP_TradeAccepted (0xe620) with the ids swapped to pop the window open.  The
 // player then moves items into wire slots 3000-3007 (staged via
 // HandleTradeMoveItem) and may drag coins in (OP_TradeCoins 0xe420).  Clicking
@@ -7723,8 +7797,8 @@ void TrilogyZoneServer::HandleChannelMessage(const std::string& addr, int port, 
 //
 // The slot-to-filter mapping had no reference to take it from:
 //
-//   - EQClassic never decoded this packet.  Its struct is `int8 unknown[60]`
-//     (Common/Include/eq_packet_structs.h:1622).
+//   - The client's sender (eqgame.exe 0x4cf829) ships a flat 0x3c-byte local
+//     of int32 toggles with no names attached.
 //   - EQEmu's SetServerFilter_Struct is uint32 filters[29] on the RoF2
 //     ordering (eqFilterType, eq_constants.h:736-764).  v29c sends 15.
 //
@@ -7916,9 +7990,8 @@ void TrilogyZoneServer::HandleServerFilter(const std::string& addr, int port, Se
 // /who produced nothing on the wire, /who all produced this 76-byte packet.
 //
 // So there is no /who-vs-/who-all ambiguity to resolve here and no need for a
-// type field, which is why v29c has none and why EQClassic forwards every
-// request straight to world (Zone/Source/client_process.cpp:4515,
-// World/Source/ZSList.cpp:498).  Route to the server-wide path unconditionally
+// type field, which is why v29c has none (its sender 0x4ca5c7 ships the 0x4c
+// bytes with no type).  Route to the server-wide path unconditionally
 // and let whom[] narrow it.
 //
 // The forwarded struct is EQEmu's 156 B Who_All_Struct with type=3.  Handle_OP_
@@ -7979,7 +8052,8 @@ void TrilogyZoneServer::HandleWhoAll(const std::string& addr, int port, Session&
 		: static_cast<uint32>(static_cast<uint16_t>(in->wguild));
 
 	// Logged in full: the filter fields are the part with no reference to check
-	// against.  wguild in particular is a slot EQClassic does not declare, and
+	// against.  wguild in particular is the sixth filter word the sender 0x4ca5c7
+	// fills (own guild, 0xFFFE/0xFFFD or a looked-up id), and
 	// only /who all <guildname> will show what the client puts there.
 	LogInfo("[TrilogyZone] WhoAll: char={} whom='{}' race={:#x} class={:#x} "
 	        "lvl={:#x}-{:#x} gm={:#x} guild={:#x}",
@@ -8061,9 +8135,8 @@ void TrilogyZoneServer::HandleFriendsWho(Session& s, const uint8_t* payload, uin
 // ============================================================
 // HandleMessageBoard — inbound 0x0821 / 0x0921 / 0x0c21 / 0x0d21
 //
-// The server half of the inn message boards, after EQClassic's
-// ProcessOP_MB* (Zone/Source/client_process.cpp) with the wire taken from
-// eqgame.exe instead; see the opcode block at ZN_OP_MBRetrieveMessages for
+// The server half of the inn message boards, with the wire taken from
+// eqgame.exe; see the opcode block at ZN_OP_MBRetrieveMessages for
 // every offset and where it was read.  Storage is trilogy_message_board
 // (utils/sql/git/optional/2026_10_18_trilogy_message_board.sql).
 //
@@ -8082,8 +8155,8 @@ void TrilogyZoneServer::HandleMessageBoard(const std::string& addr, int port, Se
 	if (!tc) return;
 
 	// Large enough to page through and small enough to arrive quickly behind
-	// the outbound ARQ gate in SendApp, which keeps at most 9 rows in flight.
-	// EQClassic capped at 500 and measured ~5 s for 1000 rows on its own link.
+	// the outbound ARQ gate in SendApp, which keeps at most 9 rows in flight
+	// (a server-side cap).
 	static constexpr int kMaxRows = 200;
 
 	auto u32_at = [&](uint32_t off) -> uint32_t {
@@ -8106,8 +8179,8 @@ void TrilogyZoneServer::HandleMessageBoard(const std::string& addr, int port, Se
 		return std::string(p, strnlen(p, n));
 	};
 
-	// Clears the busy byte and shows the list.  Payload unread by the client;
-	// one byte as EQClassic sent.
+	// Clears the busy byte and shows the list.  Payload unread by the client
+	// (0x498364); one byte is sent.
 	auto send_open = [&]() {
 		const uint8_t z = 0;
 		SendApp(addr, port, s, ZN_OP_MBOpenBoard, &z, 1);
@@ -8444,8 +8517,9 @@ void TrilogyZoneServer::HandleGMToolPacket(const std::string& addr, int port, Se
 		// /find (0x4a8721): target name[30] @0, gm[30] @0x1e.  Reply handler
 		// 0x496ee9: found u8 @0x3c, zone short name @0x3d, int32 @0x5c/@0x60/
 		// @0x64 printed as "x = %d y = %d z = %d" — which is Y, X, Z, the order
-		// EQClassic's GMSummon_Struct (y @92, x @96, z @100) uses.  In-zone only,
-		// as in EQClassic.
+		// the client's 0xc520 summon handler (0x496743 jt[41]) reads its
+		// GMSummon_Struct in (y @92, x @96, z @100).  In-zone only (a
+		// server-side choice).
 		const std::string who = str_at(0, 30);
 		Mob* m = find_mob(who);
 		uint8_t out[108] = {};
@@ -8784,8 +8858,8 @@ void TrilogyZoneServer::HandlePetition(const std::string& addr, int port, Sessio
 //     v29c does not send them, the bug_reports table has the columns, and
 //     leaving them blank would throw away context we already hold.
 //   * the two flag bytes map onto optional_info_mask.  Their polarity is taken
-//     from the client's own label rendering (see BugReport_Struct), which is
-//     the inverse of what EQClassic's comments claim — so both raw bytes are
+//     from the client's own label rendering (see BugReport_Struct), and
+//     both raw bytes are
 //     also appended to the report body.  If the polarity turns out to be
 //     backwards, the stored reports still say which, without a rebuild.
 //   * the three unidentified UI strings in the first 72 bytes are logged and,
@@ -9187,8 +9261,9 @@ void TrilogyZoneServer::HandlePetitionAdmin(const std::string& addr, int port, S
 //
 // Wire sizes are measured, not inferred (see the opcode block at the top of this
 // file).  Every struct except LFG is byte-identical to its modern counterpart —
-// EQClassic's Split_Struct, Random_Struct and ConsentRequest_Struct match
-// EQEmu's field for field — so these are a memcpy plus a dispatch.  Sizes are
+// the client sends /random 8 B (eqgame.exe 0x4a6960), /split 16 B (0x4cfd5f)
+// and /consent a bare name (0x4a9b90), matching EQEmu's RandomReq_Struct,
+// Split_Struct and Consent_Struct — so these are a memcpy plus a dispatch.  Sizes are
 // checked with >= rather than == because v29c pads some of these.
 // ============================================================
 void TrilogyZoneServer::HandleSocialCommand(const std::string& addr, int port, Session& s,
@@ -9251,8 +9326,8 @@ void TrilogyZoneServer::HandleSocialCommand(const std::string& addr, int port, S
 
 	case ZN_OP_LFG: {
 		// The one struct that is NOT shared.  Trilogy sends
-		// { char name[32]; int32 value } (EQClassic eq_packet_structs.h:1288,
-		// PC_MAX_NAME_LENGTH + 2), against EQEmu's larger LFG_Struct with match
+		// { char name[32]; int32 value } (0x24 B from eqgame.exe 0x4a8a32),
+		// against EQEmu's larger LFG_Struct with match
 		// filter and level range.  Only the on/off flag carries over; the rest
 		// stay zeroed, which is correct for an era with no LFG filters.
 		if (too_short(36, "/lfg")) return;
@@ -9371,8 +9446,8 @@ void TrilogyZoneServer::HandleSocialCommand(const std::string& addr, int port, S
 // "<Owner>'s_corpse<n>" and no character can be named that, so resolving the
 // name is a complete discriminator.
 //
-// GMSummon_Struct (EQClassic eq_packet_structs.h:1175, confirmed field for
-// field against the client's own send at 0x4a669f-0x4a6706):
+// GMSummon_Struct (read field for field from the client's own send at
+// 0x4a669f-0x4a6706; the 0xc520 handler jt[41] reads y/x/z the same way):
 //
 //   /*  0*/ char  charname[30];  // strcpy of the target entity's name
 //   /* 30*/ char  gmname[30];    // the sender
@@ -9935,11 +10010,12 @@ void TrilogyZoneServer::HandleDuelCommand(const std::string& addr, int port, Ses
 //
 // Two things about this family need care:
 //
-//   Name field order.  EQClassic labels the leading name field "Invitee" in
-//   one struct and "Remover" in another, for what is the same 68-byte packet.
-//   Rather than pick one and find out in play, every handler below identifies
-//   the sender by matching either name against the session's own character and
-//   takes the other as the target.  That is correct under both readings.
+//   Name field order.  The client's senders settle it: /guildinvite
+//   (eqgame.exe 0x4c9ef6) and /guildremove (0x4ca148) both build the 68-byte
+//   packet as { target name[30] @0; own name[30] @30; u16 guild id @60;
+//   u32 rank @64 } (a self-remove puts the own name in both).  Every handler
+//   below still identifies the sender by matching either name against the
+//   session's own character and takes the other as the target.
 //
 //   The refusal codes.  v29c answers an invite with a GUILDRANK value: 0/1/2
 //   accept at that rank, 4 = the popup timed out, 5 = declined.  It cannot be
@@ -9971,7 +10047,7 @@ void TrilogyZoneServer::HandleGuildCommand(const std::string& addr, int port, Se
 
 	// Unconditional payload dump.  No packet in this family has ever been seen
 	// on this branch and there are no captures, so the offsets below come from
-	// EQClassic's headers rather than from observation.  The first live run of
+	// the client's senders rather than from observation.  The first live run of
 	// each command is the only chance to confirm them, and a hex line costs
 	// nothing at the rate a player types guild commands.
 	{
@@ -10115,17 +10191,17 @@ void TrilogyZoneServer::HandleGuildCommand(const std::string& addr, int port, Se
 	}
 
 	// ------------------------------------------------------------------
-	// /guildmotd, both directions on one opcode.
+	// /guildmotd.  The client only SENDS 0x0322; its inbound MOTD is 0x0422
+	// (see the opcode block).
 	//
-	// There is no verified struct for this.  EQClassic's zone handler is a
-	// dead stub (it returns on a guilddbid it never assigns) and its LS
-	// ancestor reads the text at offset 68, which is name[64] + 4 on a
-	// client whose names are 64 bytes wide — not this one.  So rather than
-	// pick an offset, walk the payload for null-terminated printable strings.
-	// The client sends its own name first and the new MOTD in the
-	// "Name - text" form the LS handler documents, with "Name - none" as the
-	// clear.  A packet with no text is the request form, which v29c also
-	// sends once at login even for a player with no guild.
+	// The struct is the client's own: eqgame.exe 0x4a54c8 sends 0x224 bytes,
+	// { name[32] @0; guild id (from spawn +0x90) @0x20; text[512] @0x24 },
+	// with the text sprintf'd as "%s - %s" (own name, new MOTD) when one was
+	// typed and left empty otherwise — the request form.  It refuses to send
+	// when the spawn's guild id is 0xFFFF or above 0x1ff ("You are not in a
+	// guild.").  "Name - none" is the clear.  The same empty request also goes
+	// out once after zone-in from 0x4d5d0f, and only when the spawn's guild id
+	// is not 0xFFFF.
 	// ------------------------------------------------------------------
 	case ZN_OP_GuildMOTD: {
 		// Only the fixed head is required.  The client allocates the full 548
@@ -10172,7 +10248,7 @@ void TrilogyZoneServer::HandleGuildCommand(const std::string& addr, int port, Se
 		if (!is_set) {
 			// Request form, and it is always answered.  v29c asks for its MOTD
 			// once on its own immediately after zone-in — confirmed on the wire,
-			// and what EQClassic documents — and sends the identical packet when
+			// and sent from eqgame.exe 0x4d5d0f — and sends the identical packet when
 			// the player types a bare /guildmotd.  Nothing in the packet tells
 			// the two apart.
 			//
@@ -10275,9 +10351,9 @@ void TrilogyZoneServer::HandleGuildCommand(const std::string& addr, int port, Se
 	}
 
 	// ------------------------------------------------------------------
-	// Guild wars never shipped in this era.  EQClassic answers the same way
-	// rather than leaving the command silent, and a silent command reads as
-	// a broken client.
+	// Guild wars never shipped in this era.  We answer with a message (a
+	// server-side choice) rather than leaving the command silent, and a
+	// silent command reads as a broken client.
 	// ------------------------------------------------------------------
 	case ZN_OP_GuildWar:
 	case ZN_OP_GuildPeace: {
@@ -10301,8 +10377,8 @@ void TrilogyZoneServer::HandleGuildCommand(const std::string& addr, int port, Se
 // buffs could not be removed at all — and an icon that did disappear left the
 // client and server disagreeing, because the server never learned.
 //
-// Wire layout is the 20-byte Trilogy Buff_Struct, which maps onto the first 20
-// bytes of EQClassic's SpellBuffFade_Struct (eq_packet_structs.h:349).  Observed:
+// Wire layout is the 20-byte Trilogy Buff_Struct (the client sends 0x14 bytes
+// from eqgame.exe 0x424e30 / 0x4251b9).  Observed:
 //
 //   12 40 00 00  00 00 00 00  CF 06 ...   -> spell 1743, drop it
 //   12 40 00 00  00 00 00 00  FF FF ...   -> 0xFFFF, the "no spell" sentinel
@@ -10310,8 +10386,8 @@ void TrilogyZoneServer::HandleGuildCommand(const std::string& addr, int port, Se
 // Translate and dispatch into Client::Handle_OP_Buff rather than calling
 // BuffFadeBySpellID directly: that handler owns the rule that DETRIMENTAL
 // spells cannot be clicked off, and refuses them by echoing the packet back
-// (client_packet.cpp:4249).  EQClassic's ProcessOP_Buff has no such check and
-// fades anything, which would let a player click off their own debuffs.
+// (client_packet.cpp:4249).  Fading anything without that check would let a
+// player click off their own debuffs.
 // ============================================================
 void TrilogyZoneServer::HandleBuffCancel(const std::string& addr, int port, Session& s,
                                          const uint8_t* payload, uint32_t plen)
@@ -10351,16 +10427,15 @@ void TrilogyZoneServer::HandleBuffCancel(const std::string& addr, int port, Sess
 // TryHandlePetCommand — pet orders arrive as tells, not an opcode
 //
 // v29c has no pet opcode at all.  Typing `/pet attack` makes the CLIENT emit a
-// TELL addressed to the pet's name, with the order as the message body — the
-// same mechanism EQClassic parses in its tell branch
-// (Zone/Source/Client_Messaging.cpp:199-330).  Captured from a live session:
+// TELL addressed to the pet's name, with the order as the message body, which
+// the server parses in its tell branch.  Captured from a live session:
 //
 //     ChannelMessage chan=7 msg='attack Al`eik_K`vorr000'
 //     ChannelMessage chan=7 msg='guard'
 //     ChannelMessage chan=7 msg='sit'
 //
 // Note that `attack` appends the current target's name.  We therefore match on
-// a leading-keyword PREFIX rather than EQClassic's strstr over the whole
+// a leading-keyword PREFIX rather than a strstr over the whole
 // string: a target called "a_guard000" makes "attack a_guard000" contain both
 // ATTACK and GUARD, and substring order is a fragile way to disambiguate that.
 //
@@ -10423,9 +10498,8 @@ bool TrilogyZoneServer::TryHandlePetCommand(Session& s, const char* targetname, 
 	else if (starts_with("HEALTH"))      { command = PET_HEALTHREPORT; is_control = false; }
 	else if (starts_with("WHO LEADER"))  { command = PET_LEADER;        is_control = false; }
 	else if (starts_with("LEADER"))      { command = PET_LEADER;        is_control = false; }
-	// v29c also emits a bare "master" for the leader query.  EQClassic does not
-	// handle this verb either, so it is mapped on semantics rather than from a
-	// reference implementation — same question, same answer.
+	// v29c also emits a bare "master" for the leader query.  It is mapped on
+	// semantics (a server-side choice) — same question, same answer.
 	else if (starts_with("MASTER"))      { command = PET_LEADER;        is_control = false; }
 	else if (starts_with("TAUNT"))         command = PET_TAUNT;
 	else if (starts_with("SIT"))           command = PET_SITDOWN;
@@ -10442,7 +10516,7 @@ bool TrilogyZoneServer::TryHandlePetCommand(Session& s, const char* targetname, 
 	// Enchanter Animation pets are reactive by design and take no orders — this
 	// is classic behaviour, not a limitation.  A CHARMED pet is a different
 	// thing and obeys normally, so the gate is on the pet, not just the class.
-	// Mirrors EQClassic (Client_Messaging.cpp:221), including the scope: their
+	// A server-side rule, scoped deliberately: the
 	// class check wraps only the directing orders, leaving get-lost / leader /
 	// report-health available, so an Enchanter can still dismiss or query an
 	// Animation even though it will not take direction.
@@ -10480,11 +10554,11 @@ bool TrilogyZoneServer::TryHandlePetCommand(Session& s, const char* targetname, 
 // ============================================================
 // WireOwnerIdForSession — Spawn_Struct::pet_owner_id (offset 66)
 //
-// EQClassic sets this unconditionally for every mob it packs
-// (Zone/Source/mob.cpp:333, `ns->spawn.pet_owner_id = ownerid`).
+// The client's /pet command (eqgame.exe 0x4a82e7) walks its spawn list
+// for one whose owner id (+0x84) equals its own spawn id (+0x80).
 // We never wrote the field at all, so it was always 0 — the v29c
 // "not a pet" sentinel — and the client consequently refused every
-// pet command with "you have no pet to control", never putting a
+// pet command with "You don't have a pet to command.", never putting a
 // packet on the wire for us to handle.
 //
 // The value is per-observer, not a straight copy of GetOwnerID().
@@ -10724,8 +10798,9 @@ void TrilogyZoneServer::FinalizeCursorAfterBotTrade(TrilogyClient* tc, int src_d
 
 	// Visual cursor sync: m_inv.cursor is empty (FinishTrade transferred the
 	// item to the bot) but the wire-level cursor still shows the original
-	// item.  v29c has no OP_DeleteItem; the EQClassic pattern (see
-	// HandleMemorizeSpell) is OP_MoveItem(from=0, to=0xFFFFFFFF).
+	// item.  v29c has no OP_DeleteItem; the pattern (see
+	// HandleMemorizeSpell) is OP_MoveItem(from=0, to=0xFFFFFFFF): the client's
+	// inbound 0x2c21 handler 0x492102 frees the item at `from` when `to` is -1.
 	if (!inv.GetItem(EQ::invslot::slotCursor)) {
 		Trilogy::structs::MoveItem_Struct mv{};
 		mv.from_slot       = 0;
@@ -10825,9 +10900,8 @@ static int TrilogyBagContentBase(int db_slot); // defined with HandleDropItem
 // window when the trade ends: both the cancel routine (eqgame.exe 0x4571eb,
 // reached from the player's own close and from an inbound 0xdb20) and the
 // close routine behind 0xdc20 (0x4573d2) loop the eight window slots at
-// +0x6c4ec and delete each item object.  Nothing is put back.  EQClassic's
-// ProcessOP_CancelTrade does it server-side with FinishTrade(this), which
-// re-delivers each TradeList item with AutoPutItemInInventory.
+// +0x6c4ec and delete each item object.  Nothing is put back, so the
+// server must re-deliver each staged item itself.
 //
 // Where the item is in the DB decides the work:
 //   - picked up whole from an inventory slot: HandleMoveItem wrote nothing on
@@ -10923,8 +10997,8 @@ void TrilogyZoneServer::ReturnStagedTradeItem(Session& s, uint32_t item_id, int 
 // ============================================================
 // ReturnNpcTradeToPlayer — end an NPC trade with nothing changing hands: every
 // staged item goes back (ReturnStagedTradeItem) and the coin offered is
-// refunded, as EQClassic's ProcessOP_CancelTrade does with FinishTrade(this)
-// and AddMoneyToPP(npctradecp..).  The coin comes back exactly: it left the
+// refunded (server-side; the client destroys its window copy, see
+// ReturnStagedTradeItem).  The coin comes back exactly: it left the
 // carried/cursor figures once, in HandleMoveCoin's slot-3 intercept.
 // ============================================================
 void TrilogyZoneServer::ReturnNpcTradeToPlayer(Session& s, const char* why)
@@ -11029,8 +11103,8 @@ void TrilogyZoneServer::HandleTradeRequest(const std::string& addr, int port, Se
 		return;
 	}
 
-	// Relay the request to the recipient's client and let IT decide, as EQClassic
-	// does.  v29c's 0xd120 handler (eqgame.exe 0x49dfeb) applies the player's own
+	// Relay the request to the recipient's client and let IT decide.  v29c's
+	// 0xd120 handler (eqgame.exe 0x49dfeb) applies the player's own
 	// trade preference (options panel: anyone / group only / nobody — "anyone" by
 	// default) and its busy checks, then either opens its trade window and sends
 	// 0xe620 {requester, self} back (0x49e187), or refuses with 0xd620
@@ -11177,12 +11251,9 @@ void TrilogyZoneServer::HandleTradeAccepted(const std::string& /*addr*/, int /*p
 	// The earlier reading, that this packet was a redundant echo because
 	// HandleTradeRequest already opened both windows, was wrong.  Opening the
 	// window and accepting the trade share an opcode but are different events,
-	// and only the first was being handled.  EQClassic's ProcessOP_TradeAccepted
-	// (client_process.cpp:3459) does the relay in one line:
-	//     tmp->CastToClient()->QueuePacket(pApp);
-	// forwarding the client's own packet to the partner it looked up from
-	// msg->fromid, alongside the InTrade/TradeWithEnt bookkeeping we already do
-	// in HandleTradeRequest.
+	// and only the first was being handled.  The relay forwards the client's
+	// own packet to the partner looked up from msg->fromid, alongside the
+	// InTrade/TradeWithEnt bookkeeping we already do in HandleTradeRequest.
 	//
 	// It looked order-dependent because the accepter's own window is already
 	// open and its client renders its own click locally; only the partner
@@ -11327,11 +11398,14 @@ void TrilogyZoneServer::HandleTradeMoveItem(Session& s, uint32_t from_wire, uint
 
 			// Notify partner: main item at trade slot idx.
 			//
-			// OP_ItemToTrade wire layout (EQClassic ItemToTrade_Struct, 302 bytes
-			// with the 292-byte ClassicItem_Struct embedded):
+			// OP_ItemToTrade wire layout (302 bytes with the 292-byte
+			// ClassicItem_Struct embedded; read by the client's 0xdf20 handler
+			// in 0x496743):
 			//   /*000*/ uint32 playerid;   // RECIPIENT's entity id (the partner)
 			//   /*004*/ int16  to_slot;    // trade-window slot id (0-7 main, 30+10i+j contents)
-			//   /*006*/ int8   unknown;    // 0
+			//   /*006*/ int8   unknown;    // 0 — the client reads it as the item kind:
+			//                              //   0 item (0x124 B), 1 container (0xdc B),
+			//                              //   2 book (0xd0 B), -1 clear the slot
 			//   /*007*/ ClassicItem_Struct item;  // 292 B
 			//   /*299*/ int8   pad[3];     // 3 B
 			//
@@ -11340,7 +11414,7 @@ void TrilogyZoneServer::HandleTradeMoveItem(Session& s, uint32_t from_wire, uint
 			// bank position is encoded inside ClassicItem_Struct.equipslot, so
 			// the misalignment of slotid never bit it.  PC trade absolutely
 			// relies on the outer slotid landing in v29c's to_slot field, so
-			// we use the EQClassic layout faithfully.
+			// we use the client's layout.
 			const uint32_t recipient_id =
 			    static_cast<uint32_t>(partner->trilogy_client->GetID());
 
@@ -11369,8 +11443,9 @@ void TrilogyZoneServer::HandleTradeMoveItem(Session& s, uint32_t from_wire, uint
 			send_notify(static_cast<uint16_t>(idx), item_id, charges);
 
 			// Bag-content staging: if the staged item is a bag, also stage its
-			// contents and notify the partner.  Sub-slot wire convention from
-			// EQClassic ProcessOP_MoveItem: trade slot i bag content j →
+			// contents and notify the partner.  Sub-slot wire convention (the
+			// client's 0xdf20 handler maps slot s >= 30 to trade slot (s-30)/10,
+			// content (s-30)%10): trade slot i bag content j →
 			// notify slot 30 + 10*i + j.
 			if (item->ItemClass == EQ::item::ItemClassBag) {
 				const int content_base = TradeContBaseFor(from_db);
@@ -11466,16 +11541,18 @@ void TrilogyZoneServer::HandleTradeCoins(const std::string& addr, int port, Sess
 
 		Session* partner = FindSessionByEntityId(s.pc_trade_partner_id);
 		if (partner && partner->trilogy_client) {
-			// Forward TradeCoin_Struct to partner with trader = partner's entity id
-			// (matches EQClassic: server stamps the OTHER player's id and the client
-			// uses it to identify which side of the trade window to update).
+			// Forward TradeCoin_Struct to partner with trader = partner's entity id.
+			// The client's 0xe420 handler (0x496743) reads only the coin type @+4
+			// and the amount @+8 and always adds to the OTHER side's coin slot.
+			// CLIENT DISAGREES: the trader id @0 is not read, so stamping the
+			// partner's id here (meant to pick the window side) has no effect.
 			uint8_t out[22];
 			std::memset(out, 0, sizeof(out));
 			const uint32_t partner_id =
 			    static_cast<uint32_t>(partner->trilogy_client->GetID());
 			std::memcpy(out + 0, &partner_id, 4);
 			out[4] = coin_type;
-			const uint16_t magic = 0x4fD2; // EQClassic sentinel
+			const uint16_t magic = 0x4fD2; // filler; the client never reads +5
 			std::memcpy(out + 5, &magic, 2);
 			std::memcpy(out + 8, &amount, 4);
 			SendApp(partner->source_addr, partner->source_port, *partner,
@@ -11926,8 +12003,8 @@ void TrilogyZoneServer::HandleTradeCancel(const std::string& addr, int port, Ses
 	// ── NPC cancel ──────────────────────────────────────────────────────────
 	// v29c has already destroyed everything in its window (its cancel routine
 	// deletes each item object and puts nothing back), so hand every staged item
-	// and the offered coin back from here — EQClassic's FinishTrade(this) plus
-	// AddMoneyToPP.  This used to DELETE items staged from a cursor row and leave
+	// and the offered coin back from here (server-side).  This used to DELETE
+	// items staged from a cursor row and leave
 	// the rest in their DB slots unseen, and to zero the coin: close the window
 	// and the lot was gone.
 	ReturnNpcTradeToPlayer(s, "cancel");
@@ -11953,7 +12030,9 @@ void TrilogyZoneServer::HandleTradeCancel(const std::string& addr, int port, Ses
 // Find the first free player-inventory DB slot for a bought item.
 // EQEmu/RoF2 layout: DB 22 = AMMO (worn, wire 21), general = DB 23-30 (wire 22-29),
 // bag contents = DB 251-330.  The bag-content base MUST match EQEmu core
-// (m_inv / SaveInventory / GetInventory) AND the EQClassic client, both of which
+// (m_inv / SaveInventory / GetInventory) AND the client (eqgame.exe 0x496213 puts
+// wire slot 30 + 10*parent + j in bag `parent`, so general wire 22-29 hold 250-329,
+// DB = wire + 1), both of which
 // use base 251 + (general_slot - 23) * 10  (Backpack@DB24 → 261-270, bag@DB25 →
 // 271-280, …).  An earlier base of (slot-22)*10 was one bag too high, so purchases
 // landed in orphaned slots (281-288, 251-252) that m_inv rejects (_PutItem Invalid
@@ -12034,8 +12113,8 @@ void TrilogyZoneServer::HandleShopPlayerBuy(const std::string& addr, int port, S
 	// Check inventory space and funds BEFORE mutating anything (no refund paths).
 	int free_slot = FindFreeTrilogyInvSlot(s.char_id);
 	if (free_slot < 0) {
-		// Inventory + bags full — fall back to the cursor if it's empty (EQClassic
-		// does the same via SummonItem).  Only refuse if the cursor is also occupied.
+		// Inventory + bags full — fall back to the cursor if it's empty (a
+		// server-side choice).  Only refuse if the cursor is also occupied.
 		auto cq = database.QueryDatabase(fmt::format(
 		    "SELECT COUNT(*) FROM `inventory` WHERE `charid`={} AND `slotid`=33", s.char_id));
 		const bool cursor_busy = cq.Success() && cq.RowCount() > 0 && Strings::ToInt(cq.begin()[0]) > 0;
@@ -12052,7 +12131,8 @@ void TrilogyZoneServer::HandleShopPlayerBuy(const std::string& addr, int port, S
 		return;
 	}
 
-	// Buy confirm first (mirrors EQClassic order) — the client deducts `itemcost`
+	// Buy confirm first (server-side ordering; the client's 0x2720 handler in
+	// 0x496743 also releases its pending counter) — the client deducts `itemcost`
 	// from its coin display; the item delivery follows.
 	Trilogy::structs::Merchant_Purchase_Struct mpo{};
 	memset(&mpo, 0, sizeof(mpo));
@@ -12258,8 +12338,8 @@ void TrilogyZoneServer::HandleShopPlayerSell(const std::string& addr, int port, 
 // cointype 0/1/2/3 = copper/silver/gold/platinum.  The client has already
 // updated its own coin display from the move it sent; we mirror the change onto
 // the PlayerProfile (carried m_pp.{copper..platinum}, bank m_pp.*_bank) and
-// persist.  No reply packet (EQClassic sends none).  Bank denominations are kept
-// separate (not normalised), matching the client + EQClassic ProcessOP_MoveCoin.
+// persist.  No reply packet (the client has no inbound 0x2d21 case in 0x496743).
+// Bank denominations are kept separate (not normalised), matching the client.
 // ============================================================
 void TrilogyZoneServer::HandleMoveCoin(const std::string& addr, int port, Session& s,
                                        const uint8_t* payload, uint32_t plen)
@@ -12285,8 +12365,8 @@ void TrilogyZoneServer::HandleMoveCoin(const std::string& addr, int port, Sessio
 	// The carried↔bank logic below doesn't know about the trade window — it
 	// either silently early-returns (cursor↔trade) or vaporises the coin
 	// (carried→trade: PP debited, never tracked).  Intercept here so the coin
-	// lands in the offer (pc_trade_offer_* / trade_cp..pp, EQClassic's
-	// tradecp / npctradecp) and, for a PC trade, the partner is notified via
+	// lands in the offer (pc_trade_offer_* / trade_cp..pp) and, for a PC trade,
+	// the partner is notified via
 	// OP_TradeCoins so their trade window paints the amount.  Once here the
 	// coin has left the carried and cursor figures exactly once, so every exit
 	// from the trade can hand it back with AddMoneyToPP without minting any.
@@ -12400,8 +12480,8 @@ void TrilogyZoneServer::HandleMoveCoin(const std::string& addr, int port, Sessio
 	// The coin is gone. The early return below skipped it, so it stayed in
 	// m_pp.*_cursor, which is persisted and shipped at the next zone-in: coin
 	// destroyed in Sebilis came back on the cursor in West Freeport
-	// (2026-10-24). EQClassic zeroes the cursor coin on any move off the
-	// cursor (client_process.cpp ProcessOP_MoveCoin).
+	// (2026-10-24). The server now zeroes the cursor coin on this move off the
+	// cursor (a server-side choice).
 	if (from_slot == 0 && to_slot == -1) {
 		// All of it: the cursor holds one stack of coin, and stale figures in
 		// the other denominations (left by the bug above) came back at every
@@ -12425,7 +12505,8 @@ void TrilogyZoneServer::HandleMoveCoin(const std::string& addr, int port, Sessio
 	if (from_slot != 1 && from_slot != 2 && to_slot != 1 && to_slot != 2)
 		return;
 
-	// Denomination conversion when dragging across coin types (EQClassic parity).
+	// Denomination conversion when dragging across coin types (server-side
+	// mirror of the client's own conversion; (not yet confirmed in the client)).
 	int64_t amount = static_cast<int64_t>(mc->amount);
 	const uint32_t ct1 = mc->cointype1;
 	const uint32_t ct2 = mc->cointype2; // resulting denomination
@@ -12553,7 +12634,7 @@ static int TrilogyBagContentBase(int db_slot)
 // ============================================================
 // HandleDropItem — player dropped the cursor item on the ground (0x3520).
 //
-// The client fills in a 240-byte EQClassic Object_Struct from its own cursor
+// The client fills in a 240-byte Object_Struct from its own cursor
 // item and sends it (eqgame.exe 0x4cb7f0-0x4cb9db).  It writes very little:
 //
 //   [  8] int16  itemid       — `mov WORD PTR [esi+0x8], ax`, 16 bits ONLY.
@@ -12602,9 +12683,9 @@ void TrilogyZoneServer::HandleDropItem(const std::string& addr, int port, Sessio
 
 	// Diagnostic: item_data[0] is a verbatim 10-byte copy of the client's own
 	// item struct, so dumping it is the cheapest way to pin which byte in it
-	// carries the stack count if that is ever needed (EQClassic's struct says
-	// absolute 118, the client's constructor field writes say 117 — we depend
-	// on neither, because charges come from the DB row below).
+	// carries the stack count if that is ever needed (the client's constructor
+	// field writes say absolute 117 — we do not depend on it, because charges
+	// come from the DB row below).
 	{
 		std::string idata;
 		for (int i = 116; i < 126; ++i) idata += fmt::format(" {:02x}", payload[i]);
@@ -12795,8 +12876,7 @@ void TrilogyZoneServer::HandleDropItem(const std::string& addr, int port, Sessio
 //
 // DropCoins_Struct, 112 bytes, same layout in both directions.  Offsets pinned
 // from the v29c handlers themselves (inbound spawn 0x49cc65, outbound drop
-// 0x4cc4d3, pickup click 0x4cc837) rather than from EQClassic, whose struct
-// mislabels several of them:
+// 0x4cc4d3, pickup click 0x4cc837):
 //
 //   [  0] uint32 link0 } the client's own list pointers.  The inbound handler
 //   [  4] uint32 link1 } saves both, memcpy's the packet over the node, then
@@ -12845,9 +12925,9 @@ void TrilogyZoneServer::BuildCoinSpawnPacket(const DroppedCoin& c, uint8_t out[1
 	*reinterpret_cast<float*>(out + kCoinOffY) = c.y;
 	*reinterpret_cast<float*>(out + kCoinOffX) = c.x;
 	*reinterpret_cast<float*>(out + kCoinOffZ) = c.z;
-	// EQClassic keeps dropped-object heading at 0 "so all weapons face the same
-	// direction at all times" (Zone/Source/object.cpp:118).  Coin models are
-	// radially symmetric, so this is cosmetic here, but 0 is what the era did.
+	// Dropped-object heading is kept at 0 (a server-side choice) so all
+	// weapons face the same direction.  Coin models are
+	// radially symmetric, so this is cosmetic here.
 	*reinterpret_cast<float*>(out + kCoinOffHeading) = 0.0f;
 	std::strncpy(reinterpret_cast<char*>(out + kCoinOffName), c.model, 15);
 	out[kCoinOffName + 15] = '\0';
@@ -13011,8 +13091,7 @@ void TrilogyZoneServer::HandleDropCoin(const std::string& addr, int port, Sessio
 		c.copper   = want_c;
 	}
 
-	// Cursor coin is gone — EQClassic's ProcessOP_DropCoin does exactly this
-	// (clear all four pp.*_cursor, then Save).
+	// Cursor coin is gone — clear all four pp.*_cursor, then Save (server-side).
 	pp.platinum_cursor = pp.gold_cursor = pp.silver_cursor = pp.copper_cursor = 0;
 	s.trilogy_client->Save();
 
@@ -13117,15 +13196,16 @@ void TrilogyZoneServer::HandlePickupCoin(const std::string& addr, int port, Sess
 // ============================================================
 // Class trainer (right-click GM NPC → skill training window)
 //
-// Protocol (EQClassic Zone Source ProcessOP_Class{Training,EndTraining,TrainSkill}):
+// Protocol (client side: request 0x415efb, reply handler 0x493581, train 0x464468):
 //   1. Client right-clicks an NPC whose translated Trilogy class is 17..31 (the
 //      WarriorGM..BeastlordGM range — mapped from EQEmu 20..34 in
 //      TranslateClassToTrilogy).  Client sends OP_ClassTraining (0x9c20,
 //      ClassTrain_Struct, 148B) with npcid+playerid; the body is otherwise zero.
 //   2. Server fills highesttrain[i] with MaxSkill(i) for each trainable skill,
 //      highesttrainLang[i] with the language cap, fills the magic flag block
-//      (`unknown[32]` — EVERY byte must be non-zero or the window stays closed,
-//      per Wizzel's comment + EQClassic reference), and replies with the same
+//      (`unknown[32]` — we set every byte non-zero; the reply handler 0x493581
+//      only opens the window when packet byte 112 is non-zero and reads the
+//      greed float at byte 108), and replies with the same
 //      opcode/size to pop the window open.
 //   3. When the player clicks "Train Skill", client sends OP_ClassTrainSkill
 //      (0x4021, ClassSkillChange_Struct, 12B: npcid, skill_type, skill_id).
@@ -13136,7 +13216,7 @@ void TrilogyZoneServer::HandlePickupCoin(const std::string& addr, int port, Sess
 //      to 0x8921 by TrilogyClient), decrements m_pp.points, deducts money.  The
 //      PC's local training-points counter and coin are decremented client-side;
 //      we just keep the PP in sync.
-//   5. On window close, client sends OP_ClassEndTraining (0x9d20, 4B).  Server
+//   5. On window close, client sends OP_ClassEndTraining (0x9d20, 8B, 0x40c30a).  Server
 //      emits the farewell line and that's it — no state change.
 // ============================================================
 
@@ -13182,12 +13262,10 @@ void TrilogyZoneServer::HandleClassTraining(const std::string& addr, int port, S
 		return;
 	}
 	// Diagnostic — investigating missing cost display in trainer window.
-	// EQClassic's ClassTrain_Struct is 148B (uint8 highesttrain[73] + unknowns);
-	// EQMacEmuTrilogy's OldGMTrainee_Struct is 244B and includes a `float greed`
-	// price modifier + language[32] + trailing ending block that modern EQEmu
-	// preserves via memcpy on Titanium's 448B struct.  If v29c actually expects
-	// the 244B layout, our 148B reply would leave the client without a valid
-	// greed field → no cost displayed.  Log the actual size so we can confirm.
+	// The client sends 0x94 = 148 B (0x415efb) and its reply handler 0x493581
+	// reads the greed float at byte 108 and the open flag at byte 112, so the
+	// 148 B layout is the client's own (a 244 B layout with a separate greed
+	// block was a hypothesis).  Log the actual size anyway.
 	if (plen != sizeof(Trilogy::structs::ClassTrain_Struct)) {
 		LogInfo("[TrilogyZone] ClassTraining REQ size={} (our struct={}) — extra {} bytes",
 		        plen, sizeof(Trilogy::structs::ClassTrain_Struct),
@@ -13242,9 +13320,8 @@ void TrilogyZoneServer::HandleClassTraining(const std::string& addr, int port, S
 	// unknown[32] magic bytes), but the cost text stays blank.  Same trap as
 	// documented in TrilogyClient::HandleClickObjectAction (trilogy_client.cpp
 	// ~L820, "v29c client only opens the station UI when the packet's
-	// player_id matches its own self-ID").  EQClassic's ProcessOP_ClassTraining
-	// side-steps this by modifying the inbound packet in-place and re-queuing
-	// it (echoing both npcid and playerid).  We do the same explicitly.
+	// player_id matches its own self-ID").  So both npcid and playerid are
+	// echoed back explicitly.
 	Trilogy::structs::ClassTrain_Struct reply{};
 	reply.npcid    = req->npcid;
 	reply.playerid = req->playerid;
@@ -13255,10 +13332,9 @@ void TrilogyZoneServer::HandleClassTraining(const std::string& addr, int port, S
 	// ("awful/very bad/average/master") — ratio = pp.skills[i] / highesttrain[i].
 	// Sending the absolute class cap (MaxLevel ~250) makes the ratio stay tiny
 	// forever and the tier never visibly advances as the player trains, which
-	// looks like the UI is stuck.  EQClassic's ProcessOP_ClassTraining
-	// (Zone/Source/client_process.cpp:5612) passes GetLevel() to CheckMaxSkill,
-	// producing a per-level cap (~30 at level 5) that the tier bar can move
-	// meaningfully against.  Match that.
+	// looks like the UI is stuck.  So the server (a server-side choice) passes
+	// GetLevel() to the cap, producing a per-level cap (~30 at level 5) that
+	// the tier bar can move meaningfully against.
 	//
 	// Iterate all 74 indices the client reads (0..73, Taunt last — sending only
 	// 73 left Taunt reading the magic 1 below, so every class was offered it);
@@ -13269,8 +13345,8 @@ void TrilogyZoneServer::HandleClassTraining(const std::string& addr, int port, S
 	//
 	// The client lists a skill only when its highesttrain is non-zero
 	// (eqgame.exe 0x493701), so a skill the class gets at a later level must
-	// not be 0 either.  EQClassic sends the level-formula cap regardless of
-	// availability, which lists every class skill; clicking one too early gets
+	// not be 0 either.  Sending the level-formula cap regardless of
+	// availability lists every class skill; clicking one too early gets
 	// the client's own "You are not ready to learn that skill" (0x4a108f checks
 	// its availability table before any cap).  skill_caps has no rows before a
 	// skill's first level, so send the cap at that first level instead.
@@ -13310,11 +13386,9 @@ void TrilogyZoneServer::HandleClassTraining(const std::string& addr, int port, S
 		reply.highesttrainLang[li] = static_cast<int8_t>(Language::MaxValue);
 
 	// "Magic flag" block — the v29c client refuses to draw the training dialog
-	// unless these bytes are non-zero.  Confirmed by the EQClassic Zone reference
-	// (ProcessOP_ClassTraining sets every byte of unknown[] to 1) and the
-	// Wizzel comment in eq_packet_structs.h ("one of these are important or the
-	// trainer wont open the training window").  The one that matters is packet
-	// byte 112, the last of these (eqgame.exe 0x4935be).
+	// unless packet byte 112, the last of these, is non-zero (eqgame.exe
+	// 0x4935be; the reply handler 0x493581 tests param+0x70).  Every byte is
+	// set to 1 here; byte 108-111 is then overwritten with greed below.
 	memset(reply.unknown,  1, sizeof(reply.unknown));
 	memset(reply.unknown2, 0, sizeof(reply.unknown2));
 
@@ -13331,8 +13405,8 @@ void TrilogyZoneServer::HandleClassTraining(const std::string& addr, int port, S
 	//
 	// Use Titanium's exact magic bytes (0x3F8A8734 = ~1.082) instead of a
 	// clean 1.0f — 1.0f encodes as {0x00,0x00,0x80,0x3F} which introduces
-	// zero bytes into unknown[], and Wizzel's EQClassic comment warns "one of
-	// these are important or the trainer wont open the training window".
+	// zero bytes into unknown[] (harmless per 0x493581, which only tests byte
+	// 112, but avoided anyway).
 	// 0x3F8A8734 has no zero bytes, so it satisfies the non-zero-byte
 	// heuristic while giving the client a valid ~1.0 multiplier.
 	{
@@ -13553,8 +13627,8 @@ void TrilogyZoneServer::HandleClassTrainSkill(const std::string& addr, int port,
 			// skill it writes the class's availability level into the skill and
 			// prints "You have learned the basics of %s." (eqgame.exe 0x464640) —
 			// so a Bard first training Dual Wield at 20 starts at 17, and a skill
-			// trainable from level 1 starts at 1.  (EQClassic seeds at the current
-			// level instead; the client wins.  GetSkillTrainLevel means the same
+			// trainable from level 1 starts at 1.  (Seeding at the current
+			// level instead would disagree with the client.  GetSkillTrainLevel means the same
 			// thing but builds its lookup key outside its loop, so it answers 1.)
 			uint8 avail_level = 1;
 			while (avail_level < s.trilogy_client->GetLevel() &&
@@ -13668,7 +13742,8 @@ void TrilogyZoneServer::HandleClassEndTraining(const std::string& addr, int port
 
 // ============================================================
 // Inspect (right-click another player) — pure client-to-client relay.
-// Wire model (EQClassic/Zone/Source/client_process.cpp:4590-4618):
+// Wire model (request sent by eqgame.exe 0x4d9cac; answer built by the
+// target's dispatcher 0x496743 jt[38], layout at ZN_OP_InspectRequest):
 //   Client A sends 8B OP_InspectRequest {target=B, player=A} → server
 //   forwards to B → B's client builds a 1044B OP_InspectAnswer locally
 //   from its own equipment + inspect text → server relays back to A.
@@ -13861,12 +13936,13 @@ void TrilogyZoneServer::HandleInspectAnswer(const std::string& /*addr*/, int /*p
 	// database.SaveCharacterInspectMessage(s.char_id, ...).  Leaving the hook
 	// unwired for now so we don't scribble unknown bytes into character_inspect_messages.
 
-	// Relay to the requester.  Per EQClassic model, forward the packet
+	// Relay to the requester, forwarding the packet
 	// including the opaque payload — BUT rewrite both header ids so the
 	// v29c client's UI dispatches to the correct window.
 	//
-	// The responder built the answer using the EQClassic swap convention
-	// (TargetID = requester, PlayerID = responder self-view).  Two problems
+	// The responder's client built the answer with the ids swapped
+	// (0x496743 jt[38]: +0 = the request's PlayerID, i.e. the requester;
+	// +4 = its own self-view id).  Two problems
 	// for the requester's client after receipt:
 	//   1. PlayerID = responder's own-view (Curwen self=16417) but this
 	//      requester's client only knows the responder under a different
@@ -13967,28 +14043,23 @@ void TrilogyZoneServer::HandleSurname(const std::string& /*addr*/, int /*port*/,
 //           PREDICATE — " bows." — with its own leading space.  The actor's
 //           name is the server's job to prepend.
 //
-// EQClassic's ProcessOP_Social_Text (client_process.cpp:4203) does exactly
-// that and nothing else:
-//     cptr += sprintf(cptr, "%s", GetName());
-//     cptr += sprintf(cptr, "%s", pApp->pBuffer);
-//     entity_list.QueueCloseClients(this, outapp, true, 100);
+// The server's whole job is: prepend the actor's name to the predicate and
+// send the line to close clients, skipping the sender.
 //
-// We route the equivalent through Client::Handle_OP_Emote instead of relaying
-// by hand.  That handler is the same code with the same ancestry — it prepends
-// GetName() and calls QueueCloseClients with ignore_sender=true (both even
-// carry the identical commented-out `replacestr` block for rewriting the
-// target's copy to "you", abandoned in both trees).  Going through it buys
+// We route that through Client::Handle_OP_Emote instead of relaying
+// by hand.  That handler prepends GetName() and calls QueueCloseClients with
+// ignore_sender=true (it carries a commented-out `replacestr` block for
+// rewriting the target's copy to "you").  Going through it buys
 // cross-client delivery: a Titanium observer gets a native OP_Emote while
 // Trilogy observers get 0x1520 back via TranslateAndSend, instead of the
 // Trilogy-only relay a literal port would have given us.
 //
-// Range differs deliberately: EQClassic hardcodes 100 units, EQEmu uses
-// RuleI(Range, Emote).  Keeping the rule means one knob for every client.
+// Range is RuleI(Range, Emote) (a server-side choice rather than a fixed 100
+// units).  Keeping the rule means one knob for every client.
 //
-// Payload offset: EQClassic's Emote_Text declares `int16 unknown1` before
-// `message`, but its live "new client method" reads and writes the string from
-// byte 0, overwriting that field; the +2 form is commented out as the "old
-// client method".  We follow the live path and fall back to +2 only when byte 0
+// Payload offset: the client writes the string from byte 0 (eqgame.exe
+// 0x4cc92f and 0x4d0952 send strlen+1 bytes of it).  We read from byte 0
+// and fall back to +2 only when byte 0
 // is NUL but a string starts at +2, logging which layout was used the first
 // time per session so a mismatch shows up immediately rather than as silence.
 // ============================================================
@@ -14038,20 +14109,18 @@ void TrilogyZoneServer::HandleSocialText(const std::string& /*addr*/, int /*port
 //
 // Wire in : opcode 0x9f20, the same 12-byte shape we already emit outbound for
 //           OP_Animation (Trilogy Attack_Struct): int32 spawn_id at 0, the
-//           animation id at byte 4.  EQClassic calls it Social_Action_Struct
-//           (`uint8 unknown1[4]; uint8 action; uint8 unknown2[7]`) — identical
+//           animation id at byte 4.  The social sender (eqgame.exe 0x4cc92f)
+//           builds { u32 own spawn id; u32 anim; float 1.0 } — identical
 //           layout, which is why one opcode carries both melee swings and /bow.
 //
-// EQClassic relays the client's packet verbatim and does nothing else:
-//     case OP_Social_Action: entity_list.QueueCloseClients(this, app, true);
-//
+// The server's job is to relay it to close clients and do nothing else.
 // We re-emit as OP_Animation rather than echoing the raw bytes, so the
 // animation reaches Titanium observers too; TranslateAndSend turns it back into
 // 0x9f20 for Trilogy observers via HandleAnimation, which already stamps the
-// 0x80/0x3F trailer EQClassic's DoAnim writes.
+// 0x80/0x3F trailer (the float 1.0 at +8 the client itself writes).
 //
 // Built by hand instead of calling Mob::DoAnim because DoAnim hardcodes
-// ignore_sender=false.  EQClassic passes true here: the emoting client plays
+// ignore_sender=false.  We skip the sender: the emoting client plays
 // its own animation locally, and echoing it back re-triggers the gesture.
 // ============================================================
 void TrilogyZoneServer::HandleSocialAction(const std::string& /*addr*/, int /*port*/, Session& s,
@@ -14095,8 +14164,10 @@ void TrilogyZoneServer::HandleSocialAction(const std::string& /*addr*/, int /*po
 //
 // Wire in : Trilogy::structs::Resurrect_Struct (160B) at opcode 0x9b21.
 // Wire out: on accept, OP_RezzComplete (0xec21, same 160B struct) so the v29c
-//           client tears down its pending-rez state (parity with EQClassic
-//           ProcessOP_RezzAnswer at Zone/Source/client_process.cpp:6654).
+//           client tears down its pending-rez state.  Its handler (0x496743
+//           -> 0x495d83) acts when action @+0x9c is 1: prints "You are being
+//           resurrected...", clears the 15 buff slots and, for a rez under
+//           100% XP, applies resurrection sickness (spell 756/757) itself.
 //
 // Server-side flow is the modern one: translate to the 228B EQEmu
 // Resurrect_Struct and dispatch through Client::Handle_OP_RezzAnswer, which
@@ -14153,8 +14224,8 @@ void TrilogyZoneServer::HandleRezzAnswer(const std::string& addr, int port, Sess
 
 	s.trilogy_client->Handle_OP_RezzAnswer(&app);
 
-	// EQClassic client_process.cpp:6654 sends OP_RezzComplete back to the
-	// corpse owner on accept so the v29c client dismisses the pending-rez UI.
+	// Send OP_RezzComplete back to the corpse owner on accept so the v29c
+	// client dismisses the pending-rez UI (handler 0x495d83, see above).
 	// Modern EQEmu never queues this to the client (the world route-back at
 	// worldserver.cpp:937 is a corpse-zone bookkeeping message, not user
 	// visible), so we synthesize it here for wire parity.
@@ -14178,8 +14249,9 @@ void TrilogyZoneServer::HandleRezzAnswer(const std::string& addr, int port, Sess
 // stashed in Client::PendingTranslocateData by SendOPTranslocateConfirm before
 // the popup went out — the server, not the client, owns where the player lands.
 //
-// Wire out: nothing on this opcode.  EQClassic answers an accept with a third
-// leg (OP_Translocate, confirmed=1) that makes the client move itself, but
+// Wire out: nothing on this opcode.  A third leg (OP_Translocate, confirmed=1)
+// would make the client move itself (its handler 0x495996 moves the player to
+// the packet's y/x/z @72/76/80 when confirmed @84 is 1), but
 // Client::Handle_OP_Translocate instead runs GoToBind() (translocate-to-bind
 // while already in the bind zone) or MovePC(..., ZoneSolicited).  Both already
 // reach v29c through the existing OP_TeleportPC / OP_RequestClientZoneChange
@@ -14215,7 +14287,8 @@ void TrilogyZoneServer::HandleTranslocateResponse(const std::string& addr, int p
 // ============================================================
 // SendZoneSpawns — build ONE batched OP_ZoneSpawns (0x6121) packet.
 //
-// Wire format (per EQClassic Zone Source EntityList::SendZoneSpawnsBulk):
+// Wire format (the client's handler, 0x496743 -> 0x492ada, decrypts with
+// 0x4a3911, inflates, and walks the result in 0xa8-byte entries):
 //   raw: NewSpawn_Struct[] (168 bytes per NPC: 4-byte ns_unknown1 + 164-byte Spawn_Struct)
 //   then: DeflatePacket (zlib) on the raw array
 //   then: EncryptTrilogyZoneSpawnPacket cipher on the compressed bytes
@@ -14237,10 +14310,10 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		return;
 	}
 
-	// EQClassic parity: SendZoneSpawnsBulk (Zone/Source/EntityList.cpp:913)
-	// splits the bulk into chunks of at most 100 NewSpawn_Struct entries per
-	// OP_ZoneSpawns packet.  v29c has a per-packet processing cap somewhere
-	// past that; a single mega-packet (our prior behavior) causes entries
+	// Split the bulk into chunks of at most 100 NewSpawn_Struct entries per
+	// OP_ZoneSpawns packet.  v29c has a per-packet cap past that: 0x492ada
+	// inflates into a fixed 0x10680-byte buffer (ds:0x5dfbc8), i.e. 400
+	// entries; a single mega-packet (our prior behavior) causes entries
 	// beyond the cap to be silently dropped by the client — the mob is
 	// server-alive but invisible.  Rule-gate the split so it can be reverted
 	// at runtime via `#reloadrules` if it regresses.
@@ -14307,8 +14380,8 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		if (sp.size <= 0.0f) sp.size = 6.0f;
 		// EXPERIMENT 2026-06-27: 3× bump on NPC spawn-time walk/run, paired
 		// with the matching 2× anim multiplier bump in EncodeTrilogyAnim.
-		// Rationale (EQClassic comparison):
-		//   - EQClassic derives server motion FROM the anim byte:
+		// Rationale (comparison with a server that derives motion from the byte):
+		//   - such a server derives server motion FROM the anim byte:
 		//       animation = walkspeed × 4   (walking)
 		//       animation = runspeed  × 7   (running)
 		//       NWUPS     = animation × 2.3/5
@@ -14322,7 +14395,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		//     anim_byte > walkspeed × 4 ⇒ run cycle).  Bumping spawn
 		//     walkspeed raises that threshold so the higher anim bytes
 		//     we now send stay in walk cycle for walking NPCs.
-		// 3× is the EQClassic-equivalent calibration scaled for EQEmu's
+		// 3× is that baseline calibration scaled for EQEmu's
 		// faster server speeds.  Mob's server-side walkspeed/runspeed are
 		// untouched (gameplay/Titanium unaffected); only the v29c wire
 		// representation changes.
@@ -14331,7 +14404,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		// sent registered as walk cycle in v29c — looks like v29c locks
 		// to walk cycle when walkspeed exceeds some upper bound rather
 		// than scaling a linear threshold.  1.5× lands walkspeed at 0.675,
-		// just under EQClassic's standard 0.7 where their byte=8 reliably
+		// just under the 0.7 baseline where byte=8 reliably
 		// produces run cycle.  Walk-cycle byte=4 still stays well under
 		// any threshold so walking animation should remain correct.
 		sp.walkspeed = ToTrilogySpeed(npc->GetBaseWalkspeed()) * 1.5f;
@@ -14361,7 +14434,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		sp.class_    = static_cast<int8_t>(Trilogy::structs::TranslateClassToTrilogy(npc->GetClass()));
 		sp.gender    = static_cast<int8_t>(npc->GetGender());
 		sp.level     = static_cast<int8_t>(npc->GetLevel());
-		sp.anim_type = 0x64; // standing animation (EQClassic hardcodes 100)
+		sp.anim_type = 0x64; // standing animation (100; (not yet confirmed in the client))
 		{
 			const uint8_t tex     = npc->GetTexture();
 			const uint8_t helmtex = npc->GetHelmTexture();
@@ -14405,7 +14478,11 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 				sp.equipment[EQ::textures::weaponPrimary]   = static_cast<int8_t>(TrilogyWeaponGraphic(npc, EQ::textures::weaponPrimary));
 				sp.equipment[EQ::textures::weaponSecondary] = static_cast<int8_t>(TrilogyWeaponGraphic(npc, EQ::textures::weaponSecondary));
 				// Face / hair appearance bytes — in Spawn_Struct these sit in unknown163[0..6],
-				// after name+Surname (mirrors EQClassic offsets 207–213 after name+lastname)
+				// after name+Surname.  The client's spawn copy (0x4a39e3) reads spawn byte
+				// 154 -> actor +0x12c and 155-160 -> +0x12d..+0x132 (which byte is which
+				// appearance field is (not yet confirmed in the client)), but byte 153 is the
+				// HIGH byte of the int16 deity at 152.  CLIENT DISAGREES: unknown163[0] (hair
+				// colour) is written there, so any non-zero hair colour corrupts the deity.
 				sp.unknown163[0] = static_cast<int8_t>(npc->GetHairColor());
 				sp.unknown163[1] = static_cast<int8_t>(npc->GetBeardColor());
 				sp.unknown163[2] = static_cast<int8_t>(npc->GetEyeColor1());
@@ -14507,7 +14584,8 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		sp.light = static_cast<int8_t>(bot->GetEquipmentLightType());
 		strncpy(sp.name,    TrilogyWireName(bot), sizeof(sp.name) - 1);
 		strncpy(sp.Surname, bot->GetLastName(),  sizeof(sp.Surname) - 1);
-		// Face / hair — unknown163[0..6] mirrors EQClassic offsets 207–213
+		// Face / hair — unknown163[0..6]; see the NPC case above (CLIENT DISAGREES:
+		// [0] is the deity's high byte in 0x4a39e3)
 		sp.unknown163[0] = static_cast<int8_t>(bot->GetHairColor());
 		sp.unknown163[1] = static_cast<int8_t>(bot->GetBeardColor());
 		sp.unknown163[2] = static_cast<int8_t>(bot->GetEyeColor1());
@@ -14568,17 +14646,17 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		sp.npc_helm_graphic  = static_cast<int8_t>(0xFF);
 		sp.anon              = static_cast<int8_t>(c->GetAnon());
 		// PVP flag (offset 079).  v29c uses it for the name colour: a PVP spawn
-		// renders dark/light red where a non-PVP one renders blue/purple
-		// (EQClassic eq_packet_structs.h:60).  EQClassic sets it the same way at
-		// spawn-build time (LS/zone/client.cpp:5909); the runtime toggle rides in
-		// on SpawnAppearance type 4, which v29c and EQEmu happen to number
+		// renders dark/light red where a non-PVP one renders blue/purple.  The
+		// spawn copy 0x4a39e3 puts byte 79 at actor +0xa0; the runtime toggle
+		// rides in on SpawnAppearance type 4 (0x4939eb writes the same +0xa0 and
+		// refreshes via 0x411ee6), which v29c and EQEmu happen to number
 		// identically (SAT_PvP == AppearanceType::PVP), so it already passes
 		// through HandleOutgoingSpawnAppearance untouched.
 		sp.pvp               = static_cast<int8_t>(c->GetPVP(false) ? 1 : 0);
 		// LD flag (offset 085) so a client zoning in DURING someone's grace
 		// window sees the marker too, not just the observers who were present
-		// when the SpawnAppearance went out.  EQClassic stamps it the same way
-		// in MakeSpawnUpdate (LS/zone/mob.cpp:572).
+		// when the SpawnAppearance went out.  The spawn copy 0x4a39e3 puts byte 85
+		// at actor +0xf0, the same byte SpawnAppearance type 0x12 sets (0x4939eb).
 		sp.LD = (c->IsTrilogyClient() &&
 		         static_cast<TrilogyClient*>(c)->IsLinkdead()) ? 1 : 0;
 		sp.guildrank = Trilogy::structs::TranslateGuildRankToTrilogy(
@@ -14586,7 +14664,8 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		sp.light = static_cast<int8_t>(c->GetEquipmentLightType());
 		strncpy(sp.name,    c->GetCleanName(), sizeof(sp.name) - 1);
 		strncpy(sp.Surname, c->GetLastName(),  sizeof(sp.Surname) - 1);
-		// Face / hair — unknown163[0..6] mirrors EQClassic offsets 207–213 (after name+lastname)
+		// Face / hair — unknown163[0..6] (after name+Surname); see the NPC case above
+		// (CLIENT DISAGREES: [0] is the deity's high byte in 0x4a39e3)
 		sp.unknown163[0] = static_cast<int8_t>(c->GetHairColor());
 		sp.unknown163[1] = static_cast<int8_t>(c->GetBeardColor());
 		sp.unknown163[2] = static_cast<int8_t>(c->GetEyeColor1());
@@ -14752,7 +14831,8 @@ void TrilogyZoneServer::SendPlayerSpawnPermanent(uint64_t session_key, Client* c
 	sp.light = static_cast<int8_t>(c->GetEquipmentLightType());
 	strncpy(sp.name,    c->GetCleanName(), sizeof(sp.name) - 1);
 	strncpy(sp.Surname, c->GetLastName(),  sizeof(sp.Surname) - 1);
-	// Face / hair — unknown163[0..6] mirrors EQClassic offsets 207–213 (after name+lastname)
+	// Face / hair — unknown163[0..6] (after name+Surname); see SendZoneSpawns' NPC case
+	// (CLIENT DISAGREES: [0] is the deity's high byte in 0x4a39e3)
 	sp.unknown163[0] = static_cast<int8_t>(c->GetHairColor());
 	sp.unknown163[1] = static_cast<int8_t>(c->GetBeardColor());
 	sp.unknown163[2] = static_cast<int8_t>(c->GetEyeColor1());
@@ -14929,9 +15009,14 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 
 	// Follow up with an Illusion packet (0x9120, 72-byte Zone format) to set
 	// face — Spawn_Struct does not carry face for NPCs in Trilogy.
-	// texture/helm use 0xFFFF (-1), EQClassic's "keep current" sentinel, so
+	// texture/helm use 0xFFFF (-1), so
 	// the Illusion does not switch the client to a flat body-texture mode and
-	// hide the Playerbot's equipped armor.
+	// hide the Playerbot's equipped armor.  The client's 0x9120 handler
+	// (0x496743 jt[28]) treats -1 as "keep" for race @62, helm @68 and face @70,
+	// but writes texture @66 unconditionally into actor +0xd4 (the byte spawn
+	// npc_armor_graphic feeds).  CLIENT DISAGREES: texture -1 is not "keep" —
+	// it sets +0xd4 to 0xFF, i.e. player-equipment mode, which is what a
+	// Playerbot wants anyway.
 	uint8_t il_buf[72];
 	FillIllusionBuf(il_buf, TrilogyWireName(npc),
 	    static_cast<int16_t>(npc->GetRace()),
@@ -15081,11 +15166,9 @@ void TrilogyZoneServer::Tick()
 	}
 
 	// ── Linkdead ─────────────────────────────────────────────────────────
-	// EQClassic goes linkdead off a dead socket -- `!eqnc->CheckActive()` at
-	// LS/zone/client_process.cpp:6769 -- then keeps the body for
-	// CLIENT_LD_TIMEOUT (30 s, client.h:39) under server AI control, with
-	// CLIENT_LINKDEAD still counting as in-zone (client.h:96) so it can be
-	// aggroed and killed.  We have no socket to test: EQNetwork sessions are
+	// Server-side design: a dead link goes linkdead, and the body is kept for
+	// an LD timeout under server AI control, still counting as in-zone so it
+	// can be aggroed and killed.  We have no socket to test: EQNetwork sessions are
 	// UDP and TrilogyStream reports ESTABLISHED unconditionally.  Silence is
 	// the equivalent signal, and it is a reliable one here because the
 	// A120 -> 0x4121 heartbeat chain means a live client stamps last_pkt about
@@ -15094,8 +15177,8 @@ void TrilogyZoneServer::Tick()
 	// stays as the backstop for anything this misses.
 	//
 	// A clean camp-out is NOT this path: it tears the session down through the
-	// client-driven camp flow before silence ever accumulates, which is the
-	// EQClassic split too -- a deliberate quit camps, a dropped link goes LD.
+	// client-driven camp flow before silence ever accumulates -- a deliberate
+	// quit camps, a dropped link goes LD.
 	static constexpr std::time_t kLinkdeadQuietSeconds = 15;
 
 	const uint64_t now_ms_ld = static_cast<uint64_t>(
@@ -15234,20 +15317,16 @@ void TrilogyZoneServer::Tick()
 		// next zone-back to this zone.
 		if (s.trilogy_client && s.trilogy_client->IsZoning()) continue;
 
-		// Per-NPC spawn-liveness refresh — matches EQClassic's per-NPC 5 s
-		// spawnUpdate_timer in NPC::Process (Zone/Source/npc.cpp:683-691,
-		// constructor-staggered 125-999 ms at npc.cpp:144-146). Yeahlight's
-		// comment at npc.cpp:682 is explicit: "This fixes the client's
-		// inability to target via F8 key and also restores each mob's random
-		// sound effects (flapping wings, growls, etc)" — the exact symptoms
-		// we hit when this call was disabled (mobs visible-but-not-attackable,
-		// "futile to consider the dead", loot/quest interactions broken on
-		// stationary NPCs).
+		// Per-NPC spawn-liveness refresh — a server-side per-NPC 5 s cadence.
+		// Without it the client loses F8 targeting and each mob's random sound
+		// effects (the mechanism is (not yet confirmed in the client)) — the
+		// exact symptoms we hit when this call was disabled (mobs
+		// visible-but-not-attackable, "futile to consider the dead", loot/quest
+		// interactions broken on stationary NPCs).
 		//
-		// The prior disable rationale conflated two unrelated EQClassic code
-		// paths: client_process.cpp:528 ("no need to refresh player position")
-		// is about PLAYER→other-clients refresh; npc.cpp:683-691 is the
-		// NPC→player liveness signal and was never optional.
+		// The prior disable rationale conflated two unrelated things: refreshing
+		// a PLAYER's position to other clients is optional; the NPC→player
+		// liveness signal is not.
 		//
 		// SendMobHeartbeat is self-throttled (per-spawn last.sent_ms +
 		// STALENESS_REFRESH_MS = 5000), so per-Tick calls only emit packets
@@ -15283,7 +15362,7 @@ void TrilogyZoneServer::Tick()
 		// position pushes are event-driven via HandleClientUpdate's
 		// self-branch — MoveToCommand fires SendCommandToClients on each
 		// new movement leg / speed-change / 5s heartbeat and the self-echo
-		// routes to A120.  EQClassic parity: one A120 per leg + client-side
+		// routes to A120.  One A120 per leg + client-side
 		// heading × anim_type extrapolation between packets.  Previous
 		// 100ms tick heartbeat caused visible jitter by over-correcting
 		// the extrapolation.
@@ -15365,7 +15444,7 @@ void TrilogyZoneServer::Tick()
 	// ──────────────────────────────────────────────────────────────────────
 	// Per-packet exponential-backoff ARQ retransmit + age-based linkdead drop
 	//
-	// Replaces the prior EQClassic-port that retried every queued packet on a
+	// Replaces the prior design that retried every queued packet on a
 	// session-wide 1 s timer with a hard 15-retry cap.  That design caused
 	// "drop avalanches" — when the HEAD packet stalled and the timer fired
 	// 15 times in 15 s, every TAIL packet pushed during the stall got retried
@@ -15502,7 +15581,7 @@ void TrilogyZoneServer::Tick()
 	{
 		constexpr uint32_t WINDOW_PACKETS = 50;
 		constexpr uint64_t WINDOW_MS      = 100;
-		constexpr int      kMaxUnacked    = 9; // EQClassic-style outbound-pending cap
+		constexpr int      kMaxUnacked    = 9; // outbound-pending cap (server-side; see SendApp)
 
 		for (auto& kv : m_sessions) {
 			Session& s = kv.second;
@@ -15609,16 +15688,16 @@ void TrilogyZoneServer::AddZoneAuth(uint32_t char_id, uint32_t account_id,
 
 // SendMobHeartbeat — send OP_MobUpdate (0xa120) containing current
 //   NPC positions.  Called every 250ms by Tick() for all CONNECTED
-//   sessions.  Fire-and-forget (no ARQ), matching EQClassic's
-//   EntityList::SendPositionUpdates which uses QueuePacket(false).
+//   sessions.  Fire-and-forget (no ARQ), a server-side choice.
 //
-// IMPORTANT: must NOT include player_spawn_id.  EQClassic broadcasts
-//   position updates with iIgnoreSender=true — the player never
+// IMPORTANT: must NOT include player_spawn_id.  Position updates are
+//   broadcast ignoring the sender — the player never
 //   receives their own echo.  Sending player_spawn_id here would
 //   rubber-band (override) the player's local movement.
 //
 // anim_type in SpawnPositionUpdate_Struct is a movement-speed factor
-//   (EQClassic: runspeed*7 ≈ 9 when running, 0 when idle).  It is
+//   (0x4a3717 multiplies it by ds:0x5352ec into the spawn's speed; the
+//   server baseline is runspeed*7 ≈ 9 when running, 0 when idle).  It is
 //   NOT the same as Spawn_Struct.anim_type (which is 0x64=standing).
 // ============================================================
 
@@ -15636,8 +15715,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	// which held it open until a misleading "linkdead" (Kael 2026-10-24).
 	if (!s.trilogy_client || s.trilogy_client->IsZoning()) return;
 
-	// Rate-limit heartbeats. Idle/exploration: 250 ms (4 Hz) — matches EQClassic
-	// entity_list.SendPositionUpdates() interval and keeps the inbound packet flood
+	// Rate-limit heartbeats. Idle/exploration: 250 ms (4 Hz) — a server-side
+	// interval that keeps the inbound packet flood
 	// off the v29c receive buffer. Combat: 200 ms (5 Hz) — a charging mob can close
 	// 40+ ft between idle ticks, and the v29c client has no good way to interpolate
 	// that, so it visibly ghosts/warps on the final approach.
@@ -15700,9 +15779,9 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	}
 
 	// Rotation-smoothing throttle: with delta_heading=0 (spin-stun field),
-	// the v29c client SNAPS heading on each received update.  EQClassic's
-	// equivalent NPC code (npc.cpp:1276) fires a position update every
-	// time heading changes by >20 wire units, producing ~12-20 Hz update
+	// the v29c client SNAPS heading on each received update (0x4a3717 writes
+	// the heading byte straight into the spawn).  Firing a position update every
+	// time heading changes by >20 wire units would give a ~12-20 Hz update
 	// rate during a rotation.  At our default 4 Hz heartbeat, a typical
 	// walking FaceTarget (~220 ms / 90°) yields only 1 heading snap mid-
 	// rotation, which renders as "jagged / missed frames".
@@ -15755,8 +15834,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	if (s.nearby_turning && throttle_ms > kTurningThrottleMs)
 		throttle_ms = kTurningThrottleMs;
 
-	// Moving-mob smoothing throttle: with kVelocityWireScale=0 (EQClassic-
-	// faithful — v29c client receives no inter-entity delta_x/y/z and so
+	// Moving-mob smoothing throttle: with kVelocityWireScale=0 (the
+	// v29c client receives no inter-entity delta_x/y/z and so
 	// cannot extrapolate motion between heartbeats), the rendered position
 	// of a moving NPC stays frozen between updates while the server-side
 	// position drifts forward.  At the default 250 ms throttle and ~12
@@ -15852,7 +15931,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	s.last_heartbeat_ms = now_ms;
 
 	// Build batched A120 packets containing current NPC positions.
-	// EQClassic caps at MAX_SPAWN_UPDATES_PER_PACKET (25) entries per packet so that
+	// Capped at 25 entries per packet (a server-side choice: the client's 0xa120
+	// handler in 0x496743 takes any count that fits the payload, (len-4)/15) so that
 	// each datagram stays under 512 bytes (4 + 25*15 = 379 B) and is never fragmented.
 	// Fragmented A120 through our ARQ machinery confuses the Trilogy client.
 	// entity_list.GetNPCList() returns only NPC* — never TrilogyClient — so no filter needed.
@@ -15867,12 +15947,13 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	auto flush_packet = [&]() {
 		if (n == 0) return;
 		memcpy(pkt, &n, 4);
-		// A120 unreliable: original Verant servers sent position updates
-		// without ARQ (Agz, EQClassic/Common/Source/EQPacketManager.cpp:412).
+		// A120 unreliable (a server-side choice; the client itself sends its
+		// own 0xf320 position updates unreliable — 0x4e1c45 forces reliable off
+		// for 0x20f3).
 		// Loss is harmless (next heartbeat supersedes) and unreliable A120
 		// bypasses the v29c client's reliable-stream buffer that drives the
 		// ~4870-packet session wall. SendApp's wire format omits dbASQ_low
-		// on !ack_req packets to match EQClassic. See
+		// on !ack_req packets, as the client's parser expects (0x4f1a40). See
 		// [[project-trilogy-unreliable-a120-wire-format]].
 		SendApp(addr, port, s, ZN_OP_MobUpdate,
 		        pkt, static_cast<uint32_t>(4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct)),
@@ -15903,24 +15984,20 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	// rotation window. 100 ms = 10 Hz per mob, plenty for melee smoothness.
 	static constexpr uint64_t INNER_RING_MIN_INTERVAL_MS  = 100;
 
-	// Dirty-flag gate (mirrors EQClassic EntityList::SendPositionUpdates'
-	// `GetLastChange() >= cLastUpdate` filter): only stage an update if the
+	// Dirty-flag gate (server-side): only stage an update if the
 	// wire-encoded position/heading/anim actually changed since the last
 	// broadcast to this session, OR the previous broadcast is older than
 	// STALENESS_REFRESH_MS.
 	//
-	// Matches EQClassic's per-NPC `spawnUpdate_timer` cadence: NPC::Process
-	// at Zone/Source/npc.cpp:683-691 unconditionally fires SendPosUpdate
-	// every 5 s (timer reset at line 686, initial 125-999 ms randomized
-	// stagger from npc.cpp:144-146 so 200+ NPCs don't herd onto one Tick).
-	// Yeahlight's comment at npc.cpp:682: "This fixes the client's inability
-	// to target via F8 key and also restores each mob's random sound effects
-	// (flapping wings, growls, etc)" — exactly our staleness symptoms.
+	// The staleness refresh is a per-NPC 5 s cadence (a server-side choice;
+	// randomized initial stagger so 200+ NPCs don't herd onto one Tick).
+	// Without it the client loses F8 targeting and each mob's random sound
+	// effects — exactly our staleness symptoms (the client-side mechanism
+	// is (not yet confirmed in the client)).
 	//
-	// (Note: the maalanar 2008 comment at client_process.cpp:528 that
-	// disabled SendPositionUpdates is about PLAYER→other-clients refresh,
-	// NOT NPC→player liveness. Two different paths; conflating them was
-	// the 2026-06-21 misread.)
+	// (Note: refreshing PLAYER→other-clients positions is optional; the
+	// NPC→player liveness refresh is not.  Two different paths; conflating
+	// them was the 2026-06-21 misread.)
 	//
 	// Moving mobs are unaffected (dirty flag fires on position change),
 	// combat is untouched (per-session 200 ms throttle path above).
@@ -15995,8 +16072,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		// between position updates and rendering at stale coordinates
 		// while alive server-side — user-visible symptom "mob just stands
 		// there, attacks fail, then eventually poofs".  Root cause: EQEmu's
-		// per-NPC broadcast cadence for grid roamers is ~5 s (matching
-		// EQClassic's spawnUpdate_timer), and any packet drop in the ARQ
+		// per-NPC broadcast cadence for grid roamers is ~5 s, and any packet
+		// drop in the ARQ
 		// pipeline widens the gap.
 		//
 		// Fix: let moving NPCs flow through should_broadcast just like
@@ -16056,7 +16133,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		// delta_heading stays 0 — see ComputeTrilogyDeltaHeading comment for
 		// the v29c spin-stun semantics (it's NOT a smoothing hint).
 
-		// delta_x/delta_y stay 0 (EQClassic NPC behaviour); position snaps to
+		// delta_x/delta_y stay 0 (server-side choice for NPCs); position snaps to
 		// server coords each tick without client-side dead-reckoning.
 		// anim_type>0 only when moving — stationary mobs send anim_type=0 which
 		// plays the idle/stand animation.  The periodic A120 refresh above keeps
@@ -16228,9 +16305,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		upd->x_pos    = static_cast<int16_t>(c->GetX());
 		upd->z_pos    = static_cast<int16_t>(c->GetZ() * 10.0f);
 
-		// delta_heading: relay what the turning client reported about itself,
-		// exactly as EQClassic does for PCs (client_process.cpp:2390 stores
-		// cu->delta_heading, mob.cpp:571 sends it back out).
+		// delta_heading: relay what the turning client reported about itself
+		// (a server-side relay; receivers store it as a turn rate, 0x4a3717).
 		//
 		// This is NOT the synthesised-value experiment warned about above.
 		// That one computed a rate from successive headings for NPCs, with no
@@ -16252,9 +16328,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		// Players self-render locally; this anim only matters for the other
 		// observers receiving the broadcast.  Prefer the byte the moving
 		// client reported for itself (captured in HandleClientUpdate) and
-		// relay it verbatim, matching EQClassic's MakeSpawnUpdate
-		// (mob.cpp:568 `spu->anim_type = animation`, where `animation` was
-		// assigned from cu->anim_type on the way in).
+		// relay it verbatim (receivers read it signed for NPCs and unsigned
+		// for actor type 1, 0x4a3717).
 		//
 		// The previous `EncodeTrilogyAnim(c, c->GetRunspeed())` could not be
 		// right for a human-driven entity: GetRunspeed() is unsigned, so the
@@ -16275,8 +16350,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 
 		if (have_self_anim) {
 			// Includes a reported 0 -- stopped, or strafing (v29c sends
-			// anim_type=0 while strafing even though it is moving; see
-			// EQClassic client_process.cpp:2396).
+			// anim_type=0 while strafing even though it is moving
+			// (not yet confirmed in the client)).
 			upd->anim_type = self_anim;
 		} else if (c->IsMoving()) {
 			// No fresh self-report: a non-Trilogy client (Titanium et al.)
@@ -16301,8 +16376,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		// carrying an upward delta_z (13-18 raw, ~1 unit/tick).  With the
 		// delta dropped the observer had a bare Z step and nothing to
 		// interpolate, so the model arrived in the air already at the top of
-		// the arc.  EQClassic zeroes this field too, but only as an accident
-		// of its `/125` integer divide — see the kVelocityWireScale note.
+		// the arc.  See the kVelocityWireScale note.
 		//
 		// NPCs are untouched: this is the client's own measurement of its own
 		// motion, which cannot diverge in direction from what that client is
@@ -16685,18 +16759,16 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 	if (!m_send_fn) return;
 
 	// ──────────────────────────────────────────────────────────────────────
-	// EQClassic-style "too many pending" outbound throttle.
+	// "Too many pending" outbound throttle.
 	//
-	// v29c's network layer (closest reference: EQClassic
-	// Common/Source/EQPacketManager.cpp:209) silently orphans buffered ARQ
+	// v29c's network layer silently orphans buffered ARQ
 	// packets when one arrives ≥16 slots ahead of the last in-order processed,
-	// and its CheckBufferedPackets is O(n²) per inbound packet — the orphan
+	// and its buffered-packet check is O(n²) per inbound packet — the orphan
 	// list grows over session lifetime until the network thread CPU-starves
-	// and outbound ARQ stops (the silent "cli_arq stuck" lock).  EQClassic's
-	// SERVER avoids this by capping unacked ARQ packets at 9
-	// (EQPACKETMANAGER_OUTBOUD_THRESHOLD) via a Sleep/wait loop on
-	// IsTooMuchPending() before queueing more.  We replicate that gate here
-	// but use the queue (no Sleep) since this is a single-threaded engine.
+	// and outbound ARQ stops (the silent "cli_arq stuck" lock) (not yet
+	// confirmed in the client).  The server avoids this by capping unacked
+	// ARQ packets at 9 (a server-side choice) and holding further packets in
+	// the queue (no Sleep) since this is a single-threaded engine.
 	//
 	// Gate applies to ALL ARQ traffic including A120 heartbeats — the
 	// previous per-tick A120 cap regressed time-to-lock (Test 8352
@@ -16866,12 +16938,12 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 			{ uint16_t fc = htons(static_cast<uint16_t>(i));  memcpy(buf + o, &fc, 2); o += 2; }
 			{ uint16_t ft = htons(static_cast<uint16_t>(frags + 1)); memcpy(buf + o, &ft, 2); o += 2; }
 
-			// EQClassic-faithful: asq_lo wraps freely (255 → 0), asq_hi
-			// stays at its init value (1) for the entire session.  See
-			// EQPacketManager.cpp:645-646 — only SACK.dbASQ_low++, never
-			// touches SACK.dbASQ_high.  Earlier we carried the overflow
-			// into asq_hi which diverged from Verant's wire pattern and
-			// is the suspected cause of cumulative client state corruption
+			// asq_lo wraps freely (255 → 0), asq_hi stays at its init value
+			// (1) for the entire session (a server-side choice; the client's
+			// parser 0x4f1a40 reads the byte after the frag fields when ASQ
+			// is set, and a second one only with ARQ).  Earlier we carried the
+			// overflow into asq_hi, which is the suspected cause of cumulative
+			// client state corruption
 			// → 45-55 min "linkdead" wall (see [[project-trilogy-resend-
 			// explosion]] 2026-06-23 ASQ-high investigation).
 			if (has_asq) { buf[o++] = s.asq_hi; buf[o++] = s.asq_lo++; }
@@ -16915,7 +16987,7 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 
 			m_send_fn(addr, port, buf, static_cast<size_t>(o));
 
-			// Stash fragment for EQClassic-style retransmit.  Each fragment
+			// Stash fragment for retransmit.  Each fragment
 			// is its own ARQ packet, tracked independently.
 			if (s.state == CONNECTED) {
 				uint64_t now_ms_push = static_cast<uint64_t>(
@@ -16962,12 +17034,12 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 		uint16_t arq = htons(s.arq++);
 		memcpy(buf + o, &arq, 2); o += 2;
 	}
-	// EQClassic wire format ([EQPacketManager.cpp:287-292, 549-560]):
-	//   dbASQ_high is on the wire whenever a4_ASQ is set
-	//   dbASQ_low is on the wire ONLY when a1_ARQ is also set
-	// EQClassic bumps SACK.dbASQ_low on every a4_ASQ packet (line 645-646)
-	// — BUT EQClassic forcibly overrides every QueuePacket to ack_req=true
-	// (client.cpp:510), so it never tests the unreliable path.
+	// Wire format (the client's header parser, eqgame.exe 0x4f1a40, reads the
+	// header word big-endian, so hdr0 0x02/0x08/0x10 are its 0x200/0x800/0x1000):
+	//   dbASQ_high is on the wire whenever ASQ is set
+	//   dbASQ_low is on the wire ONLY when ARQ is also set
+	// Whether dbASQ_low should advance on unreliable packets is not shown by
+	// the parser; see below.
 	//
 	// Empirically (2026-06-23 test log 4788), bumping asq_lo on unreliable
 	// causes v29c to silently discard the *next reliable* packet (doors
@@ -16978,16 +17050,15 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 	//
 	// Resolution: gate the increment on ack_req too. asq_lo becomes a
 	// per-reliable counter (matching what the v29c client expects), wire
-	// format still omits the low byte for unreliable per EQClassic. See
+	// format still omits the low byte for unreliable (0x4f1a40). See
 	// [[project-trilogy-unreliable-a120-wire-format]].
 	buf[o++] = s.asq_hi;
 	if (ack_req) {
 		buf[o++] = s.asq_lo;
-		// EQClassic-faithful: asq_lo wraps 255 → 0, asq_hi stays at its
-		// init value (1) for the entire session.  See EQPacketManager.cpp:
-		// 645-646 — only SACK.dbASQ_low++, never touches SACK.dbASQ_high.
-		// Earlier we carried into asq_hi; that diverged from Verant's wire
-		// pattern and is the suspected cause of cumulative client state
+		// asq_lo wraps 255 → 0, asq_hi stays at its init value (1) for the
+		// entire session (a server-side choice).
+		// Earlier we carried into asq_hi; that is the suspected cause of
+		// cumulative client state
 		// corruption → 45-55 min linkdead wall (see [[project-trilogy-
 		// resend-explosion]] 2026-06-23 ASQ-high investigation).
 		s.asq_lo++;
@@ -17003,7 +17074,7 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 
 	// Symmetric outbound hex dump (matches OnDatagram's inbound dump format).
 	// Gated by Netcode log level — enable when verifying wire-format correctness
-	// against EQClassic / Verant captures.  At normal log levels this is a no-op.
+	// against captures.  At normal log levels this is a no-op.
 	if (LogSys.IsLogEnabled(Logs::Detail, Logs::Netcode)) {
 		std::string hex;
 		int dump_len = std::min(o, 64);
@@ -17111,9 +17182,9 @@ void TrilogyZoneServer::SendClose(const std::string& addr, int port, Session& s)
 //
 // Fired when the client sends ZN_OP_DeleteSpawn (0x5021) at T+30s from
 // OP_Camp — the authoritative "camp finished" signal in the Verant-era
-// protocol.  EQClassic's ProcessOP_DeleteSpawn does essentially the same
-// (Save + Disconnect); we add the modern EQEmu bookkeeping (raid/group
-// leave, guild online flag, merc save/depop).
+// protocol (sent empty by eqgame.exe 0x425d5a when the camp timer runs out).
+// The server answers with Save + Disconnect plus the modern EQEmu bookkeeping
+// (raid/group leave, guild online flag, merc save/depop) — server-side.
 //
 // The SpawnAppearance(SAT_Camp=16=0x10, spawn_id=0, parameter=0) sent
 // BEFORE SendClose is what tells the client to show the graceful camp-out
@@ -17354,9 +17425,9 @@ void TrilogyZoneServer::RefreshWornSlotsAfterMove(Session& s, int from_db, int t
 
 	// Weapon-visual refresh on mid-session swaps.  v29c renders only equipment[7]
 	// (primary) and equipment[8] (secondary) — no Range visual slot — so a Range
-	// slot change has no visual to update.  EQClassic's own MakeSpawnUpdate reads
-	// pp.inventory[13]/[14] directly with no range fallback (Zone/Source/client.cpp:1832-1846),
-	// so a bow in slotRange stays invisible on the player; do NOT substitute it
+	// slot change has no visual to update.  The spawn's weapon visuals come from
+	// the primary/secondary slots only, with no range fallback (a server-side
+	// choice), so a bow in slotRange stays invisible on the player; do NOT substitute it
 	// into primary.  Without this WearChange, swapping a sword in/out of either
 	// hand shows no visual change until re-zone.
 	struct VisualSlot {
@@ -17586,7 +17657,8 @@ void TrilogyZoneServer::ApplyWornSlotPickupSideEffects(Session& s, int from_db)
 //   250-329  bag contents     → DB slotid = wire + 1
 //   0xFFFFFFFF               → destroy (delete from inventory)
 //
-// Bag content base matches EQEmu core + the EQClassic client:
+// Bag content base matches EQEmu core + the client (eqgame.exe 0x496213 /
+// 0x492102: wire slot 30 + 10*parent + j):
 //   EQEmu DB content base = 251 + (general_DB_slot - 23) * 10
 //   bag@DB23 → DB 251-260 (client wire 250-259), bag@DB24 → DB 261-270, …
 //
@@ -17792,9 +17864,9 @@ void TrilogyZoneServer::HandleMoveItem(const std::string& addr, int port, Sessio
 		// ── Partial-stack pickup ────────────────────────────────────────────
 		// v29c sends MoveItem_Struct.number_in_stack > 0 when the client is
 		// splitting a stack (e.g. right-click pickup of 5 from a stack of 20).
-		// EQClassic ProcessOP_MoveItem (client_process.cpp:1719) and stock
-		// EQEmu Client::SwapItem (inventory.cpp:2138-2148) both decrement the
-		// source row and put the partial on cursor at pickup time.  Without
+		// Stock EQEmu Client::SwapItem (inventory.cpp:2138-2148) decrements
+		// the source row and puts the partial on cursor at pickup time, and
+		// so do we (server-side).  Without
 		// this:
 		//   • the cursor "represents" the whole source row, so any subsequent
 		//     drop moves/swaps the ENTIRE row (corrupting same-item moves);
@@ -18428,11 +18500,9 @@ void TrilogyZoneServer::HandleConnectedSpawnAppearance(const std::string& addr, 
 // HandleMedding — client sent 0x5821 (OP_Medding, 4 bytes).
 //
 // byte 0 is 1 when the spell book opens and 0 when it closes; the remaining
-// three bytes are padding and are always zero on the wire.  Straight out of
-// EQClassic Zone/Source/client_process.cpp:6470:
-//
-//     case OP_Medding:
-//         if (app->pBuffer[0]) medding = true; else medding = false;
+// three bytes are padding and are always zero on the wire (eqgame.exe 0x425d5a
+// sends the 4-byte flag; see ZN_OP_Medding).  The server sets medding from
+// byte 0.
 //
 // Why this matters rather than being another handshake ack: pre-Luclin, the
 // open book IS the meditate action.  TrilogyClient::CanMeditate turns this flag
@@ -18506,8 +18576,8 @@ void TrilogyZoneServer::HandleCastSpell(const std::string& addr, int port, Sessi
 	//       that crash v29c regardless of cast_time value.
 	// Instead, call SpellOnTarget directly — it sends OP_Action (type=231) which
 	// the Trilogy translator converts to OP_CastOn (0x4620) for the visual effect,
-	// then applies the spell via SpellEffect (heal/damage + messages).  This is
-	// the same two-step sequence EQClassic's SpellOnTarget uses.
+	// then applies the spell via SpellEffect (heal/damage + messages) — a
+	// server-side two-step sequence.
 	if (spell_id == SPELL_LAY_ON_HANDS && s.char_class_ == Class::Paladin) {
 		auto& timers = s.trilogy_client->GetPTimers();
 		if (!timers.Expired(&database, pTimerLayHands)) {
@@ -18537,8 +18607,9 @@ void TrilogyZoneServer::HandleCastSpell(const std::string& addr, int port, Sessi
 			return;
 		}
 		timers.Start(pTimerLayHands, LayOnHandsReuseTime);
-		// Grey the ability button (slot 9).  EQClassic's SpellFinished sends
-		// OP_MemorizeSpell(slot=9, scribing=3) because 9 < SLOT_ITEMSPELL(10).
+		// Grey the ability button (slot 9) with OP_MemorizeSpell(slot=9,
+		// scribing=3): the client's handler 0x491e6e accepts slots 0-7 and 9 for
+		// scribing 3 and starts that slot's recast timer from the spell's recast.
 		// Sent directly via SendApp to bypass HandleMemorizeSpellOut's guard
 		// which drops scribing==3 / slot>=8 for normal spell gems.
 		{
@@ -18828,9 +18899,10 @@ static pTimerType TrilogyDisciplineTimer(uint16 spell_id)
 // particle for them, and handing it an out-of-range spell-table index is exactly
 // the kind of thing that crashes it (see CLIENT_SPELL_COUNT in trilogy_structs.h
 // and the filter in TrilogyClient::HandleAction).  So the observable half is a
-// message in the client's own discipline colour — Chat::Disciplines (271) is
-// EQClassic's MESSAGETYPE_Disciplines and lands inside v29c's 256..289 user
-// colour range — sent to the user and to everyone in spell-message range.
+// message in the discipline colour — Chat::Disciplines (271), which lands
+// inside v29c's 256..289 user colour range (that the client itself uses 271
+// for disciplines is (not yet confirmed in the client)) — sent to the user
+// and to everyone in spell-message range.
 // ============================================================
 
 void TrilogyZoneServer::HandleUseDiscipline(const std::string& addr, int port, Session& s,
@@ -19014,8 +19086,8 @@ void TrilogyZoneServer::HandleUseDiscipline(const std::string& addr, int port, S
 // (set by HandleMoveItem on pickup, falls back to DB slot 33 for items that
 // arrived via loot/summon), validate level/class and scroll→spell match,
 // scribe the spell, delete the scroll from the inventory DB, and tell the
-// client to clear its cursor via OP_MoveItem(from=0, to=0xFFFFFFFF) —
-// matching the EQClassic reference's "consume cursor" pattern.
+// client to clear its cursor via OP_MoveItem(from=0, to=0xFFFFFFFF) — the
+// client's 0x2c21 handler 0x492102 frees the item at `from` when `to` is -1.
 // ============================================================
 
 void TrilogyZoneServer::HandleMemorizeSpell(const std::string& addr, int port, Session& s,

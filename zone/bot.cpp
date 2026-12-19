@@ -3993,8 +3993,10 @@ bool Bot::ExecuteFeignDeath() {
 	DoAnim(16);
 	// Lying (115), the feign-death pose: what a player's own feign sends
 	// (Client::Handle_OP_SpawnAppearance). 114 is no posture the v29c client
-	// knows (EQClassic: 100 stand, 102, 105, 110 sit, 111 duck, 115
-	// unconscious): it kept drawing the monk running (Kael 2026-10-25).
+	// knows (its posture setter 0x4b45cb, reached from the 0x20f5 type-14
+	// handler 0x4939eb, animates 100 stand, 105, 110 sit, 111 duck and 115
+	// lying, and checks 102 as the old state; anything else only stores the
+	// byte): it kept drawing the monk running (Kael 2026-10-25).
 	SendAppearancePacket(AppearanceType::Animation, Animation::Lying, true, false);
 	SetFeigned(true, this);
 	return true;

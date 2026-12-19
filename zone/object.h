@@ -153,8 +153,8 @@ public:
 	// ReleaseUser — like Close() but does NOT dump leftover items back to the
 	// player's inventory.  Used by the Trilogy v29c close path where m_inv is
 	// stale (TrilogyZoneServer writes inventory directly to the DB), and the
-	// EQClassic-correct behaviour is for items to remain in the world
-	// container until the next user picks them up.
+	// intended behaviour (a server-side choice) is for items to remain in the
+	// world container until the next user picks them up.
 	void ReleaseUser();
 	void Delete(bool reset_state=false); // Object itself
 	static void HandleCombine(Client* user, const NewCombine_Struct* in_combine, Object *worldo);

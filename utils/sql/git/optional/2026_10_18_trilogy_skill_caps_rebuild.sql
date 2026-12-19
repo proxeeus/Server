@@ -29,9 +29,8 @@
 --     60 stepping toward the level-60 cap (active because PlayerProfile byte
 --     2788 is non-zero, which SendPlayerProfile ships).  Tradeskills and
 --     Tinkering take the flat cap (0x4a0c61).
--- Cross-check: EQClassic Zone/Source/mob.cpp maxSkills[] agrees with the
--- client's level-50 caps for nearly every cell; where they differ the
--- client wins (it is what refuses the trainer click).
+-- The level-50 caps are the client's own (0x4825b5); where any other table
+-- differs, the client wins (it is what refuses the trainer click).
 --
 -- Scope: classes 1-14 (Warrior..Enchanter), skills 0-73, levels 1-60
 -- (Character:MaxLevel = 60).  Every other class is left untouched.

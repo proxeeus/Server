@@ -774,8 +774,8 @@ bool Mob::IsAttackAllowed(Mob *target, bool isSpellAttack)
 	}
 
 	// ...except a player or bot an NPC has charmed: it fights for its master,
-	// its own bots and pets included. EQClassic's charmed PC swings at
-	// whatever it targets except its master (client_process.cpp:391).
+	// its own bots and pets included. A charmed PC swings at whatever it
+	// targets except its master (server-side AI choice).
 	// Without this a player charmed in a bot raid -- every bot is "his pet"
 	// -- stood idle under the Freeze appearance, which reads as a stun on v29c.
 	if(target_owner && target_owner == this && !charmed_by_npc)

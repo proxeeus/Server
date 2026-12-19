@@ -19,7 +19,9 @@
 
 // Phase 3: Opcode & Struct Foundations — Trilogy encode/decode op list.
 // Format mirrors titanium_ops.h exactly.
-// Hex values verified against EQClassic/Common/Include/eq_opcodes.h.
+// No hex values here: they live in utils/patches/patch_Trilogy.conf, where each
+// one is the byte-swapped form of an opcode eqgame.exe handles (0x496743) or
+// sends (0x4e1c45).
 
 // out-going packets that require an ENCODE translation (server → Trilogy client):
 E(OP_Action)

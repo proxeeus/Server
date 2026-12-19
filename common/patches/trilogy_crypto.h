@@ -25,8 +25,14 @@
 //   char username[20]  (offset 0)
 //   char password[20]  (offset 20)
 //
-// Verant key (from EQClassic LS/Login/EQCrypto.cpp, neorab's comment):
+// Verant key, as the client derives it (eqmain.dll dll_main 0x1001c030 runs
+// des_string_to_key 0x10031340 on the string at 0x10048268; recomputed from
+// that string, it gives):
 //   13 D9 13 6D D0 34 15 FB
+// The client encrypts the block in CBC mode with this key as both key and IV
+// (eqmain.dll 0x100312e0, called from the login sender 0x100217e0).  That
+// sender talks to the LOGIN server; see LoginInfo_Struct in trilogy_structs.h
+// for what the client sends world instead.
 //
 // The EQStream session handshake (OP_SessionRequest / OP_SessionResponse /
 // ACK/NAK sequence) is identical to all other EQEmu client versions; no

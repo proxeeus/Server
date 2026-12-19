@@ -31,8 +31,8 @@
 class TrilogyZonePointsRepository: public BaseTrilogyZonePointsRepository {
 public:
 
-	// Zoneline lookup by source zone shortname. Matches the EQClassic loader
-	// query pattern (loadZoneLines in EQClassic/Common/Source/database.cpp).
+	// Zoneline lookup by source zone shortname: one server-side query per zone
+	// at load time (the client has no part in it).
 	// Returns every row where zone = <shortname>. Called once at zone
 	// initialization from ZoneDatabase::LoadTrilogyZonePoints.
 	static std::vector<TrilogyZonePoints> GetByZone(Database& db, const std::string &zone_shortname)
@@ -45,13 +45,12 @@ public:
 
 	// Paired-destination lookup for plane-crossing modes.
 	//
-	// EQClassic's runtime path issues per-fire DB queries against the paired
-	// line (getTargetZoneCenter/Max/Min at
-	// EQClassic/Common/Source/database.cpp:1380-1470). We do it once at
-	// zone-load time and cache the three floats on the source
-	// TrilogyZoneLineNode (see zone.h dest_CenterPoint/dest_MaxVert/dest_MinVert).
+	// The fire path needs the paired line's CenterPoint/MaxVert/MinVert. Rather
+	// than query the DB on every fire, we do it once at zone-load time and
+	// cache the three floats on the source TrilogyZoneLineNode (see zone.h
+	// dest_CenterPoint/dest_MaxVert/dest_MinVert). Server-side design choice.
 	//
-	// Semantic mirror of EQClassic's query: the paired row is in the
+	// The query: the paired row is in the
 	// destination zone (zone=<dest>), points BACK to us (target_zone=<source>),
 	// carries our own line's id in its ToZoneID field, and is a plane-crossing
 	// entry (UseNewZoning >= 1). Returns empty if no match, in which case the

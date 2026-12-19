@@ -307,10 +307,10 @@ void Client::Handle_OP_ZoneChange(const EQApplicationPacket *app) {
 			ignore_restrictions = 1;	//can always get to our bind point? seems exploitable
 			break;
 		case ZoneSolicited: //we told the client to zone somewhere, so we know where they are going.
-			// EQClassic-parity Trilogy path (Phase 2): if the fire came from
+			// Trilogy zone-line table path (Phase 2): if the fire came from
 			// TrilogyClient::CheckTrilogyZoneLines, the destination is already
-			// final (computed via EQClassic's keepX/Y/Z + CenterPoint/MinVert/
-			// MaxVert rules against the imported trilogy_zone_points data).
+			// final (computed server-side via the table's keepX/Y/Z + CenterPoint/
+			// MinVert/MaxVert rules against the imported trilogy_zone_points data).
 			// Use m_ZoneSummonLocation verbatim — no wildcard/delta/anti-bounce
 			// math. Clear the flag so subsequent solicited zones (spells,
 			// #zone, death rez) don't inadvertently reuse this branch.

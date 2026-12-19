@@ -8,8 +8,8 @@
 -- four requests (0x0821 list, 0x0921 read, 0x0c21 post, 0x0d21 erase).  See the
 -- opcode block for ZN_OP_MBRetrieveMessages in zone/trilogy_zone.cpp.
 --
--- One table for the whole server, as in EQClassic's mb_messages: every board in
--- every zone shows the same posts.  `id` is global rather than EQClassic's
+-- One table for the whole server (a server-side choice): every board in
+-- every zone shows the same posts.  `id` is global rather than a
 -- per-category MAX(id)+1 (that read-then-insert races between zone processes);
 -- the client only ever echoes it back, so nothing depends on it being small.
 --

@@ -52,10 +52,11 @@ typedef int SOCKET;
 #include "world_server.h"
 
 // Verant/Trilogy DES key: same value used as both key and IV.
-// Source: EQClassic/LS/Login/EQCrypto.cpp
-//   DES_cblock verant_key = { 19, 217, 19, 109, 208, 52, 21, 251 };
-//   DES_cblock verant_iv  = verant_key; (initialized identically)
-//   DES_ncbc_encrypt(..., &key_schedule, &verant_iv, enc);
+// Client (eqmain.dll): 0x1001c030 derives the key with des_string_to_key
+// (0x10031340) from the string "Np(z02GIwMJD%K:[d#Y" at 0x10048268, giving
+//   { 19, 217, 19, 109, 208, 52, 21, 251 }  (0x13 D9 13 6D D0 34 15 FB)
+// and 0x100312e0 encrypts the 40-byte login block in CBC mode with that key
+// as both key schedule and IV (called from the LoginInfo sender 0x100217e0).
 #ifdef EQEMU_USE_OPENSSL
 #  include <openssl/des.h>
 #endif
@@ -100,10 +101,11 @@ extern LoginServer server;
 
 // LS opcode constants (host byte order; written to wire as htons)
 static constexpr uint16_t LS_OP_LoginInfo           = 0x0100;
-// Login-screen fatal error (a.k.a. OP_ClientError in EQMacEmuTrilogy,
-// OP_FatalError in EQClassic). Payload is a single null-terminated string
-// that the v29c client renders on the login screen as a dialog, after which
-// the client self-disconnects. Must be sent INSTEAD of LS_OP_SessionId when
+// Login-screen fatal error (client opcode 2). Payload is a single
+// null-terminated string: eqmain.dll's login receive 0x10021c20 case 2 copies
+// it, 0x1001a210 shows it in a dialog (0x10001ff0) and the login loop stays on
+// the login screen; the next Connect click closes the old LS connection
+// (0x100216f0) and logs in again. Must be sent INSTEAD of LS_OP_SessionId when
 // authentication fails, so the user is stopped at the login screen rather
 // than progressing to server-select with a bogus "ls#0" session id.
 static constexpr uint16_t LS_OP_FatalError          = 0x0200;
@@ -380,9 +382,9 @@ void TrilogyLoginServer::OnOpcode(int sock, uint32_t ip, uint16_t port_ne,
 		// Authentication MUST be resolved here at the login screen. Until 2026-06-11
 		// the failure path fell through and sent LS_OP_SessionId with "ls#0", which
 		// let the client advance to server-select and only fail later when contacting
-		// world. The Trilogy client (and EQClassic / EQMacEmuTrilogy reference impls)
-		// instead expect an LS_OP_FatalError 0x0200 packet with a plain text message
-		// — it pops a dialog on the login screen and the client self-disconnects, so
+		// world. The Trilogy client instead expects an LS_OP_FatalError 0x0200 packet
+		// with a plain text message — eqmain.dll 0x10021c20 case 2 / 0x1001a210 pop
+		// it in a dialog on the login screen and wait for the next Connect click, so
 		// the user can re-enter credentials without leaving the login UI.
 
 		const char* auth_failure_msg = nullptr; // non-null = send fatal error and stop
@@ -506,9 +508,10 @@ void TrilogyLoginServer::OnOpcode(int sock, uint32_t ip, uint16_t port_ne,
 		//
 		// v29c sends LS_OP_SessionKey itself when the user clicks a server in
 		// the server-select UI (also observed in LS logs from the initial
-		// manual-click login).  Letting the client drive the handshake matches
-		// what EQClassic's LS does (see LS/Login/client.cpp case OP_ServerList,
-		// which only sends the server list and does no auto-push).
+		// manual-click login).  eqmain.dll's server-select loop 0x1001e460 sends
+		// LS_OP_RequestServerStatus on the click (0x10023bb0) and, on the
+		// LS_OP_SendServerStatus reply, LS_OP_SessionKey (0x10023b60), so the
+		// client drives the handshake: answer LS_OP_ServerList with the list only.
 		auto list = BuildServerList();
 		SendApp(sock, ip, port_ne, s, LS_OP_ServerList,
 		        list.data(), static_cast<uint32_t>(list.size()));
