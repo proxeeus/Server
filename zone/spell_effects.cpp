@@ -16,6 +16,7 @@
 	Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
 */
 
+#include <algorithm>
 #include "../common/eqemu_logsys.h"
 #include "../common/bodytypes.h"
 #include "../common/classes.h"
@@ -2317,6 +2318,8 @@ bool Mob::SpellEffect(Mob* caster, uint16 spell_id, float partial, int level_ove
 				{
 					char pet_name[64];
 					snprintf(pet_name, sizeof(pet_name), "%s`s_pet", caster->GetCleanName());
+					// '_', not ' ': CleanMobName drops spaces (see MakePet).
+					std::replace(pet_name, pet_name + strlen(pet_name), ' ', '_');
 					caster->TemporaryPets(spell_id, this, pet_name);
 				}
 				else
