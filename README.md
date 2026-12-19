@@ -64,7 +64,6 @@ Note: this is still very much a **work in progress**, there will be bugs and stu
 
 **Where to read more**
  - [CLAUDE.md](CLAUDE.md) — architectural overview, the client-patch layer, the EQNetwork session layer, and the current list of Trilogy gotchas.
- - [trilogy_plan.md](trilogy_plan.md) — original field-by-field struct/opcode reference and protocol-difference table.
 
 **Companion repositories (this fork)**
  - [proxeeus/VisualEQ](https://github.com/proxeeus/VisualEQ) — work-in-progress 3D zone editor for spawns, zonelines, grids, etc.
@@ -74,7 +73,7 @@ Note: this is still very much a **work in progress**, there will be bugs and stu
  - [proxeeus/eqemu_db](https://github.com/proxeeus/eqemu_db) — the associated database.
 
 **Credits / references**
- - [EQClassic](https://github.com/EQClassic) — authoritative reference for opcodes, struct layouts, and the DES login key.
+ - The decompiled EverQuest Trilogy client (`eqgame.exe`, August 2001) — the reference for opcodes, struct layouts and client behaviour.
  - The upstream [EQEmu](https://github.com/EQEmu/Server) project, on top of which all of this is built.
 
 ## Bug Reports <img src="http://i.imgur.com/daf1Vjw.png" height="20">

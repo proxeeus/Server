@@ -84,8 +84,8 @@ things working together:
 
 ### 1. The patch translation layer (`common/patches/trilogy*`)
 Standard EQEmu patch (see table above) handling struct/opcode translation where the normal
-`EQStream` path is used (primarily the early stages). Key reference: `trilogy_plan.md` at repo
-root documents the original field-by-field struct mapping and opcode table.
+`EQStream` path is used (primarily the early stages). The reference for every struct and opcode is
+the decompiled client (see [Reference material](#reference-material)).
 
 ### 2. A bespoke EQNetwork session layer (the bulk of the runtime work)
 The Trilogy client's low-level UDP protocol differs enough that it is **not** run through the
@@ -127,8 +127,9 @@ client opcodes it's waiting for at each step (`OP_SetDataRate 0xe821` → `OP_Zo
 These cost real debugging time. Verify the referenced symbol still exists before relying on it.
 
 - **Opcodes are little-endian wire values** written as `0xNN20` (e.g. `OP_WearChange=0x9220`,
-  `OP_ClientUpdate=0xf320`, `OP_ChannelMessage=0x0721`). The canonical map is in `trilogy_plan.md`
-  and `common/patches/trilogy_ops.h` / `patch_trilogy.conf`.
+  `OP_ClientUpdate=0xf320`, `OP_ChannelMessage=0x0721`). In the decompiled client the same opcode is
+  the byte-swapped constant (`0x9220` here is `0x2092` there). The server's map is in
+  `common/patches/trilogy_ops.h` / `patch_trilogy.conf` and the `ZN_OP_*` constants in `zone/trilogy_zone.cpp`.
 - **`TrilogyStream` is always ESTABLISHED** → camp/logout cannot be detected in `Client::Process`;
   it must be handled in `TrilogyZoneServer` (OP_Camp `0x0722`, ~29s teardown).
 - **`OnRawPacket` pre-inserts the session**, so `is_new` in `OnDatagram` is always false, and
@@ -164,14 +165,18 @@ these findings with file/line specifics — consult it for anything Trilogy-rela
 
 ## Reference material
 
-- **`EQClassic/`** (sibling dir under `c:\eqemu\source`) — a fully working Trilogy-compatible
-  server, the authoritative reference for opcodes, struct layouts, channel numbers, and the DES
-  login key. Key files: `Common/Include/eq_opcodes.h`, `eq_packet_structs.h`, `PlayerProfile.h`,
-  `LS/Login/login_structs.h`, `LS/Login/EQCrypto.*`.
-- **`EQMacEmuTrilogy/`** — another Trilogy-era reference implementation. DO NOT IMPLEMENT WITHOUT ASKING. EQClassic is the default authoritative source.
-- **`trilogy_plan.md`** (repo root) — original implementation plan: struct field maps, opcode
-  table, protocol-difference table, risk register. Historical but still an accurate struct/opcode
-  reference.
+- **The decompiled client** is the only authoritative reference for opcodes, struct layouts,
+  channel numbers, login crypto and client-side formulas. It is `eqgame.exe` (built 21 Aug 2001)
+  decompiled with Ghidra, in the `decomp/` folder of the EverQuest Trilogy install:
+  `out/eqgame.exe.c` (each function starts with `//@ <address>`), `out/eqgame.exe.functions.tsv`,
+  `scripts/fn.py <module> <address>` to print one function, `docs/TECHNICAL.md`. `eqmain.dll` (login
+  and server select) is decompiled alongside it. Cite client addresses (e.g. `0x496743`) in comments.
+  - The zone message dispatcher is `0x496743`; opcodes `0x200f`–`0x2126` go through a byte table at
+    `0x49dca9 + opcode` (read it from `eqgame.exe`).
+  - Everything the client sends goes through `0x4e1c45(conn, opcode, data, len, reliable)`.
+- **EQClassic and EQMacEmu / EQMacEmuTrilogy are retired.** They were stand-ins while the client could
+  not be read. Don't use them as a source, not even for opcode names: where they disagree with the
+  client, the client wins, and older comments that cite them are unverified until checked against it.
 - **`packetsFiltered.txt`** (repo root) — captured packet traces.
 - Database credentials are in eqemu_config.json
 
@@ -186,21 +191,21 @@ these findings with file/line specifics — consult it for anything Trilogy-rela
 - **GPLv3.** Every source file carries the standard EQEmu license header.
 - **Types:** fixed-width (`uint16`, `sint16`, `uint32`) throughout packet/struct code. Wire structs
   are always `#pragma pack(1)`.
-- When changing wire structs, keep them byte-exact against the EQClassic reference and re-check any
+- When changing wire structs, keep them byte-exact against the decompiled client and re-check any
   `static_assert` on struct size — a size change can break stream identification.
 
 
 ## General tips
 - Write Debug/Info logs going to zone/world console when possible via LogInfo, especially when debugging or investigating something.
 - NEVER, EVER assume something cannot be done due to a limitation from the Trilogy client.
-- When missing "context" for Trilogy client implementations (packets contents, hex values etc), add LogInfo logging exactly the data and cross-reference
-it with EQClassic source
+- When missing "context" for Trilogy client implementations (packets contents, hex values etc), read the client's handler for that opcode,
+add LogInfo logging of exactly the data, and cross-reference the two
 = Diagnostic logging is king.
 - Don't give up on implementations by imagining anything about "v29c's internal limits (entity count, animation slots, corpse count over time)"; worst
-case scenario, investigate and propose workarounds. NEVER EVER assume we "reached the limit of what we can do", this client has been implemented in EQClassic. So the client WORKS.
+case scenario, investigate and propose workarounds. NEVER EVER assume we "reached the limit of what we can do": the whole client is decompiled, so read what it actually does.
 - There IS NO SUCH THING AS "We reached the limits of the client, we can't do this." Again, this stuff has been implemented before.
 - There is no "Trilogy client memory leak we can't fix".
-- For Trilogy Client implementation, always remember EQClassic IS the protocol implementation needed by the client.
+- For Trilogy Client implementation, the decompiled client IS the protocol specification.
 
 ## Golden rules
 - Ask, don't assume. If something is unclear, ask before writing a single line. Never make silent assumptions about intent, architecture, or requirements. When running unattended, pick the most reasonable interpretation, proceed, and record the assumption rather than blocking.
@@ -208,7 +213,7 @@ case scenario, investigate and propose workarounds. NEVER EVER assume we "reache
 - Don't touch unrelated code but please do surface bad code or design smells you discover with me so we can address them as a separate issue.
 - Flag uncertainty explicitly. If you're unsure about something, see point 1 above. If it makes sense to do so, conduct a small, localised and low-risk experiment and bring the hypothesis and results to me to discuss. Confidence without certainty causes more damage than admitting a gap.
 - I'm always open to ideas on better ways to do things. Please don't hesitate to suggest a better way, or one that has long lasting impact over a tactical change. (as a few examples)
-- Stop asking for EQClassic packet captures. There are none.
+- Don't ask for packet captures from other emulators. Read the client instead.
 - NEVER EVER suggest "accepting the lesser of two evils" / abandon for the user.
 - Always ASK before thinking a refactor is needed because somehow a new source has been found.
 - Never, EVER run anything else than SELECT queries on the database. Suggest what should manually done if needed.
