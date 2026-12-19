@@ -2599,10 +2599,11 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	// last-cached value and bypass the throttle on transitions.
 	Trilogy::structs::SpawnPositionUpdate_Struct upd{};
 	upd.spawn_id = static_cast<int16_t>(TranslateId(static_cast<uint32_t>(spawn_id)));
-	upd.heading  = static_cast<int8_t>(static_cast<uint8_t>(m->GetHeading() / 2.0f));
-	upd.y_pos    = static_cast<int16_t>(m->GetY());
-	upd.x_pos    = static_cast<int16_t>(m->GetX());
-	upd.z_pos    = static_cast<int16_t>(m->GetZ() * 10.0f);
+	// Nearest, not truncated: see TrilogyZoneServer::ToWireCoord.
+	upd.heading  = TrilogyZoneServer::ToWireHeading(m->GetHeading());
+	upd.y_pos    = TrilogyZoneServer::ToWireCoord(m->GetY());
+	upd.x_pos    = TrilogyZoneServer::ToWireCoord(m->GetX());
+	upd.z_pos    = TrilogyZoneServer::ToWireCoord(m->GetZ() * 10.0f);
 
 	if (m->IsMoving() || p->animation != 0) {
 		upd.anim_type = TrilogyZoneServer::EncodeTrilogyAnim(
@@ -2626,13 +2627,30 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	// v29c keeps extrapolating from the last delta it received, so a jump's
 	// "back to zero" update arriving a throttle interval late would have the
 	// observed player still climbing after they have landed.
+	//
+	// Heading belongs here too (2026-12-19).  MoveToCommand fires this on
+	// the first step of every path leg with the new leg's heading, and the
+	// v29c client walks a spawn along its last heading until told otherwise
+	// (eqgame.exe 0x4e12be).  A new leg starting within 250 ms of the last
+	// send used to be swallowed by the throttle, so the client kept walking
+	// the old line and was snapped sideways onto the new one later.  Two
+	// wire units (~2.8°) keeps a chase's tiny re-paths inside the throttle;
+	// the heartbeat's dead-reckoning gate catches what that leaves.
 	auto cache_it = m_movement_anim_cache.find(static_cast<uint16_t>(spawn_id));
+	auto heading_turned = [&](int8_t prev) {
+		int d = static_cast<int>(static_cast<uint8_t>(upd.heading)) -
+		        static_cast<int>(static_cast<uint8_t>(prev));
+		if (d >  128) d -= 256;
+		if (d < -128) d += 256;
+		return std::abs(d) >= 2;
+	};
 	const bool state_changed =
 		(cache_it == m_movement_anim_cache.end()) ||
 		(cache_it->second.anim != upd.anim_type) ||
 		(cache_it->second.dx   != rel_dx) ||
 		(cache_it->second.dy   != rel_dy) ||
-		(cache_it->second.dz   != rel_dz);
+		(cache_it->second.dz   != rel_dz) ||
+		heading_turned(cache_it->second.heading);
 	if (!state_changed) {
 		auto it = m_mob_update_last.find(spawn_id);
 		if (it != m_mob_update_last.end() && now_ms - it->second < kMinIntervalMs)
@@ -2645,7 +2663,7 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	// patrol NPCs with "run" or running Playerbots with "walk" via its
 	// IsEngaged()-based heuristic.  Cache age-bounded inside the getter.
 	m_movement_anim_cache[static_cast<uint16_t>(spawn_id)] =
-		MovementAnim{ upd.anim_type, now_ms, rel_dx, rel_dy, rel_dz };
+		MovementAnim{ upd.anim_type, now_ms, rel_dx, rel_dy, rel_dz, upd.heading };
 
 	// Velocity hint.  The 2026-06-27 "2× FloatToEQ13" experiment that used
 	// to live here was scaffolding for a scale question the client binary
@@ -2731,6 +2749,12 @@ void TrilogyClient::FlushPendingMobUpdates()
 		// (not yet confirmed in the client); see
 		// [[project-trilogy-unreliable-a120-wire-format]].
 		m_tzs->SendToSession(m_session_key, 0xa120, pkt, plen, /*ack_req=*/false);
+
+		// Tell the heartbeat what the client now has, so its dirty-flag and
+		// dead-reckoning gates measure from this row instead of re-sending
+		// the same position a tick later (a re-snap onto the grid).
+		for (size_t i = 0; i < batch; ++i)
+			m_tzs->NoteMobUpdateSent(m_session_key, &m_pending_mob_updates[off + i]);
 	}
 
 	m_pending_mob_updates.clear();

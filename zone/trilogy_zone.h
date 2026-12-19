@@ -193,6 +193,35 @@ public:
 	static void EncodeTrilogyDelta(void* spawn_position_update,
 	                               int32_t dx, int32_t dy, int32_t dz);
 
+	// ── v29c dead reckoning (eqgame.exe 0x4a3717 + 0x4e12be) ─────────────
+	// Every 0xa120 row SNAPS the spawn to whole-unit x/y (0x4a3717 converts
+	// the int16 straight to float), after which the client moves it on its
+	// own every frame along cos/sin(heading) at the speed it derives from
+	// the anim byte (0x4e12be).  These helpers let the server encode rows
+	// the way the client reads them and predict where the client is
+	// drawing a spawn between rows.  See the implementation banner.
+	static int16_t ToWireCoord(float v);          // nearest whole unit
+	static int8_t  ToWireHeading(float heading);  // EQEmu 0..512 → byte, nearest
+	// True when this mob goes out as spawn type 1 (a plain NPC).  The client
+	// halves the friction of moving type-1 spawns only, so the byte→speed
+	// factor differs from players, bots and Playerbots (type 0).
+	static bool    IsNpcWireType(class Mob* m);
+	// Units per second the client moves a spawn for a given anim byte.
+	static float   ClientDeadReckonSpeed(int8_t anim_type, bool npc_wire_type);
+	// Where the client is drawing a spawn `now_ms`, extrapolated from the
+	// last row it was sent (x/y/heading/anim at sent_ms).
+	static void    PredictClientPosition(int16_t x_pos, int16_t y_pos,
+	                                     int8_t heading, int8_t anim_type,
+	                                     bool npc_wire_type,
+	                                     uint64_t sent_ms, uint64_t now_ms,
+	                                     float& out_x, float& out_y);
+
+	// Record a position row that went to this session from outside
+	// SendMobHeartbeat (TrilogyClient's event-driven A120 flush), so the
+	// heartbeat's dirty-flag and dead-reckoning gates compare against what
+	// the client actually last received.
+	void NoteMobUpdateSent(uint64_t session_key, const void* spawn_position_update);
+
 private:
 	enum ZoneState : uint8_t {
 		CONNECTING1 = 1,  // waiting for OP_SetDataRate (0xe821)

@@ -878,6 +878,9 @@ private:
 		int32_t  dx;
 		int32_t  dy;
 		int32_t  dz;
+		// Last relayed heading byte, so a new path leg (new heading) also
+		// bypasses the throttle; see HandleClientUpdate.
+		int8_t   heading;
 	};
 	std::unordered_map<uint16_t, MovementAnim> m_movement_anim_cache;
 
