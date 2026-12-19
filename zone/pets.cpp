@@ -16,6 +16,7 @@
 	Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
 */
 
+#include <algorithm>
 #include "../common/global_define.h"
 #include "../common/spdat.h"
 #include "../common/strings.h"
@@ -240,6 +241,11 @@ void Mob::MakePoweredPet(uint16 spell_id, const char* pettype, int16 petpower,
 		npc_type->name[25] = '\0';
 		strcat(npc_type->name, "`s_pet");
 	}
+
+	// GetCleanName() above gives "Vun Shatblack", with a real space, and
+	// CleanMobName keeps only letters, '`' and '_' (as a space): the pet
+	// showed as "VunShatblack`s pet". A mob name spells its spaces '_'.
+	std::replace(npc_type->name, npc_type->name + strlen(npc_type->name), ' ', '_');
 
 	RollPetLevel(npc_type, hp_per_level);
 
