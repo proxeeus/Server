@@ -995,6 +995,29 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		m_tzs->SendToSession(m_session_key, 0x8020, fanfare, sizeof(fanfare));
 		break;
 	}
+	case OP_ApplyPoison: {
+		// Handle_OP_ApplyPoison's answer.  Client: 0x496743 compare 0x21ba ->
+		// 0x4955b1, which clears the "applying" state the request set
+		// (+0xe5c, +0x94) and prints "You successfully applied the poison." or
+		// "You failed to apply the poison." from the dword at +4.  Without this
+		// reply the client never learns the result.  The 8-byte layout is the
+		// same both ways ({uint32 slot; uint32 success}); the client doesn't read
+		// the slot, but it goes back in wire numbering, the inverse of
+		// TrilogyWireSlotToEmuSlot (trilogy_zone.cpp).
+		if (app->size < sizeof(::ApplyPoison_Struct)) break;
+		const auto* emu = reinterpret_cast<const ::ApplyPoison_Struct*>(app->pBuffer);
+		const uint32_t s = emu->inventorySlot;
+		uint32_t wire_slot = 0; // cursor (EQEmu 33) is wire 0
+		if (s >= 1 && s <= 20)         wire_slot = s;
+		else if (s >= 22 && s <= 30)   wire_slot = s - 1;
+		else if (s >= 251 && s <= 340) wire_slot = s - 1;
+		const uint32_t out[2] = { wire_slot, emu->success ? 1u : 0u };
+		LogInfo("[Trilogy][Poison] -> OP_ApplyPoison (0xba21) emu_slot={} wire_slot={} success={}",
+		        s, wire_slot, out[1]);
+		m_tzs->SendToSession(m_session_key, 0xba21,
+		                     reinterpret_cast<const uint8_t*>(out), sizeof(out));
+		break;
+	}
 	case OP_Illusion:
 		HandleIllusion(app);
 		break;
@@ -7587,26 +7610,24 @@ void TrilogyClient::HandleOutgoingGroupDisband(const EQApplicationPacket* app)
 // GroupUpdate_Struct lets us pull `membername[0]` whether the source was a
 // per-member event or a roster blob.
 //
-// Wire action codes as this code labels them:
-//   0 = ADD_MEMBER     — "X joins"
-//   1 = NEW_LEADER     — "X is now leader"
-//   3 = REMOVE_MEMBER  — "X leaves"
-//   4 = DISBAND_YOU    — "You leave / group disbanded"
-// CLIENT DISAGREES on 1 and 3.  0x496743 compare 0x4026 → 0x491632 →
-// 0x4a3050 switches on action @224 against its 6-slot roster (profile
-// +0x1078): 0 adds othername (@32), 1 REMOVES othername (0x4a2f7c), 3
-// REPLACES othername with the name @64 (0x4a2ffc), 4 rewrites all six slots
-// from @32, @64, ... @192 (0x4a2fc7), 5 is accepted with no roster change.
-// There is no new-leader action.  The code still sends 1 for MakeLeader (the
-// client drops that member from its roster) and 3 for Leave (works only
-// because @64 is left empty, so the member is replaced by an empty name).
+// Wire action codes: 0x496743 compare 0x4026 → 0x491632 → 0x4a3050 switches
+// on action @224 against its 6-slot roster (profile +0x1078):
+//   0 adds othername (@32)                         — "X has joined the group"
+//   1 REMOVES othername (0x4a2f7c)
+//   3 REPLACES othername with the name @64 (0x4a2ffc); with @64 empty that is
+//     a removal, which is how Leave is sent       — "X has left the group"
+//   4 rewrites all six slots from @32, @64, ... @192 (0x4a2fc7); with only
+//     @32 = yourname the group empties             — "You leave / disbanded"
+//   5 clears the roster and the leader name and prints "You cannot join that
+//     group, it is full" (0x491632).
+// There is no new-leader action (see groupActMakeLeader below).
 //
 // Mapping from EQEmu action → v29c action:
 //   groupActJoin(0)          → 0  (with othername = membername[0])
 //   groupActLeave(1)         → 3  (with othername = membername[0])
 //   groupActDisband(6)       → 4  (with othername = yourname)
 //   groupActUpdate(7)        → 0  (treat as add — refresh trigger)
-//   groupActMakeLeader(8)    → 1  (with othername = leadersname)
+//   groupActMakeLeader(8)    → no packet; a text line names the new leader
 //   groupActInviteInitial(9) → 0  (the group-creation packet to yourself)
 //   groupActAAUpdate(10)     → drop (v29c has no leadership AAs)
 //
@@ -7667,19 +7688,39 @@ void TrilogyClient::HandleOutgoingGroupUpdate(const EQApplicationPacket* app)
 		// but ChangeLeader emits the GroupJoin_Struct path with the new
 		// leader's name in `membername` (offset 68) instead.  Prefer the
 		// roster's leadersname when present, fall back to membername.
+		const char* new_leader = other_member;
 		if (app->size >= sizeof(::GroupUpdate_Struct)) {
 			const char* leadersname =
 			    reinterpret_cast<const char*>(app->pBuffer + 388);
 			if (leadersname[0] != '\0') {
-				CopyTrilogyName(out.othername, sizeof(out.othername), leadersname);
-			} else {
-				CopyTrilogyName(out.othername, sizeof(out.othername), other_member);
+				new_leader = leadersname;
 			}
-		} else {
-			CopyTrilogyName(out.othername, sizeof(out.othername), other_member);
 		}
-		out.action = 1; // NEW_LEADER
-		break;
+
+		// No roster packet.  The client has no "new leader" action: action 1
+		// REMOVES the name (0x4a2f7c), so sending it made every member print
+		// "X has left the group" and dropped X from the window, and on X's own
+		// client emptied the group ("You have been removed from the group",
+		// 0x491632).  The usual trigger is the leader leaving or camping with
+		// two or more members left (Group::DelMember -> ChangeLeader).  The
+		// roster itself doesn't change, so nothing needs to go out on 0x2640.
+		//
+		// The client keeps its own leader name (0x5fe968) and only sets it when
+		// a group forms ("PENDING", 0x491632), when the player accepts an invite
+		// (the inviter, 0x4cb362) or on a follow echo (itself, only if empty or
+		// PENDING, 0x4caec9), so no packet can move it to the new leader.  Say
+		// it in text instead, in the client's own group colour (0x111 = 273).
+		char leader_name[64] = {};
+		CopyTrilogyName(leader_name, sizeof(leader_name), new_leader);
+		if (leader_name[0] == '\0') return;
+
+		const bool is_me = strcasecmp(leader_name, GetName()) == 0;
+		SendSystemLine(273, is_me
+		    ? std::string("You are now the leader of the group.")
+		    : fmt::format("{} is now the leader of the group.", leader_name));
+		LogInfo("[Trilogy][Group] MakeLeader new_leader=[{}] -> text only (no 0x2640 roster packet)",
+		        leader_name);
+		return;
 	}
 	default:
 		LogInfo("[Trilogy][Group] OP_GroupUpdate emu_action={} unmapped, dropping", emu_action);

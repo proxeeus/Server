@@ -1762,8 +1762,8 @@ struct Consider_Struct
 **   4 = load the roster from the six names at +32 (othername, membername[]),
 **   5 = "You cannot join that group, it is full" (roster cleared).
 ** Names are 32-byte NUL-terminated fields.  yourname (+0) is never read.
-** CLIENT DISAGREES: HandleOutgoingGroupUpdate (trilogy_client.cpp) sends
-**   action 1 as NEW_LEADER, which the client applies as "remove that member".
+** There is no new-leader action: HandleOutgoingGroupUpdate (trilogy_client.cpp)
+**   sends no roster packet on a leader change, only a text line.
 */
 struct GroupUpdate_Struct
 {
