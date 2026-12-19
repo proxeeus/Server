@@ -236,10 +236,10 @@ void WorldServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p)
 						client->MessageString(Chat::EchoTell, TOLD_NOT_ONLINE, scm->to);
 					else // normal tell echo "You told Soanso, 'something'"
 							// tell echo doesn't use language, so it looks normal to you even if nobody can understand your tells
-						client->ChannelMessageSend(scm->from, scm->to, scm->chan_num, Language::CommonTongue, Language::MaxValue, scm->message);
+						client->ChannelMessageSend(scm->from, scm->to, scm->chan_num, Language::CommonTongue, Language::MaxValue, "%s", scm->message);
 				}
 				else if (scm->chan_num == ChatChannel_Tell) {
-					client->ChannelMessageSend(scm->from, scm->to, scm->chan_num, scm->language, scm->lang_skill, scm->message);
+					client->ChannelMessageSend(scm->from, scm->to, scm->chan_num, scm->language, scm->lang_skill, "%s", scm->message);
 					if (scm->queued == 0) { // this is not a queued tell
 						// if it's a tell, echo back to acknowledge it and make it show on the sender's client
 						scm->chan_num = ChatChannel_TellEcho;
@@ -249,7 +249,7 @@ void WorldServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p)
 					}
 				}
 				else {
-					client->ChannelMessageSend(scm->from, scm->to, scm->chan_num, scm->language, scm->lang_skill, scm->message);
+					client->ChannelMessageSend(scm->from, scm->to, scm->chan_num, scm->language, scm->lang_skill, "%s", scm->message);
 				}
 			}
 		}
@@ -1655,7 +1655,7 @@ void WorldServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p)
 					if (m.member && strcmp(m.member->GetName(), rmsg->from) != 0) {
 						if (m.group_number == rmsg->gid) {
 							if (m.member->GetFilter(FilterGroupChat) != 0) {
-								m.member->ChannelMessageSend(rmsg->from, m.member->GetName(), ChatChannel_Group, rmsg->language, rmsg->lang_skill, rmsg->message);
+								m.member->ChannelMessageSend(rmsg->from, m.member->GetName(), ChatChannel_Group, rmsg->language, rmsg->lang_skill, "%s", rmsg->message);
 							}
 						}
 					}
@@ -1678,7 +1678,7 @@ void WorldServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p)
 					if (m.member) {
 						if (strcmp(rmsg->from, m.member->GetName()) != 0) {
 							if (!m.is_bot && m.member->GetFilter(FilterGroupChat) != 0) {
-								m.member->ChannelMessageSend(rmsg->from, m.member->GetName(), ChatChannel_Raid, rmsg->language, rmsg->lang_skill, rmsg->message);
+								m.member->ChannelMessageSend(rmsg->from, m.member->GetName(), ChatChannel_Raid, rmsg->language, rmsg->lang_skill, "%s", rmsg->message);
 							}
 						}
 					}

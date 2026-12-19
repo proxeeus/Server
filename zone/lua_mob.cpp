@@ -782,12 +782,12 @@ void Lua_Mob::MessageString(uint32 type, uint32 string_id, uint32 distance) {
 
 void Lua_Mob::Say(const char *message) {
 	Lua_Safe_Call_Void();
-	self->Say(message);
+	self->Say("%s", message);
 }
 
 void Lua_Mob::Say(const char* message, uint8 language_id) {
 	Lua_Safe_Call_Void();
-	entity_list.ChannelMessage(self, ChatChannel_Say, language_id, message); // these run through the client channels and probably shouldn't for NPCs, but oh well
+	entity_list.ChannelMessage(self, ChatChannel_Say, language_id, "%s", message); // these run through the client channels and probably shouldn't for NPCs, but oh well
 }
 
 void Lua_Mob::QuestSay(Lua_Client client, const char *message) {
@@ -855,17 +855,17 @@ void Lua_Mob::QuestSay(Lua_Client client, const char *message, luabind::adl::obj
 
 void Lua_Mob::Shout(const char *message) {
 	Lua_Safe_Call_Void();
-	self->Shout(message);
+	self->Shout("%s", message);
 }
 
 void Lua_Mob::Shout(const char* message, uint8 language_id) {
 	Lua_Safe_Call_Void();
-	entity_list.ChannelMessage(self, ChatChannel_Shout, language_id, message);
+	entity_list.ChannelMessage(self, ChatChannel_Shout, language_id, "%s", message);
 }
 
 void Lua_Mob::Emote(const char *message) {
 	Lua_Safe_Call_Void();
-	self->Emote(message);
+	self->Emote("%s", message);
 }
 
 void Lua_Mob::InterruptSpell() {
