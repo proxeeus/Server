@@ -1257,11 +1257,34 @@ static constexpr uint64_t kDeltaDebugMs      = 1000;   // 1 sec per log line
 // and never collides with a sign-magnitude walk/run.  Bots have their walk/
 // run scaled by 1.7857 (bot.h:226-227); the fudge in the walk comparison
 // absorbs the rounding boundary cleanly without special-casing the class.
+//
+// 2026-12-19: plain NPCs (spawn type 1) no longer use the empirical table
+// below.  Their byte is now derived from the client's own integrator, so the
+// client walks them at the speed the server does — see the dead-reckoning
+// banner after this function.  Server speed is current_speed × 0.58 u/s
+// (MoveToCommand::Process, mob_movement_manager.cpp); the client's is
+// ClientDeadReckonSpeed(byte).  Walk barely changes (18 → 4 either way);
+// run drops from ×12 (50 → 15, 35 u/s on screen against 29 on the server)
+// to 12.  The walk/run cycle still splits correctly: 0x490082 picks the run
+// cycle when the speed (+0x48 = byte × 0.1) exceeds the spawn's walkspeed
+// float (+0xe8, sent as base walk / 40 × 1.5), i.e. when current speed is
+// above 1.5 × base walk, which a walk never is and a run always is.  The
+// type-1 byte is read UNSIGNED by 0x4a3717, so it is never negated.
+// Types 0 (players, bots, Playerbots) keep the old formula: their factor
+// is different and nothing about them was re-checked here.
 int8_t TrilogyZoneServer::EncodeTrilogyAnim(Mob* m, int eqemu_anim)
 {
 	if (!m || eqemu_anim == 0) return 0;
 
 	const int abs_anim = std::abs(eqemu_anim);
+
+	if (IsNpcWireType(m)) {
+		const float server_ups = static_cast<float>(abs_anim) * 0.58f;
+		long b = std::lround(server_ups / ClientDeadReckonSpeed(1, /*npc_wire_type=*/true));
+		if (b < 1)   b = 1;
+		if (b > 127) b = 127;
+		return static_cast<int8_t>(b);
+	}
 	const int walk     = m->GetWalkspeed();
 	const bool is_walk = (walk > 0 && abs_anim <= walk + 1);
 
@@ -1290,6 +1313,122 @@ int8_t TrilogyZoneServer::EncodeTrilogyAnim(Mob* m, int eqemu_anim)
 		if (byte > 127) byte = 127;
 	}
 	return static_cast<int8_t>(eqemu_anim < 0 ? -byte : byte);
+}
+
+// ============================================================
+// v29c dead reckoning — how the client moves another spawn between rows.
+//
+// Receiving a row (0xa120 → 0x491075 → 0x4a3717), per spawn:
+//   +0x34 = (float)int16 @+5   +0x38 = (float)int16 @+7      (whole units)
+//   +0x3c = int16 @+9 × 0.1    +0x40 heading = byte @+3 × 2  (0..512)
+//   +0x48 speed = byte @+2 × 0.1 (unsigned for type 1, signed otherwise)
+//   +0x4c/+0x50/+0x54 velocity = the 11/11/10 delta word × 0.0625
+// i.e. the spawn is SNAPPED to the row, velocity reset to the delta.
+//
+// Every frame (0x4e12be, called from the main loop for each spawn updated
+// in the last 12 s), with dt = elapsed ms × 0.02 (ds:0x535130, clamp 3.0):
+//   heading += dt × delta_heading
+//   v = F·v + A·speed·(cos h, sin h)    t3dFloatFastCosine → +0x34 (wire y)
+//                                       t3dFloatFastSine   → +0x38 (wire x)
+//   pos += dt·v
+// with A = 0.8, F = 0.625 on the ground (zone defaults ds:0x6b6410 and
+// ds:0x6b640c, copied into the actor at 0x4bcde8; the no-gravity branch
+// uses the same 0.8 / 0.625), and F halved for a MOVING type-1 spawn.
+// Steady state |v| = A·speed / (1 − F) per dt unit, 20 dt units a second:
+//   type 1: 20 × 0.8 × 0.1 / (1 − 0.3125) = 2.327 u/s per anim unit
+//   type 0: 20 × 0.8 × 0.1 / (1 − 0.625)  = 4.267 u/s per anim unit
+// The friction converges within a few frames, so this rate is the same at
+// any frame rate.  It matches the EQEmu heading convention exactly:
+// CalculateHeadingAngleBetweenPositions puts 0 at +y and 128 at +x, so
+// a server NPC moves along (sin h, cos h) in (x, y), as the client does.
+//
+// Consequence for the server: once a moving NPC's row has gone out, the
+// client already draws it walking the right line at the right speed.  Any
+// further row only re-snaps it onto the whole-unit grid — up to 0.7 units
+// sideways on a diagonal — and resets its velocity.  At the heartbeat's
+// 100 ms per-mob cap that was the "left-right-left-right" sidestep on
+// patrolling NPCs.  SendMobHeartbeat now uses PredictClientPosition to send
+// a moving NPC only when the client's picture has actually drifted.
+// ============================================================
+int16_t TrilogyZoneServer::ToWireCoord(float v)
+{
+	// Nearest, not truncation: static_cast rounds toward zero, which
+	// gives every snap a one-sided error of up to a whole unit and a
+	// two-unit-wide cell around 0.
+	long r = std::lround(v);
+	if (r > INT16_MAX) r = INT16_MAX;
+	if (r < INT16_MIN) r = INT16_MIN;
+	return static_cast<int16_t>(r);
+}
+
+int8_t TrilogyZoneServer::ToWireHeading(float heading)
+{
+	// 0x4a3717: heading = byte × 2.  Nearest instead of truncation removes
+	// a constant ~0.7° bias in the direction the client walks the spawn.
+	// 512/2 = 256 wraps to 0.
+	const long b = std::lround(heading / 2.0f);
+	return static_cast<int8_t>(static_cast<uint8_t>(b & 0xff));
+}
+
+bool TrilogyZoneServer::IsNpcWireType(Mob* m)
+{
+	// Mirrors the spawn builders: Playerbot NPCs go out as type 0
+	// (trilogy_zone.cpp sp.NPC), bots and clients are not NPCs at all
+	// (Bot::IsNPC() is false).
+	if (!m || !m->IsNPC()) return false;
+	return m->CastToNPC()->GetNPCTypeID() !=
+	       static_cast<uint32_t>(RuleI(PlayerBots, PlayerBotId));
+}
+
+float TrilogyZoneServer::ClientDeadReckonSpeed(int8_t anim_type, bool npc_wire_type)
+{
+	static constexpr float kDtPerSec = 1000.0f * 0.02f; // ds:0x535130
+	static constexpr float kAccel    = 0.8f;            // ds:0x6b6410
+	static constexpr float kFriction = 0.625f;          // ds:0x6b640c
+	static constexpr float kAnimToSp = 0.1f;            // ds:0x5352ec
+	const float f     = npc_wire_type ? kFriction * 0.5f : kFriction;
+	const float speed = npc_wire_type
+	                        ? static_cast<float>(static_cast<uint8_t>(anim_type))
+	                        : static_cast<float>(anim_type);
+	return kDtPerSec * kAccel * kAnimToSp * speed / (1.0f - f);
+}
+
+void TrilogyZoneServer::PredictClientPosition(int16_t x_pos, int16_t y_pos,
+                                              int8_t heading, int8_t anim_type,
+                                              bool npc_wire_type,
+                                              uint64_t sent_ms, uint64_t now_ms,
+                                              float& out_x, float& out_y)
+{
+	out_x = static_cast<float>(x_pos);
+	out_y = static_cast<float>(y_pos);
+	if (anim_type == 0 || now_ms <= sent_ms) return;
+	// The client stops stepping a spawn that has had no row for 12 s
+	// (main loop, 0x2ee1 test); the heartbeat never lets it get that old.
+	const float secs = static_cast<float>(std::min<uint64_t>(now_ms - sent_ms, 12000)) / 1000.0f;
+	const float dist = ClientDeadReckonSpeed(anim_type, npc_wire_type) * secs;
+	const float h    = static_cast<float>(static_cast<uint8_t>(heading)) * 2.0f
+	                   * (2.0f * 3.14159265f / 512.0f);
+	out_x += std::sin(h) * dist;
+	out_y += std::cos(h) * dist;
+}
+
+void TrilogyZoneServer::NoteMobUpdateSent(uint64_t session_key, const void* spawn_position_update)
+{
+	auto it = m_sessions.find(session_key);
+	if (it == m_sessions.end() || !spawn_position_update) return;
+	const auto* upd =
+		static_cast<const Trilogy::structs::SpawnPositionUpdate_Struct*>(spawn_position_update);
+	auto& lb = it->second.last_broadcast[static_cast<uint16_t>(upd->spawn_id)];
+	lb.x_pos         = upd->x_pos;
+	lb.y_pos         = upd->y_pos;
+	lb.z_pos         = upd->z_pos;
+	lb.heading       = upd->heading;
+	lb.anim_type     = upd->anim_type;
+	lb.delta_heading = upd->delta_heading;
+	std::memcpy(&lb.delta_bits, reinterpret_cast<const uint8_t*>(upd) + 11, 4);
+	lb.sent_ms = static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 // ============================================================
@@ -3532,12 +3671,23 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				                 : s.last_broadcast.end();
 				int cur_wire_x_tgt = 0, cur_wire_y_tgt = 0;
 				if (tgt_mob) {
-					cur_wire_x_tgt = static_cast<int16_t>(tgt_mob->GetX());
-					cur_wire_y_tgt = static_cast<int16_t>(tgt_mob->GetY());
+					cur_wire_x_tgt = ToWireCoord(tgt_mob->GetX());
+					cur_wire_y_tgt = ToWireCoord(tgt_mob->GetY());
 				}
 				if (lb_it_tgt != s.last_broadcast.end()) {
-					client_last_x = lb_it_tgt->second.x_pos;
-					client_last_y = lb_it_tgt->second.y_pos;
+					// Measured against where the client is drawing the target:
+					// a moving type-1 NPC is dead-reckoned from its last row
+					// (see PredictClientPosition), so the row itself would read
+					// as drift on every walking guard clicked.
+					const auto& lbt = lb_it_tgt->second;
+					const bool tgt_npc_wire = IsNpcWireType(tgt_mob);
+					float shown_x, shown_y;
+					PredictClientPosition(lbt.x_pos, lbt.y_pos, lbt.heading,
+					                      tgt_npc_wire ? lbt.anim_type : static_cast<int8_t>(0),
+					                      tgt_npc_wire, lbt.sent_ms, now_ms_tgt,
+					                      shown_x, shown_y);
+					client_last_x = static_cast<int>(std::lround(shown_x));
+					client_last_y = static_cast<int>(std::lround(shown_y));
 					const int gx = cur_wire_x_tgt - client_last_x;
 					const int gy = cur_wire_y_tgt - client_last_y;
 					client_gap = static_cast<int>(std::sqrt(
@@ -3568,11 +3718,10 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				    client_gap >= kJitRefreshThresholdUnits) {
 					Trilogy::structs::SpawnPositionUpdate_Struct upd{};
 					upd.spawn_id = static_cast<int16_t>(tgt32);
-					upd.heading  = static_cast<int8_t>(
-						static_cast<uint8_t>(tgt_mob->GetHeading() / 2.0f));
-					upd.y_pos    = static_cast<int16_t>(tgt_mob->GetY());
-					upd.x_pos    = static_cast<int16_t>(tgt_mob->GetX());
-					upd.z_pos    = static_cast<int16_t>(tgt_mob->GetZ() * 10.0f);
+					upd.heading  = ToWireHeading(tgt_mob->GetHeading());
+					upd.y_pos    = ToWireCoord(tgt_mob->GetY());
+					upd.x_pos    = ToWireCoord(tgt_mob->GetX());
+					upd.z_pos    = ToWireCoord(tgt_mob->GetZ() * 10.0f);
 					if (tgt_mob->IsMoving()) {
 						const int eqemu_speed = tgt_mob->IsEngaged()
 						                            ? tgt_mob->GetRunspeed()
@@ -16126,10 +16275,10 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		float ny = npc->GetY();
 
 		upd->spawn_id = static_cast<int16_t>(npc->GetID());
-		upd->heading  = static_cast<int8_t>(static_cast<uint8_t>(npc->GetHeading() / 2.0f));
-		upd->y_pos    = static_cast<int16_t>(ny);
-		upd->x_pos    = static_cast<int16_t>(nx);
-		upd->z_pos    = static_cast<int16_t>(npc->GetZ() * 10.0f);
+		upd->heading  = ToWireHeading(npc->GetHeading());
+		upd->y_pos    = ToWireCoord(ny);
+		upd->x_pos    = ToWireCoord(nx);
+		upd->z_pos    = ToWireCoord(npc->GetZ() * 10.0f);
 		// delta_heading stays 0 — see ComputeTrilogyDeltaHeading comment for
 		// the v29c spin-stun semantics (it's NOT a smoothing hint).
 
@@ -16149,9 +16298,15 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		//      Engaged NPC → run (EQEmu AI uses Mob::RunTo for pursuit), idle
 		//      NPC → walk (Mob::WalkTo for roaming/patrolling).
 		if (npc->IsMoving()) {
+			// 6 s, not the 1.5 s default: MoveToCommand re-sends a moving
+			// mob's speed every 5 s, so the cached byte stays the
+			// authoritative one for the whole leg.  At 1.5 s a RunTo mob that
+			// is not engaged fell back to the walk byte below mid-leg, and the
+			// byte flapping between two speeds is a re-snap every time.
 			int8_t cached = s.trilogy_client
 			                    ? s.trilogy_client->GetRecentMovementAnim(
-			                          static_cast<uint16_t>(npc->GetID()), now_ms)
+			                          static_cast<uint16_t>(npc->GetID()), now_ms,
+			                          /*max_age_ms=*/6000)
 			                    : static_cast<int8_t>(0);
 			// Speed selection for both anim byte and wire velocity delta.
 			// Priority: fleeing/feared → GetFearSpeed() (HP-ratio scaled at
@@ -16260,6 +16415,46 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 					        static_cast<int>(upd->anim_type),
 					        dx_wire, dy_wire,
 					        kVelocityWireScale);
+				}
+			}
+		}
+
+		// Dead-reckoning gate (2026-12-19).  A moving NPC whose last row the
+		// client is still extrapolating correctly is NOT re-sent: the client
+		// already draws it on the right line at the right speed, and a new row
+		// can only re-snap it onto the whole-unit grid (up to 0.7 units
+		// sideways on a diagonal) and zero its velocity — the jittery
+		// sidestep patrolling NPCs showed while this ran at 100 ms per mob.
+		// See the dead-reckoning banner after EncodeTrilogyAnim for the
+		// client side.  A row still goes out when the heading, the speed, the
+		// deltas or the height changed, when the predicted position is more
+		// than kDeadReckonTolXY off, or at the 5 s staleness refresh.
+		// Type-0 spawns (Playerbots) keep the old behaviour: their byte uses
+		// the legacy table and the prediction would not hold for them.
+		static constexpr float kDeadReckonTolXY = 2.0f;
+		// Wire z is ×10.  The client grounds NPCs itself (actor +0x88 = 1 by
+		// default, 0x4bcde8), so only a real height change needs a row.
+		static constexpr int   kDeadReckonTolZ  = 50;
+		if (!is_playerbot && npc->IsMoving() && !npc->turning && upd->anim_type != 0) {
+			const auto lb = s.last_broadcast.find(static_cast<uint16_t>(upd->spawn_id));
+			if (lb != s.last_broadcast.end()) {
+				const auto& last = lb->second;
+				uint32_t bits;
+				std::memcpy(&bits, reinterpret_cast<const uint8_t*>(upd) + 11, 4);
+				if (last.anim_type == upd->anim_type &&
+				    last.heading == upd->heading &&
+				    last.delta_heading == upd->delta_heading &&
+				    last.delta_bits == bits &&
+				    now_ms - last.sent_ms < STALENESS_REFRESH_MS &&
+				    std::abs(static_cast<int>(last.z_pos) - static_cast<int>(upd->z_pos)) <= kDeadReckonTolZ) {
+					float px, py;
+					PredictClientPosition(last.x_pos, last.y_pos, last.heading,
+					                      last.anim_type, /*npc_wire_type=*/true,
+					                      last.sent_ms, now_ms, px, py);
+					const float ex = px - nx;
+					const float ey = py - ny;
+					if (ex * ex + ey * ey <= kDeadReckonTolXY * kDeadReckonTolXY)
+						continue;
 				}
 			}
 		}
@@ -16626,10 +16821,20 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 			if (lb_it == s.last_broadcast.end()) continue;
 			auto& last = lb_it->second;
 
-			int cur_wire_x = static_cast<int16_t>(m->GetX());
-			int cur_wire_y = static_cast<int16_t>(m->GetY());
-			int gap_x = cur_wire_x - static_cast<int>(last.x_pos);
-			int gap_y = cur_wire_y - static_cast<int>(last.y_pos);
+			int cur_wire_x = ToWireCoord(m->GetX());
+			int cur_wire_y = ToWireCoord(m->GetY());
+			// Gap to where the client is DRAWING the mob, not to the last row:
+			// a moving NPC is dead-reckoned between rows (and the heartbeat now
+			// deliberately sends few of them), so the last row alone would read
+			// as a desync on every straight walk.  Type-1 NPCs only — that is
+			// the spawn type the prediction was derived for.
+			float shown_x, shown_y;
+			PredictClientPosition(last.x_pos, last.y_pos, last.heading,
+			                      IsNpcWireType(m) ? last.anim_type : static_cast<int8_t>(0),
+			                      IsNpcWireType(m), last.sent_ms, now_ms,
+			                      shown_x, shown_y);
+			int gap_x = cur_wire_x - static_cast<int>(std::lround(shown_x));
+			int gap_y = cur_wire_y - static_cast<int>(std::lround(shown_y));
 			int gap_sq = gap_x * gap_x + gap_y * gap_y;
 			if (gap_sq <= kDesyncGapXY * kDesyncGapXY) continue;
 
@@ -16651,11 +16856,10 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 			    gap_sq >= kDriftRefreshThresholdUnits * kDriftRefreshThresholdUnits) {
 				Trilogy::structs::SpawnPositionUpdate_Struct upd{};
 				upd.spawn_id  = static_cast<int16_t>(spawn_id);
-				upd.heading   = static_cast<int8_t>(
-					static_cast<uint8_t>(m->GetHeading() / 2.0f));
-				upd.y_pos     = static_cast<int16_t>(m->GetY());
-				upd.x_pos     = static_cast<int16_t>(m->GetX());
-				upd.z_pos     = static_cast<int16_t>(m->GetZ() * 10.0f);
+				upd.heading   = ToWireHeading(m->GetHeading());
+				upd.y_pos     = ToWireCoord(m->GetY());
+				upd.x_pos     = ToWireCoord(m->GetX());
+				upd.z_pos     = ToWireCoord(m->GetZ() * 10.0f);
 				if (m->IsMoving()) {
 					const int eqemu_speed = m->IsEngaged()
 					                            ? m->GetRunspeed()
