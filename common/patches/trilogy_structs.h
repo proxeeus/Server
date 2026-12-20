@@ -76,7 +76,8 @@ static const uint32 NPC_MAX_NAME_LENGTH  = 30;
 // at 424 and pushup at 428), but only ids 3..2010 are populated --
 // 2010 is "Gathering of the Mind", and every record from 2011 to 2999 is all
 // zeroes.  227 records below 2011 are all zeroes too (CLIENT_EMPTY_SPELL_IDS
-// below).  Verified by reading the file directly, not inferred.
+// below).  Verified by reading the file directly, not inferred.  The patched
+// file players install fills some of those slots (CLIENT_ADDED_SPELL_IDS).
 //
 // Indexing a blank record is safe (no crash, it is inside the array) but it is
 // not harmless: the client renders a spell with no name, no message and no
@@ -92,8 +93,8 @@ static const uint32 NPC_MAX_NAME_LENGTH  = 30;
 // the melee/no-spell sentinel instead of a blank-record lookup.
 static const uint32 CLIENT_SPELL_COUNT   = 2011;
 
-// The records below CLIENT_SPELL_COUNT that are all zeroes in the shipped
-// spdat.eff: 1 and 2, then the later spells Sony had already numbered but not
+// The records below CLIENT_SPELL_COUNT that are all zeroes in the spdat.eff
+// players have (the 2001 file, minus what the patched file fills): 1 and 2, then the later spells Sony had already numbered but not
 // shipped (523 Tail Lashings, 1023-1079 the Plane of Storms set, and so on).
 // The client indexes them like any other id and gets the same blank record as
 // for 2011+, so they need the same treatment.  Sorted ascending; generated from
@@ -112,19 +113,38 @@ static const uint16 CLIENT_EMPTY_SPELL_IDS[] = {
 	1153, 1154, 1155, 1156, 1157, 1158, 1159, 1160, 1161, 1162, 1163, 1164, 1165, 1166, 1167, 1168, 1169, 1170,
 	1171, 1172, 1173, 1174, 1175, 1176, 1177, 1178, 1179, 1180, 1181, 1182, 1183, 1184, 1185, 1186, 1187, 1188,
 	1189, 1190, 1191, 1192, 1193, 1194, 1195, 1196, 1197, 1198, 1221, 1222, 1223, 1224, 1225, 1226, 1227, 1228,
-	1229, 1230, 1231, 1232, 1233, 1234, 1235, 1236, 1237, 1238, 1239, 1248, 1249, 1250, 1384, 1387, 1388, 1389,
-	1390, 1391, 1392, 1393, 1394, 1395, 1396
+	1229, 1230, 1231, 1232, 1233, 1234, 1235, 1236, 1237, 1238, 1239, 1248, 1249, 1250, 1384, 1387, 1390, 1391,
+	1394, 1396
+};
+
+// Records the patched spdat.eff fills on top of the August 2001 file.  The
+// client builds a spell only from its own file, so spells Verant added in the
+// autumn 2001 patches (the Chardok revamp's 2018 Aegis of Bathezid and so on)
+// need their record written into an empty slot, the way that patch did.
+// eqemu-docker tools/spdat builds the file from spells_new; this list must match
+// the one players have: spdat.eff.patched-2026-12-20, sha256 f93b78cb...54deb7,
+// which fills 1388, 1389, 1392, 1393 and 1395 (taken out of the list above)
+// and the ids below past the 2001 file's last record.  A player still on the
+// 2001 file gets the blank-record rendering for these, which is safe (above).
+static const uint16 CLIENT_ADDED_SPELL_IDS[] = {
+	2011, 2012, 2013, 2018, 2881
 };
 
 // True when v29c has no record for this spell id, so it can only render it
 // blank: no name, message, icon, visual or client-side push.  0 is not a spell
 // and is left alone (callers already treat it as "none"); 0xFFFF and anything
-// past CLIENT_SPELL_COUNT count as lacking.  Use this, not a comparison with
-// CLIENT_SPELL_COUNT, wherever a spell id is about to reach the client.
+// past CLIENT_SPELL_COUNT that the patched file does not add count as lacking.
+// Use this, not a comparison with CLIENT_SPELL_COUNT, wherever a spell id is
+// about to reach the client.
 inline bool ClientLacksSpell(uint32 spell_id)
 {
 	if (spell_id == 0) return false;
-	if (spell_id >= CLIENT_SPELL_COUNT) return true;
+	if (spell_id >= CLIENT_SPELL_COUNT) {
+		if (spell_id > 0xFFFF) return true;
+		const uint16* first = CLIENT_ADDED_SPELL_IDS;
+		const uint16* last  = first + sizeof(CLIENT_ADDED_SPELL_IDS) / sizeof(CLIENT_ADDED_SPELL_IDS[0]);
+		return !std::binary_search(first, last, static_cast<uint16>(spell_id));
+	}
 	const uint16* first = CLIENT_EMPTY_SPELL_IDS;
 	const uint16* last  = first + sizeof(CLIENT_EMPTY_SPELL_IDS) / sizeof(CLIENT_EMPTY_SPELL_IDS[0]);
 	return std::binary_search(first, last, static_cast<uint16>(spell_id));
