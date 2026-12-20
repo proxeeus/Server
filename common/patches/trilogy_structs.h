@@ -121,13 +121,16 @@ static const uint16 CLIENT_EMPTY_SPELL_IDS[] = {
 // client builds a spell only from its own file, so spells Verant added in the
 // autumn 2001 patches (the Chardok revamp's 2018 Aegis of Bathezid and so on)
 // need their record written into an empty slot, the way that patch did.
-// eqemu-docker tools/spdat builds the file from spells_new; this list must match
-// the one players have: spdat.eff.patched-2026-12-20, sha256 f93b78cb...54deb7,
-// which fills 1388, 1389, 1392, 1393 and 1395 (taken out of the list above)
-// and the ids below past the 2001 file's last record.  A player still on the
-// 2001 file gets the blank-record rendering for these, which is safe (above).
+// eqemu-docker's `./eqctl patch-client` builds the file from the player's own
+// copy and spells_new; this list must match PATCH_SPELLS in its
+// tools/spdat/spdat.py.  The file it makes now (sha256 fa4de844...17c2) fills
+// 1388, 1389, 1392, 1393 and 1395 (taken out of the list above) and the ids
+// below past the 2001 file's last record: the late-2001 item clicks, then the
+// era spell scrolls (Velious ports, Conglaciation of Bone, Dementing Visions,
+// Abduction of Strength).  A player still on the 2001 file gets the
+// blank-record rendering for these, which is safe (above).  Sorted ascending.
 static const uint16 CLIENT_ADDED_SPELL_IDS[] = {
-	2011, 2012, 2013, 2018, 2881
+	2011, 2012, 2013, 2015, 2016, 2018, 2020, 2021, 2027, 2028, 2030, 2031, 2575, 2881
 };
 
 // True when v29c has no record for this spell id, so it can only render it
