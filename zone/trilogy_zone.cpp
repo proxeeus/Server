@@ -1449,14 +1449,6 @@ void TrilogyZoneServer::EncodeTrilogyDelta(void* spawn_position_update,
 }
 
 // ============================================================
-// BuildTrilogyCorpseName — convert a player corpse's internal name
-// (e.g. "Bleargh's_corpse0") to the backtick+underscore wire format
-// while preserving the trailing number suffix for uniqueness.
-// The v29c client strips trailing digits from display names, so
-// "Bleargh`s_corpse0" and "Bleargh`s_corpse1" both display as
-// "Bleargh`s corpse" but remain distinct entities for illusion matching.
-// ============================================================
-// ============================================================
 // IsTrilogyTimeLocked — true when this zone's sky should be pinned
 // to a fixed EQ time via the Zone:TrilogyAirplaneLockTime* rules.
 // Only original airplane (Plane of Sky) matches for now.
@@ -1469,6 +1461,25 @@ static bool IsTrilogyTimeLocked(const char* short_name)
 	return strcasecmp(short_name, "airplane") == 0;
 }
 
+// ============================================================
+// BuildTrilogyCorpseName — a player corpse's wire name, in the client's own
+// form: "Bleargh's_corpse0".
+//
+// The apostrophe is the client's, not a style choice.  When a spawn dies the
+// client renames it itself with "%s's corpse%u" (eqgame.exe 0x4a0860 and the
+// death handler beside 0x4b3e1c), and there is no backtick corpse name
+// anywhere in the binary.  Untargeted /corpse (0x4a6658) depends on it: it
+// walks the spawn list and keeps a corpse whose name, cut at the first '\''
+// with digits and '#' dropped and '_' read as a space (0x4d0436), equals the
+// player's own name.  The backtick form "Bleargh`s_corpse0" never has an
+// apostrophe, reads as "Bleargh`s corpse", and so never matched: every
+// untargeted /corpse printed "You don't have any corpses in this zone".
+//
+// The trailing digits are kept so each corpse stays a unique illusion target;
+// the client drops them from the nameplate.  The '_' stays because it is what
+// the server's entity name uses, so the name the client echoes back in 0xc520
+// resolves as is.
+// ============================================================
 static void BuildTrilogyCorpseName(const char* raw_name, char* out, size_t out_sz)
 {
 	char tmp[64]{};
@@ -1486,7 +1497,7 @@ static void BuildTrilogyCorpseName(const char* raw_name, char* out, size_t out_s
 	char* ap = strchr(tmp, '\'');
 	if (ap) {
 		*ap = '\0';
-		snprintf(out, out_sz, "%s`s_corpse%s", tmp, suffix);
+		snprintf(out, out_sz, "%s's_corpse%s", tmp, suffix);
 	} else {
 		// Fallback — shouldn't happen for player corpses.
 		snprintf(out, out_sz, "%s%s", tmp, suffix);
@@ -1494,15 +1505,16 @@ static void BuildTrilogyCorpseName(const char* raw_name, char* out, size_t out_s
 }
 
 // ============================================================
-// TrilogyWireNameToEntityName — inverse of BuildTrilogyCorpseName.
+// TrilogyWireNameToEntityName — map a name the client echoes back to the
+// EQEmu entity name.
 //
 // When the client names an entity back to us (/corpse puts the target's name
 // in the 0xc520 payload, verbatim from its own spawn table at entity+1) it
-// echoes exactly what we published in the 0x6121 spawn — the backtick form,
-// "Bleargh`s_corpse0".  The EQEmu entity is named with a real apostrophe, and
-// EntityList::GetEntityCorpse strcasecmps against that, so the name has to be
-// converted back before any lookup.  Harmless for non-corpse names: no other
-// entity name contains a backtick.
+// echoes exactly what we published in the 0x6121 spawn.  Player corpses now go
+// out in the apostrophe form (BuildTrilogyCorpseName), which needs no
+// conversion; a backtick is still turned into an apostrophe for any name still
+// published the old way.  Harmless for other names: no other entity name
+// contains a backtick.
 // ============================================================
 static void TrilogyWireNameToEntityName(const char* wire, char* out, size_t out_sz)
 {
@@ -6050,8 +6062,8 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 	}
 
 	// Illusion packets for player-race corpses — sets the correct face.
-	// Spawn names include the trailing digit suffix (e.g. "Name`s_corpse0",
-	// "Name`s_corpse1") so each corpse is a unique illusion target.
+	// Spawn names include the trailing digit suffix (e.g. "Name's_corpse0",
+	// "Name's_corpse1") so each corpse is a unique illusion target.
 	{
 		const auto& corpse_map = entity_list.GetCorpseList();
 		for (const auto& kv : corpse_map) {
@@ -9715,7 +9727,7 @@ void TrilogyZoneServer::HandleGMSummon(const std::string& addr, int port, Sessio
 		// any kind — whereas the nameplate the player is looking at went
 		// through the client's own display pass, which turns '_' into a space
 		// and drops the uniquifying digit suffix.  Send the name the player
-		// can actually see, or the line reads "Bleargh`s_corpse0".
+		// can actually see, or the line reads "Bleargh's_corpse0".
 		char display[32] = {};
 		{
 			size_t w = 0;
