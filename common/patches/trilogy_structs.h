@@ -113,7 +113,7 @@ static const uint16 CLIENT_EMPTY_SPELL_IDS[] = {
 	1153, 1154, 1155, 1156, 1157, 1158, 1159, 1160, 1161, 1162, 1163, 1164, 1165, 1166, 1167, 1168, 1169, 1170,
 	1171, 1172, 1173, 1174, 1175, 1176, 1177, 1178, 1179, 1180, 1181, 1182, 1183, 1184, 1185, 1186, 1187, 1188,
 	1189, 1190, 1191, 1192, 1193, 1194, 1195, 1196, 1197, 1198, 1221, 1222, 1223, 1224, 1225, 1226, 1227, 1228,
-	1229, 1230, 1231, 1232, 1233, 1234, 1235, 1236, 1237, 1238, 1239, 1248, 1249, 1250, 1384, 1387, 1390, 1391,
+	1229, 1230, 1231, 1232, 1233, 1234, 1235, 1236, 1237, 1238, 1239, 1248, 1249, 1250, 1384, 1387, 1390,
 	1394, 1396
 };
 
@@ -123,14 +123,16 @@ static const uint16 CLIENT_EMPTY_SPELL_IDS[] = {
 // need their record written into an empty slot, the way that patch did.
 // eqemu-docker's `./eqctl patch-client` builds the file from the player's own
 // copy and spells_new; this list must match PATCH_SPELLS in its
-// tools/spdat/spdat.py.  The file it makes now (sha256 fa4de844...17c2) fills
-// 1388, 1389, 1392, 1393 and 1395 (taken out of the list above) and the ids
-// below past the 2001 file's last record: the late-2001 item clicks, then the
-// era spell scrolls (Velious ports, Conglaciation of Bone, Dementing Visions,
-// Abduction of Strength).  A player still on the 2001 file gets the
-// blank-record rendering for these, which is safe (above).  Sorted ascending.
+// tools/spdat/spdat.py.  The file it makes now (sha256 9982261d...4bbf) fills
+// 1388, 1389, 1391, 1392, 1393 and 1395 (taken out of the list above) and the
+// ids below past the 2001 file's last record: the late-2001 item clicks, then
+// the era spell scrolls (the Velious ports and Translocates, Dead Men
+// Floating, Conglaciation of Bone, Dementing Visions, Abduction of Strength).
+// A player still on the 2001 file gets the blank-record rendering for these,
+// which is safe (above).  Sorted ascending.
 static const uint16 CLIENT_ADDED_SPELL_IDS[] = {
-	2011, 2012, 2013, 2015, 2016, 2018, 2020, 2021, 2027, 2028, 2030, 2031, 2575, 2881
+	2011, 2012, 2013, 2015, 2016, 2018, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027,
+	2028, 2029, 2030, 2031, 2575, 2881
 };
 
 // True when v29c has no record for this spell id, so it can only render it
