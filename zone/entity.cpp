@@ -2750,6 +2750,22 @@ void EntityList::RemoveAllClients()
 	client_list.clear();
 }
 
+// Bots live in bot_list only (never npc_list), and a dying Bot leaves it at
+// once (Bot::Death -> RemoveBotPointer). PlayerBots are ordinary NPCs on the
+// PlayerBots:PlayerBotId npc_types row; an invited one depops as its Bot
+// spawns, so nothing is counted twice.
+uint32 EntityList::GetBotAndPlayerBotCount()
+{
+	uint32 count = static_cast<uint32>(bot_list.size());
+	for (const auto &e : npc_list) {
+		if (e.second && e.second->IsPlayerBotNPC()) {
+			count++;
+		}
+	}
+
+	return count;
+}
+
 void EntityList::RemoveAllNPCs()
 {
 	// doesn't clear the data

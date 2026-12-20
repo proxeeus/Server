@@ -661,7 +661,10 @@ void LoginServer::SendStatus()
 	}
 
 	loginserver_status->num_zones   = numzones;
-	loginserver_status->num_players = numplayers;
+	// Shown as the server's user count on the server-select screen: real
+	// players plus every Bot and PlayerBot the zones report. numplayers itself
+	// stays real players only, since the max-players lock checks it.
+	loginserver_status->num_players = numplayers + zoneserver_list.GetBotCount();
 	SendPacket(pack);
 	delete pack;
 }

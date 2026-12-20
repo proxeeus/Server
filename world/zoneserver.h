@@ -68,6 +68,7 @@ public:
 	inline uint32		NumPlayers() const	{ return zone_player_count; }
 	inline void			AddPlayer()			{ zone_player_count++; }
 	inline void			RemovePlayer()		{ zone_player_count--; }
+	inline uint32		NumBots() const		{ return zone_bot_count; }	// Bots + PlayerBots, as the zone last reported (ServerOP_ZoneBotCount)
 	inline const char * GetLaunchName() const { return(launcher_name.c_str()); }
 	inline const char * GetLaunchedName() const { return(launched_name.c_str()); }
 	std::string         GetUUID() const { return tcpc->GetUUID(); }
@@ -87,6 +88,7 @@ private:
 	bool	is_booting_up;
 	bool	is_static_zone;
 	uint32	zone_player_count;
+	uint32	zone_bot_count = 0;
 	char	compiled[25];
 	char	zone_name[32];
 	char	long_name[256];

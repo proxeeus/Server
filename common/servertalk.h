@@ -413,6 +413,7 @@ enum {	QSG_LFGuild_PlayerMatches = 0, QSG_LFGuild_UpdatePlayerInfo, QSG_LFGuild_
 #define ServerOP_AdminRepop			0x5602 // world -> zone: repop one zone
 #define ServerOP_AdminCommand		0x5603 // world -> zone: run a # command as a character
 #define ServerOP_AdminTestCharacter	0x5604 // world -> zone: #testchar arguments; zone answers with ServerOP_TestCharacter
+#define ServerOP_ZoneBotCount		0x5605 // zone -> world: Bots + PlayerBots in this zone, for the server-select user count
 
 enum {
 	UserToWorldStatusWorldUnavail = 0,
@@ -730,6 +731,13 @@ struct ServerAdminCommand_Struct {
 struct ServerAdminTestCharacter_Struct {
 	char ticket[40];
 	char args[512];               // what follows "#testchar"
+};
+
+// The server-select screen's user count is real players plus every Bot and
+// PlayerBot in the world. Each zone sends its own total whenever it changes
+// (zone/worldserver.cpp UpdateBotCount); world adds them up in LoginServer::SendStatus.
+struct ServerZoneBotCount_Struct {
+	uint32 bot_count;
 };
 
 struct ServerLSInfo_Struct {

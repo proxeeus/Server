@@ -127,10 +127,38 @@ void WorldServer::SetZoneData(uint32 iZoneID, uint32 iInstanceID) {
 	}
 	SendPacket(pack);
 	safe_delete(pack);
+
+	// World zeroes our bot count when we go to sleep (ZoneServer::SetZone with
+	// zone 0); resend it after any zone change, even if the number is the same.
+	m_sent_bot_count = 0xFFFFFFFF;
+}
+
+void WorldServer::UpdateBotCount()
+{
+	if (!Connected()) {
+		return;
+	}
+
+	const uint32 count = is_zone_loaded ? entity_list.GetBotAndPlayerBotCount() : 0;
+	if (count == m_sent_bot_count) {
+		return;
+	}
+
+	auto pack = new ServerPacket(ServerOP_ZoneBotCount, sizeof(ServerZoneBotCount_Struct));
+	auto bc   = reinterpret_cast<ServerZoneBotCount_Struct *>(pack->pBuffer);
+	bc->bot_count = count;
+	SendPacket(pack);
+	safe_delete(pack);
+
+	m_sent_bot_count = count;
 }
 
 void WorldServer::OnConnected() {
 	ServerPacket* pack;
+
+	// A new world connection is a new ZoneServer on world's side, counting 0
+	// bots for us: make the next UpdateBotCount tell it.
+	m_sent_bot_count = 0xFFFFFFFF;
 
 	/* Tell the launcher what our information is */
 	pack = new ServerPacket(ServerOP_SetLaunchName, sizeof(LaunchName_Struct));
