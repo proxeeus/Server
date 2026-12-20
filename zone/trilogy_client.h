@@ -776,8 +776,9 @@ private:
 	void FlushPendingCastOn(bool spell_landed);
 
 	// ---- Unrenderable-spell reporting ----
-	// Every CLIENT_SPELL_COUNT gate suppresses a packet the v29c client could
-	// not have rendered anyway (its spdat.eff holds ids 1..2010 only).  That is
+	// Every ClientLacksSpell gate suppresses a packet the v29c client could
+	// not have rendered anyway (its spdat.eff holds ids 3..2010, minus 225
+	// empty records in between).  That is
 	// the correct thing to send, but it fails SILENTLY -- the symptom is a
 	// spell that lands with no name, no message, no icon and no visual, which
 	// is indistinguishable from a bug in our translation layer.  It cost a

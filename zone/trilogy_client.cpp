@@ -5570,9 +5570,10 @@ static uint16 FindParentSpellForRecourse(uint16 recourse_spell_id)
 // ============================================================
 // NoteUnrenderableSpell — report a spell the v29c client has no data for.
 //
-// The client's spdat.eff is 3000 records of 608 bytes but only ids 1..2010
-// are populated (2010 = "Gathering of the Mind"); the rest are all zeroes.
-// Every CLIENT_SPELL_COUNT gate therefore suppresses a packet that could not
+// The client's spdat.eff is 3000 records of 608 bytes but only ids 3..2010
+// are populated (2010 = "Gathering of the Mind"), minus 225 empty records in
+// between (523, 637-639, 1023-1079 ...: CLIENT_EMPTY_SPELL_IDS); the rest are
+// all zeroes.  Every ClientLacksSpell gate therefore suppresses a packet that could not
 // have rendered — correct, but silent, and the in-game symptom (spell lands,
 // no name, no message, no icon, no visual, no client-side knockback) looks
 // exactly like a translation-layer bug.
@@ -5592,20 +5593,21 @@ void TrilogyClient::NoteUnrenderableSpell(uint32 spell_id, const char* where)
 	// The ceiling test lives here, not at the call sites, so callers can hand
 	// us any spell id unconditionally without having to repeat the condition
 	// (HandleDamage does exactly that — its gate is a ternary, not a return).
-	if (spell_id < Trilogy::structs::CLIENT_SPELL_COUNT) return;
+	if (!Trilogy::structs::ClientLacksSpell(spell_id)) return;
 
 	const uint16_t key = static_cast<uint16_t>(spell_id);
 	if (!m_reported_unknown_spells.insert(key).second) return;
 
 	LogInfo("[TrilogyUnknownSpell] id={} name='{}' at={} char=[{}] — not in the "
-	        "client's spdat.eff (populated ids are 1..{}), so it renders with no "
+	        "client's spdat.eff (its record is {}), so it renders with no "
 	        "name, message, icon, visual or client-side push.  Repoint to an "
 	        "era-correct spell id, or add a record for it.",
 	        spell_id,
 	        IsValidSpell(spell_id) ? spells[spell_id].name : "?",
 	        where,
 	        GetCleanName(),
-	        Trilogy::structs::CLIENT_SPELL_COUNT - 1);
+	        spell_id < Trilogy::structs::CLIENT_SPELL_COUNT
+	            ? "empty" : "past the last one, 2010");
 }
 
 // ============================================================
@@ -5698,8 +5700,8 @@ void TrilogyClient::HandleAction(const EQApplicationPacket* app)
 				wire_spell_id = parent;
 		}
 
-		// Never hand v29c a spell id it cannot index.  The client's spdat.eff
-		// holds exactly CLIENT_SPELL_COUNT records and it uses the id as a raw
+		// Never hand v29c a spell id it has no record for.  The client's spdat.eff
+		// is filled only where ClientLacksSpell is false, and it uses the id as a raw
 		// index into `ds:0x6e33a4`; several of those reads have no bounds check
 		// in front of them, so an id past the end is a read off the end of the
 		// table.  Disciplines (4498-4677) are the case that made this reachable
@@ -5710,7 +5712,7 @@ void TrilogyClient::HandleAction(const EQApplicationPacket* app)
 		// the effect itself is entirely server-side and unaffected.  The user
 		// and nearby players get the discipline message instead — see
 		// TrilogyZoneServer::HandleUseDiscipline.
-		if (static_cast<uint32>(wire_spell_id) >= Trilogy::structs::CLIENT_SPELL_COUNT)
+		if (Trilogy::structs::ClientLacksSpell(wire_spell_id))
 		{
 			NoteUnrenderableSpell(wire_spell_id, "CastOn");
 			return;
@@ -5794,8 +5796,9 @@ void TrilogyClient::HandleAction(const EQApplicationPacket* app)
 	out.type   = static_cast<int8_t>(emu->type);
 	// A spell id past the end of the client's own spell table becomes the
 	// "no spell" sentinel it already sees on every melee swing (0xFFFF) rather
-	// than an out-of-range index into `ds:0x6e33a4`.  See CLIENT_SPELL_COUNT.
-	out.spell  = (static_cast<uint32>(emu->spell) >= Trilogy::structs::CLIENT_SPELL_COUNT)
+	// than an out-of-range index into `ds:0x6e33a4` or a blank record.  See
+	// ClientLacksSpell.
+	out.spell  = Trilogy::structs::ClientLacksSpell(emu->spell)
 	           ? static_cast<int16_t>(0xFFFF)
 	           : static_cast<int16_t>(emu->spell);
 
@@ -5844,7 +5847,7 @@ void TrilogyClient::HandleDamage(const EQApplicationPacket* app)
 	// of its spell table.  The damage number itself is unaffected, which is what
 	// matters here: this is the packet a Trilogy observer reads for the hit.
 	NoteUnrenderableSpell(emu->spellid, "Damage");
-	out.spell  = (static_cast<uint32>(emu->spellid) >= Trilogy::structs::CLIENT_SPELL_COUNT)
+	out.spell  = Trilogy::structs::ClientLacksSpell(emu->spellid)
 	           ? static_cast<int16_t>(0xFFFF)
 	           : static_cast<int16_t>(emu->spellid);
 	// Reinterpret as signed int32.  EQEmu stores miss/block/parry/dodge/riposte/rune
@@ -6085,10 +6088,11 @@ void TrilogyClient::HandleBuff(const EQApplicationPacket* app)
 	}
 
 	// Same ceiling as HandleAction: the duration update is a buff-bar lookup by
-	// spell id, and the client's table stops at CLIENT_SPELL_COUNT.  A buff it
+	// spell id, and the client's table has no record past CLIENT_SPELL_COUNT
+	// nor for the empty ids below it (ClientLacksSpell).  A buff it
 	// has no record for has no bar entry to refresh, so there is nothing this
 	// packet could usefully do even if the index were safe.
-	if (static_cast<uint32>(wire_spell_id) >= Trilogy::structs::CLIENT_SPELL_COUNT)
+	if (Trilogy::structs::ClientLacksSpell(wire_spell_id))
 	{
 		NoteUnrenderableSpell(wire_spell_id, "Buff");
 		return;
