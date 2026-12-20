@@ -5607,7 +5607,7 @@ void TrilogyClient::NoteUnrenderableSpell(uint32 spell_id, const char* where)
 	        where,
 	        GetCleanName(),
 	        spell_id < Trilogy::structs::CLIENT_SPELL_COUNT
-	            ? "empty" : "past the last one, 2010");
+	            ? "empty" : "past 2010 and not added by the patched spdat.eff");
 }
 
 // ============================================================
