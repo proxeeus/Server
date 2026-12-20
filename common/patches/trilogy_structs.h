@@ -26,6 +26,7 @@
 #ifndef COMMON_TRILOGY_STRUCTS_H
 #define COMMON_TRILOGY_STRUCTS_H
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 
@@ -72,9 +73,10 @@ static const uint32 NPC_MAX_NAME_LENGTH  = 30;
 // `spdat.eff` shipped with the client is 1,824,000 bytes = 3000 records of 608
 // (eqgame.exe 0x48760d seeks id * 0x260 and reads 0x260 bytes; the name is at
 // 0, printed straight from the record at 0x491e6e, and 0x420505 reads pushback
-// at 424 and pushup at 428), but only ids 1..2010 are populated --
+// at 424 and pushup at 428), but only ids 3..2010 are populated --
 // 2010 is "Gathering of the Mind", and every record from 2011 to 2999 is all
-// zeroes.  Verified by reading the file directly, not inferred.
+// zeroes.  227 records below 2011 are all zeroes too (CLIENT_EMPTY_SPELL_IDS
+// below).  Verified by reading the file directly, not inferred.
 //
 // Indexing a blank record is safe (no crash, it is inside the array) but it is
 // not harmless: the client renders a spell with no name, no message and no
@@ -89,6 +91,44 @@ static const uint32 NPC_MAX_NAME_LENGTH  = 30;
 // So the useful ceiling is the data one.  Filtering at 2011 turns these into
 // the melee/no-spell sentinel instead of a blank-record lookup.
 static const uint32 CLIENT_SPELL_COUNT   = 2011;
+
+// The records below CLIENT_SPELL_COUNT that are all zeroes in the shipped
+// spdat.eff: 1 and 2, then the later spells Sony had already numbered but not
+// shipped (523 Tail Lashings, 1023-1079 the Plane of Storms set, and so on).
+// The client indexes them like any other id and gets the same blank record as
+// for 2011+, so they need the same treatment.  Sorted ascending; generated from
+// the file (eqemu-docker tools/spell_audit/client_spells.json lists the filled
+// records, id -> name).  Every filled record has the same name as spells_new at
+// that id, so the server never renumbered anything the client has.
+static const uint16 CLIENT_EMPTY_SPELL_IDS[] = {
+	1, 2, 523, 637, 638, 639, 751, 769, 770, 771, 772, 773, 774, 852, 864, 865, 866, 867, 868, 887, 888, 889,
+	890, 891, 1023, 1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038,
+	1039, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049, 1050, 1051, 1052, 1053, 1054, 1055, 1056,
+	1057, 1058, 1059, 1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071, 1072, 1073, 1074,
+	1075, 1076, 1077, 1078, 1079, 1080, 1081, 1082, 1083, 1084, 1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092,
+	1093, 1094, 1095, 1096, 1097, 1098, 1099, 1100, 1107, 1108, 1109, 1110, 1111, 1112, 1113, 1114, 1115, 1116,
+	1117, 1118, 1119, 1120, 1121, 1122, 1123, 1124, 1125, 1126, 1127, 1128, 1129, 1130, 1131, 1132, 1133, 1134,
+	1135, 1136, 1137, 1138, 1139, 1140, 1141, 1142, 1143, 1144, 1145, 1146, 1147, 1148, 1149, 1150, 1151, 1152,
+	1153, 1154, 1155, 1156, 1157, 1158, 1159, 1160, 1161, 1162, 1163, 1164, 1165, 1166, 1167, 1168, 1169, 1170,
+	1171, 1172, 1173, 1174, 1175, 1176, 1177, 1178, 1179, 1180, 1181, 1182, 1183, 1184, 1185, 1186, 1187, 1188,
+	1189, 1190, 1191, 1192, 1193, 1194, 1195, 1196, 1197, 1198, 1221, 1222, 1223, 1224, 1225, 1226, 1227, 1228,
+	1229, 1230, 1231, 1232, 1233, 1234, 1235, 1236, 1237, 1238, 1239, 1248, 1249, 1250, 1384, 1387, 1388, 1389,
+	1390, 1391, 1392, 1393, 1394, 1395, 1396
+};
+
+// True when v29c has no record for this spell id, so it can only render it
+// blank: no name, message, icon, visual or client-side push.  0 is not a spell
+// and is left alone (callers already treat it as "none"); 0xFFFF and anything
+// past CLIENT_SPELL_COUNT count as lacking.  Use this, not a comparison with
+// CLIENT_SPELL_COUNT, wherever a spell id is about to reach the client.
+inline bool ClientLacksSpell(uint32 spell_id)
+{
+	if (spell_id == 0) return false;
+	if (spell_id >= CLIENT_SPELL_COUNT) return true;
+	const uint16* first = CLIENT_EMPTY_SPELL_IDS;
+	const uint16* last  = first + sizeof(CLIENT_EMPTY_SPELL_IDS) / sizeof(CLIENT_EMPTY_SPELL_IDS[0]);
+	return std::binary_search(first, last, static_cast<uint16>(spell_id));
+}
 
 // Translate an EQEmu class id (Server/common/classes.h) to the class id the
 // Trilogy client expects.  Player classes 1-15 are identical; NPC/special

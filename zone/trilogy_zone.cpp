@@ -6467,7 +6467,7 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 				// icon this client could draw.  Disciplines (4498-4677) normally
 				// land in the dedicated disc buff slot (>= 15) and never reach
 				// here, but nothing guarantees that for every ruleset.
-				if (spell_id >= static_cast<int>(Trilogy::structs::CLIENT_SPELL_COUNT)) continue;
+				if (Trilogy::structs::ClientLacksSpell(static_cast<uint32>(spell_id))) continue;
 				pp.buffs[slot].spellid       = static_cast<int16_t>(spell_id);
 				pp.buffs[slot].duration      = static_cast<int32_t>(tics);
 				pp.buffs[slot].level         = static_cast<int8_t>(level);
