@@ -1456,22 +1456,30 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 	case OP_DeleteItem:
 	case OP_DeleteCharge:
 	case OP_MoveItem: {
-		// Server-initiated inventory delete (consumed bait, broken pole, bandage
-		// used, etc.).  Modern EQEmu emits three distinct opcodes — all carry
-		// the same 12-byte DeleteItem_Struct { from_slot; to_slot; number_in_stack }
-		// — that the v29c client doesn't understand.  The client has no delete
-		// opcode; it expects OP_MoveItem (0x2c21) with to_slot=0xFFFFFFFF
-		// (0x496743 compare 0x212c → 0x492102, which then frees the whole item
-		// in from_slot and never reads number_in_stack), same pattern
-		// HandleMemorizeSpell uses on the scribe path (trilogy_zone.cpp:5930-5936).
+		// Server-initiated inventory delete (clicky charge spent, bandage or bait
+		// used, item consumed, etc.).  Modern EQEmu emits three opcodes, all
+		// carrying the 12-byte DeleteItem_Struct { from_slot; to_slot;
+		// number_in_stack }, that the v29c client doesn't have.  It has two
+		// messages for this instead:
 		//
-		// Semantics distinction we forward:
-		//   OP_DeleteItem   (modern: decrement stack by 1, sent N times by caller)
-		//     → wire OP_MoveItem(to=0xFFFFFFFF, number_in_stack=1)
-		//   OP_DeleteCharge (modern: spend one clicky charge)
-		//     → wire OP_MoveItem(to=0xFFFFFFFF, number_in_stack=1)
-		//   OP_MoveItem with to=0xFFFFFFFF (modern: slot fully emptied)
-		//     → wire OP_MoveItem(to=0xFFFFFFFF, number_in_stack=0)
+		//   0x2146 (wire 0x4621) {slot, -1, delta}: the client's own "spend a
+		//     charge" message, which it also sends us when it eats, drinks or
+		//     fires.  Its handler (0x496743 compare 0x2146 → 0x491dd7) adds the
+		//     negative delta to the charges/stack count at item+0xda and frees
+		//     the item only when that takes the count to 0.
+		//   0x212c (wire 0x2c21) {slot, -1, n}: move to nowhere.  Its handler
+		//     (0x496743 compare 0x212c → 0x492102) frees the whole item in slot
+		//     and never reads n.
+		//
+		// Mapping (DeleteItemInInventory, inventory.cpp, picks the opcode):
+		//   OP_DeleteCharge (one clicky charge spent, item kept)
+		//     → 0x4621 delta -1.  Sending 0x2c21 here made the client drop the
+		//       whole item: the ring vanished on the first click and came back
+		//       on the next zone-in, since the server still had it.
+		//   OP_DeleteItem (one unit of a stack used, stack kept)
+		//     → 0x4621 delta -1, for the same reason.
+		//   OP_MoveItem to 0xFFFFFFFF (slot emptied)
+		//     → 0x2c21, as before.
 		//   OP_MoveItem with any other to_slot
 		//     → server-initiated rearrange; not used by the skill bridges in
 		//       scope right now, so drop quietly until a use case appears.
@@ -1493,23 +1501,53 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 
 		// Reverse slot translation: modern EQEmu RoF2 → v29c wire.  Mirrors the
 		// existing forward map (TrilogyWireSlotToEmuSlot) used inbound, and the
-		// HandleItemPacket inventory delivery shifts used outbound.
+		// HandleItemPacket inventory delivery shifts used outbound.  Both client
+		// handlers take a slot >= 30 as bag content of bag (n-30)/10, where bag
+		// 30 is the cursor (0x491dd7, 0x496213).
 		auto emu_to_wire = [](uint32_t emu) -> uint32_t {
 			if (emu == static_cast<uint32_t>(EQ::invslot::slotCursor)) return 0u;
 			if (emu >= 22 && emu <= 30)  return emu - 1;  // general inventory shift
 			if (emu >= 251 && emu <= 340) return emu - 1; // bag content shift
+			if (emu >= static_cast<uint32_t>(EQ::invbag::CURSOR_BAG_BEGIN) &&
+			    emu <= static_cast<uint32_t>(EQ::invbag::CURSOR_BAG_END))
+				return emu - 21;                          // cursor bag 351-360 → 330-339
 			return emu;                                   // equipment 1-20 / primary 13 / etc.
 		};
+		const uint32_t wire_slot = emu_to_wire(del->from_slot);
 
-		Trilogy::structs::MoveItem_Struct mv{};
-		mv.from_slot       = emu_to_wire(del->from_slot);
-		mv.to_slot         = 0xFFFFFFFFu;
-		mv.number_in_stack =
-		    (app->GetOpcode() == OP_MoveItem) ? 0u  // empty the slot
-		                                      : 1u; // decrement one charge / stack
-		m_tzs->SendToSession(m_session_key, 0x2c21,
-		                     reinterpret_cast<const uint8_t*>(&mv),
-		                     static_cast<uint32_t>(sizeof(mv)));
+		if (app->GetOpcode() == OP_MoveItem) {
+			Trilogy::structs::MoveItem_Struct mv{};
+			mv.from_slot       = wire_slot;
+			mv.to_slot         = 0xFFFFFFFFu;
+			mv.number_in_stack = 0u;
+			m_tzs->SendToSession(m_session_key, 0x2c21,
+			                     reinterpret_cast<const uint8_t*>(&mv),
+			                     static_cast<uint32_t>(sizeof(mv)));
+			break;
+		}
+
+		// 0x2146's payload is three int32s, the same layout as MoveItem_Struct;
+		// the handler acts only when the second is -1 and the third negative.
+		Trilogy::structs::MoveItem_Struct charge{};
+		charge.from_slot       = wire_slot;
+		charge.to_slot         = 0xFFFFFFFFu;
+		charge.number_in_stack = 0xFFFFFFFFu; // delta -1
+		m_tzs->SendToSession(m_session_key, 0x4621,
+		                     reinterpret_cast<const uint8_t*>(&charge),
+		                     static_cast<uint32_t>(sizeof(charge)));
+
+		// The last charge of an item that isn't expendable: the server keeps the
+		// item at 0 charges (InventoryProfile::DeleteItem), but 0x491dd7 frees
+		// an item whose count reaches 0.  Put it back with 0 charges, which the
+		// client's cast check (0x41f381) answers with "Item is out of charges".
+		const EQ::ItemInstance* kept = GetInv().GetItem(static_cast<int16>(del->from_slot));
+		if (app->GetOpcode() == OP_DeleteCharge && kept && kept->GetCharges() == 0 &&
+		    !kept->IsStackable() && del->from_slot != static_cast<uint32_t>(EQ::invslot::slotCursor)) {
+			LogInfo("[TrilogyZone] DeleteCharge char={} slot={} item_id={}: last charge spent, "
+			        "resending the item with 0 charges",
+			        GetCleanName(), del->from_slot, kept->GetID());
+			SendItemPacket(static_cast<int16>(del->from_slot), kept, ItemPacketTrade);
+		}
 		break;
 	}
 	case OP_SomeItemPacketMaybe: {
@@ -8327,9 +8365,15 @@ bool BuildClassicItemFromInst(const EQ::ItemInstance* inst,
 		else if (has_proc)
 			ci.common.normal.click_effect_type = 2;
 
+		// A charged item that has spent them all keeps 0 (the client's cast
+		// check, 0x41f381, refuses it with "Item is out of charges"); any other
+		// 0 is "no charges", which the client takes as -1.  Same rule as
+		// TrilogyZoneServer::SendInventoryItems.
 		int16_t ch = inst->GetCharges();
-		ci.common.charges = (ch == 0) ? static_cast<int8>(-1) :
-		                    static_cast<int8>(ch > 127 ? 127 : ch);
+		const bool spent = (ch == 0 && it->MaxCharges > 0 && !inst->IsStackable());
+		ci.common.charges = spent     ? static_cast<int8>(0)  :
+		                    (ch == 0) ? static_cast<int8>(-1) :
+		                                static_cast<int8>(ch > 127 ? 127 : ch);
 	}
 
 	return true;
