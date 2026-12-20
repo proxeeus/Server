@@ -101,64 +101,38 @@ void bot_command_invite(Client* bot_owner, const Seperator* sep)
 				continue;
 			}
 
-			std::string query = StringFormat(
+			// fmt, not StringFormat: these were '%lu' fed 32-bit ints. On the
+			// Linux (Docker) build long is 64-bit, so the upper half of each stack
+			// vararg was whatever was on the stack -- 'ornament_icon' came out as
+			// 281470681743360, strict mode refused the row, and the early return
+			// left a gearless bot and the PlayerBot NPC still standing. MSVC's
+			// 32-bit long hid it on Windows.
+			std::string query = fmt::format(
 				"INSERT INTO `bot_inventories` ("
-				"`bot_id`,"
-				" `slot_id`,"
-				" `item_id`,"
-				" `inst_charges`,"
-				" `inst_color`,"
-				" `inst_no_drop`,"
-				" `inst_custom_data`,"
-				" `ornament_icon`,"
-				" `ornament_id_file`,"
-				" `ornament_hero_model`,"
-				" `augment_1`,"
-				" `augment_2`,"
-				" `augment_3`,"
-				" `augment_4`,"
-				" `augment_5`,"
-				" `augment_6`"
-				")"
-				" VALUES ("
-				"'%lu',"			/* bot_id */
-				" '%lu',"			/* slot_id */
-				" '%lu',"			/* item_id */
-				" '%lu',"			/* inst_charges */
-				" '%lu',"			/* inst_color */
-				" '%lu',"			/* inst_no_drop */
-				" '%s',"			/* inst_custom_data */
-				" '%lu',"			/* ornament_icon */
-				" '%lu',"			/* ornament_id_file */
-				" '%lu',"			/* ornament_hero_model */
-				" '%lu',"			/* augment_1 */
-				" '%lu',"			/* augment_2 */
-				" '%lu',"			/* augment_3 */
-				" '%lu',"			/* augment_4 */
-				" '%lu',"			/* augment_5 */
-				" '%lu'"			/* augment_6 */
-				")",
+				"`bot_id`, `slot_id`, `item_id`, `inst_charges`, `inst_color`, `inst_no_drop`, `inst_custom_data`,"
+				" `ornament_icon`, `ornament_id_file`, `ornament_hero_model`,"
+				" `augment_1`, `augment_2`, `augment_3`, `augment_4`, `augment_5`, `augment_6`"
+				") VALUES ({}, {}, {}, {}, 0, {}, '', 0, 0, 0, {}, {}, {}, {}, {}, {})",
 				bot_id,
 				(*cur)->equip_slot,
 				(*cur)->item_id,
 				(*cur)->charges,
-				0,
-				(*cur)->attuned,
-				"",
-				0,
-				0,
-				0,
+				(*cur)->attuned ? 1 : 0,
 				(*cur)->aug_1,
 				(*cur)->aug_2,
 				(*cur)->aug_3,
 				(*cur)->aug_4,
 				(*cur)->aug_5,
-				(*cur)->aug_6);
+				(*cur)->aug_6
+			);
 
 			auto results = database.QueryDatabase(query);
 			if (!results.Success()) {
+				// One item that will not save costs that item, not the invite:
+				// returning here used to strand the bot half-made.
+				LogError("^invite: could not save item_id [{}] slot [{}] for bot_id [{}]: [{}]",
+					(*cur)->item_id, (*cur)->equip_slot, bot_id, results.ErrorMessage());
 				database.botdb.DeleteItemBySlot(bot_id, (*cur)->equip_slot);
-				return;
 			}
 		}
 

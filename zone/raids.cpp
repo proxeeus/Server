@@ -423,7 +423,7 @@ void Raid::SaveGroupLeaderAA(uint32 gid)
 
 	std::string query = "UPDATE raid_leaders SET leadershipaa = '";
 	query += queryBuffer;
-	query +=  StringFormat("' WHERE gid = %lu AND rid = %lu LIMIT 1", gid, GetID());
+	query +=  StringFormat("' WHERE gid = %lu AND rid = %lu LIMIT 1", (unsigned long)gid, (unsigned long)GetID());
 	safe_delete_array(queryBuffer);
 	auto results = database.QueryDatabase(query);
 	if (!results.Success()) {
@@ -438,7 +438,7 @@ void Raid::SaveRaidLeaderAA()
 
 	std::string query = "UPDATE raid_leaders SET leadershipaa = '";
 	query += queryBuffer;
-	query +=  StringFormat("' WHERE gid = %lu AND rid = %lu LIMIT 1", RAID_GROUPLESS, GetID());
+	query +=  StringFormat("' WHERE gid = %lu AND rid = %lu LIMIT 1", (unsigned long)RAID_GROUPLESS, (unsigned long)GetID());
 	safe_delete_array(queryBuffer);
 	auto results = database.QueryDatabase(query);
 	if (!results.Success()) {
