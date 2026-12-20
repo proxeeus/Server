@@ -27,9 +27,11 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
 #include "../common/json/json.h"
 #include "../common/event_sub.h"
 #include "web_interface.h"
+#include "login_server_list.h"
 #include "../common/zone_store.h"
 
 extern uint32 numzones;
+extern LoginServerList loginserverlist;
 extern EQ::Random emu_random;
 extern WebInterfaceList web_interface;
 volatile bool UCSServerAvailable_ = false;
@@ -63,6 +65,16 @@ void ZSList::ShowUpTime(WorldTCPConnection* con, const char* adminname) {
 	);
 }
 
+uint32 ZSList::GetBotCount() const
+{
+	uint32 total = 0;
+	for (const auto &zs : zone_server_list) {
+		total += zs->NumBots();
+	}
+
+	return total;
+}
+
 void ZSList::Add(ZoneServer* zoneserver) {
 	zone_server_list.emplace_back(std::unique_ptr<ZoneServer>(zoneserver));
 	zoneserver->SendGroupIDs();
@@ -74,10 +86,17 @@ void ZSList::Remove(const std::string &uuid)
 	while (iter != zone_server_list.end()) {
 		if ((*iter)->GetUUID().compare(uuid) == 0) {
 			auto port = (*iter)->GetCPort();
+			bool had_bots = (*iter)->NumBots() > 0;
 			zone_server_list.erase(iter);
 
 			if (port != 0) {
 				m_ports_free.push_back(port);
+			}
+
+			// The server-select count includes this zone's bots; drop them now
+			// rather than at the next 15s status push.
+			if (had_bots && loginserverlist.Connected()) {
+				loginserverlist.SendStatus();
 			}
 			return;
 		}

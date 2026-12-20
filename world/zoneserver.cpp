@@ -138,6 +138,15 @@ bool ZoneServer::SetZone(uint32 in_zone_id, uint32 in_instance_id, bool in_is_st
 		client_list.CLERemoveZSRef(this);
 		zone_player_count = 0;
 		LSSleepUpdate(GetPrevZoneID());
+
+		// A sleeping zone has no bots. The zone reports 0 itself too, but
+		// don't keep counting them on the server-select screen until it does.
+		if (zone_bot_count > 0) {
+			zone_bot_count = 0;
+			if (loginserverlist.Connected()) {
+				loginserverlist.SendStatus();
+			}
+		}
 	}
 
 	is_static_zone = in_is_static_zone;
@@ -1563,6 +1572,32 @@ void ZoneServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p) {
 			}
 
 			TestCharacterFactory::HandleRequest(reinterpret_cast<ServerTestCharacter_Struct *>(pack->pBuffer));
+			break;
+		}
+		case ServerOP_ZoneBotCount: {
+			if (pack->size < sizeof(ServerZoneBotCount_Struct)) {
+				break;
+			}
+
+			// The zone only sends this when its count changes, so push the new
+			// server-select total to login now instead of waiting for the 15s
+			// status timer. The Trilogy client re-requests the server list every
+			// 10s while that screen is open (eqmain.dll main loop -> 0x10025850),
+			// so the number it shows follows within about 10s.
+			auto bc = reinterpret_cast<ServerZoneBotCount_Struct *>(pack->pBuffer);
+			if (bc->bot_count != zone_bot_count) {
+				LogInfo(
+					"Zone [{}] ({}) now has [{}] Bots and PlayerBots (was [{}])",
+					zone_name,
+					zone_server_zone_id,
+					bc->bot_count,
+					zone_bot_count
+				);
+				zone_bot_count = bc->bot_count;
+				if (loginserverlist.Connected()) {
+					loginserverlist.SendStatus();
+				}
+			}
 			break;
 		}
 		case ServerOP_RequestTellQueue: {

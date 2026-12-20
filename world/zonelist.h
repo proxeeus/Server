@@ -35,6 +35,7 @@ public:
 
 	inline uint32 GetNextID() { return NextID++; }
 	int GetZoneCount();
+	uint32 GetBotCount() const; // Bots + PlayerBots across every zone process
 
 	Timer *reminder;
 	Timer *shutdowntimer;

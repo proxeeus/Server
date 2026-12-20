@@ -62,8 +62,14 @@ public:
 
 	void RequestTellQueue(const char *who);
 
+	// Sends ServerOP_ZoneBotCount when this zone's Bots + PlayerBots count
+	// differs from what world last heard. Polled once a second from the main loop.
+	void UpdateBotCount();
+
 private:
 	virtual void OnConnected();
+
+	uint32 m_sent_bot_count = 0xFFFFFFFF; // 0xFFFFFFFF = world hasn't heard from us yet
 
 	std::string m_launchedName;
 	std::string m_launcherName;

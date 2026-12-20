@@ -511,6 +511,7 @@ int main(int argc, char **argv)
 	g_trilogy_zone = &trilogy_zone; // for WorldServer's ServerOP_TrilogyZoneAuth handler
 
 	Timer quest_timers(100);
+	Timer bot_count_timer(1000); // WorldServer::UpdateBotCount (server-select user count)
 	UpdateWindowTitle(nullptr);
 	std::shared_ptr<EQStreamInterface>                 eqss;
 	EQStreamInterface                                  *eqsi;
@@ -643,6 +644,10 @@ int main(int argc, char **argv)
 				}
 
 			}
+		}
+
+		if (bot_count_timer.Check()) {
+			worldserver.UpdateBotCount();
 		}
 
 		if (InterserverTimer.Check()) {
