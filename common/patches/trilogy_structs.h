@@ -102,7 +102,7 @@ static const uint32 CLIENT_SPELL_COUNT   = 2011;
 // records, id -> name).  Every filled record has the same name as spells_new at
 // that id, so the server never renumbered anything the client has.
 static const uint16 CLIENT_EMPTY_SPELL_IDS[] = {
-	1, 523, 637, 638, 639, 751, 769, 770, 771, 772, 773, 774, 852, 864, 865, 866, 867, 868, 887, 888, 889,
+	1, 523, 637, 638, 639, 751, 770, 771, 772, 773, 774, 852, 864, 865, 866, 867, 868, 887, 888, 889,
 	890, 891, 1023, 1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038,
 	1039, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049, 1050, 1051, 1052, 1053, 1054, 1055, 1056,
 	1057, 1058, 1059, 1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071, 1072, 1073, 1074,
@@ -123,8 +123,9 @@ static const uint16 CLIENT_EMPTY_SPELL_IDS[] = {
 // need their record written into an empty slot, the way that patch did.
 // eqemu-docker's `./eqctl patch-client` builds the file from the player's own
 // copy and spells_new; this list must match PATCH_SPELLS in its
-// tools/spdat/spdat.py.  The file it makes now (sha256 128e764a...955e) fills
-// 2 (Static Strike, copied there from 6839, the server has the same row),
+// tools/spdat/spdat.py.  The file it makes now (sha256 076e5012...f2af) fills
+// 2 (Static Strike, copied there from 6839, the server has the same row), 769
+// (Levitate Test, the boat dock zoners' area levitate),
 // 1388, 1389, 1391, 1392, 1393 and 1395 (taken out of the list above) and the
 // ids below past the 2001 file's last record: the late-2001 item clicks, then
 // the era spell scrolls (the Velious ports and Translocates, Dead Men
