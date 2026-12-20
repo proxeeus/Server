@@ -123,18 +123,19 @@ static const uint16 CLIENT_EMPTY_SPELL_IDS[] = {
 // need their record written into an empty slot, the way that patch did.
 // eqemu-docker's `./eqctl patch-client` builds the file from the player's own
 // copy and spells_new; this list must match PATCH_SPELLS in its
-// tools/spdat/spdat.py.  The file it makes now (sha256 580fbe4b...dc08) fills
+// tools/spdat/spdat.py.  The file it makes now (sha256 f97dbbc1...0d45) fills
 // 2 (Static Strike, copied there from 6839, the server has the same row),
 // 1388, 1389, 1391, 1392, 1393 and 1395 (taken out of the list above) and the
 // ids below past the 2001 file's last record: the late-2001 item clicks, then
 // the era spell scrolls (the Velious ports and Translocates, Dead Men
 // Floating, Conglaciation of Bone, Dementing Visions, Abduction of Strength),
-// then the Velious dragons' Call of the Zero (2080) and Gift of A'err (2106).
+// then the Velious dragons' Call of the Zero (2080) and Gift of A'err (2106),
+// and Firebomb (6043) copied into 2081, whose spells_new row now holds it.
 // A player still on the 2001 file gets the blank-record rendering for these,
 // which is safe (above).  Sorted ascending.
 static const uint16 CLIENT_ADDED_SPELL_IDS[] = {
 	2011, 2012, 2013, 2015, 2016, 2018, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027,
-	2028, 2029, 2030, 2031, 2080, 2106, 2575, 2881
+	2028, 2029, 2030, 2031, 2080, 2081, 2106, 2575, 2881
 };
 
 // True when v29c has no record for this spell id, so it can only render it
