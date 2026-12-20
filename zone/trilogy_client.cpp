@@ -2270,8 +2270,12 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 	// substitutes from range.
 
 	if (mob->IsPlayerCorpse()) {
-		// GetCleanName() strips apostrophe+space from "Name's corpse" → "Namescorpse".
-		// Use backtick+underscore format that CleanMobName preserves: "Name`s_corpse".
+		// GetCleanName() strips apostrophe+space from "Name's corpse" → "Namescorpse",
+		// so the name is built from GetName() in the client's own corpse form,
+		// "Name's_corpse".  It must keep the real apostrophe: untargeted /corpse
+		// (eqgame.exe 0x4a6658) cuts each spawn name at the first '\'' and
+		// compares the rest with the player's name (see BuildTrilogyCorpseName in
+		// trilogy_zone.cpp).
 		char raw_copy[64]{};
 		strncpy(raw_copy, mob->GetName(), sizeof(raw_copy) - 1);
 		EntityList::RemoveNumbers(raw_copy);
@@ -2279,7 +2283,7 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 		if (apos) {
 			*apos = '\0';
 			char cname[64]{};
-			snprintf(cname, sizeof(cname), "%s`s_corpse", raw_copy);
+			snprintf(cname, sizeof(cname), "%s's_corpse", raw_copy);
 			strncpy(sp.name, cname, sizeof(sp.name) - 1);
 		} else {
 			strncpy(sp.name, mob->GetCleanName(), sizeof(sp.name) - 1);
