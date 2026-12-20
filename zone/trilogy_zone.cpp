@@ -4982,7 +4982,8 @@ void TrilogyZoneServer::SendInventoryItems(const std::string& addr, int port, Se
 		// Lore-marker source columns — see comment in the loop where ci.lore is filled.
 		" it.loregroup, it.summonedflag, it.artifactflag, it.pendingloreflag,"
 		// row[84]: the click's required level — see the effect slots below.
-		" it.clicklevel2"
+		// row[85]: maxcharges, so a spent charged item goes out with 0 charges.
+		" it.clicklevel2, it.maxcharges"
 		" FROM `inventory` inv"
 		" INNER JOIN `items` it ON inv.itemid = it.id"
 		" WHERE inv.charid = {} AND (inv.slotid BETWEEN 0 AND 30 OR inv.slotid BETWEEN 251 AND 330"
@@ -5268,10 +5269,18 @@ void TrilogyZoneServer::SendInventoryItems(const std::string& addr, int port, Se
 
 			// Charges: containers always have 0 (no charges); -1 on a container
 			// confuses the Trilogy client (it may interpret -1 as unlimited items).
+			// A charged item that has spent them all keeps 0, so the client's
+			// cast check (0x41f381, item+0xda == 0) says "Item is out of
+			// charges" instead of taking -1 as unlimited.  Same rule as
+			// BuildClassicItemFromInst (trilogy_client.cpp).
 			if (ci.itemclass == 1) {
 				ci.common.charges = 0;
 			} else {
-				ci.common.charges = (charges == 0) ? static_cast<int8>(-1) : static_cast<int8>(std::min(charges, 127));
+				const int32 maxcharges = row[85] ? Strings::ToInt(row[85]) : 0;
+				const bool  spent      = (charges == 0 && maxcharges > 0 && Strings::ToInt(row[29]) != 1);
+				ci.common.charges = spent          ? static_cast<int8>(0)  :
+				                    (charges == 0) ? static_cast<int8>(-1) :
+				                                     static_cast<int8>(std::min(charges, 127));
 			}
 		}
 
