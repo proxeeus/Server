@@ -1,4 +1,5 @@
 #include "../bot_command.h"
+#include "../bot_tactics.h"
 
 void bot_command_attack(Client *c, const Seperator *sep)
 {
@@ -8,6 +9,8 @@ void bot_command_attack(Client *c, const Seperator *sep)
 	if (helper_is_help_or_usage(sep->arg[1])) {
 
 		c->Message(Chat::White, "usage: <enemy_target> %s [actionable: byname | ownergroup | ownerraid | namesgroup | healrotation | byclass | byrace | default: spawned] ([actionable_name])", sep->arg[0]);
+		c->Message(Chat::White, "       the main tank goes first, the others once it has its lead");
+		c->Message(Chat::White, "usage: <enemy_target> %s now -- all of them at once", sep->arg[0]);
 		return;
 	}
 	const int ab_mask = ActionableBots::ABM_Type2;
@@ -19,8 +22,11 @@ void bot_command_attack(Client *c, const Seperator *sep)
 		return;
 	}
 
+	// ^attack now: no waiting for the tank.
+	bool now = Strings::ToLower(sep->arg[1]) == "now";
+
 	std::string ab_arg(sep->arg[1]);
-	if (ab_arg.empty()) {
+	if (ab_arg.empty() || now) {
 		ab_arg = "spawned";
 	}
 
@@ -38,6 +44,16 @@ void bot_command_attack(Client *c, const Seperator *sep)
 	size_t attacker_count = 0;
 	Bot *first_attacker = nullptr;
 	sbl.remove(nullptr);
+
+	// Only some of them, without the main tank: nobody to wait for.
+	if (!now && !sbl.empty()) {
+		const BotTacticsPlan* p    = sbl.front()->GetTacticsPlan();
+		const uint16          tank = p ? p->main_tank_id : 0;
+		now = tank && std::none_of(sbl.begin(), sbl.end(), [&](Bot* b) {
+			return b->GetID() == tank && b->GetAppearance() != eaDead && b->GetBotStance() != Stance::Passive && !b->GetHoldFlag();
+		});
+	}
+
 	for (auto bot_iter : sbl) {
 
 		if (bot_iter->GetAppearance() != eaDead && bot_iter->GetBotStance() != Stance::Passive) {
@@ -47,7 +63,7 @@ void bot_command_attack(Client *c, const Seperator *sep)
 			}
 			++attacker_count;
 
-			bot_iter->SetAttackFlag();
+			bot_iter->SetAttackOrder(target_mob->GetID(), now);
 		}
 	}
 
@@ -59,12 +75,17 @@ void bot_command_attack(Client *c, const Seperator *sep)
 				target_mob->GetCleanName()
 			).c_str()
 		);
+	} else if (now) {
+		c->Message(
+			Chat::White,
+			fmt::format("All {} of your bots attack {} now.", attacker_count, target_mob->GetCleanName()).c_str()
+		);
 	} else {
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"{} of your bots are attacking {}.",
-				sbl.size(),
+				"{} of your bots are attacking {}, the main tank first (^attack now: all at once).",
+				attacker_count,
 				target_mob->GetCleanName()
 			).c_str()
 		);

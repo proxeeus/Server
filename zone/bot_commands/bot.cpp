@@ -1277,6 +1277,7 @@ void bot_command_summon(Client *c, const Seperator *sep)
 		}
 
 		bot_iter->WipeHateList();
+		bot_iter->ClearAttackOrder();
 		bot_iter->SetTarget(nullptr);
 		bot_iter->Teleport(c->GetPosition());
 		bot_iter->DoAnim(0);
