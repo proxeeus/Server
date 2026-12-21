@@ -3,7 +3,7 @@
 void bot_command_charm(Client *c, const Seperator *sep)
 {
 	if (helper_is_help_or_usage(sep->arg[1])) {
-		c->Message(Chat::White, "usage: <enemy_target> %s ([option: dire])", sep->arg[0]);
+		c->Message(Chat::White, "usage: <enemy_target> %s", sep->arg[0]);
 		helper_send_usage_required_bots(c, BCEnum::SpT_Charm);
 		return;
 	}
@@ -27,22 +27,20 @@ void bot_command_charm(Client *c, const Seperator *sep)
 		return;
 	}
 
-	auto level = my_bot->GetLevel();
-	auto charmId = 12; // Defaults to the first one.
+	// The enchanter's charm line, best first.  12 used to stand for Charm: that
+	// is Healing, cast on the enemy.  1706 is a copy of Boltran's no class has.
+	int charmId = 0;
+	for (const uint16 id : {1707, 1705, 184, 183, 182, 300}) { // Dictate, Boltran's Agacerie, Allure, Cajoling Whispers, Beguile, Charm
+		if (IsValidSpell(id) && spells[id].classes[Class::Enchanter - 1] <= my_bot->GetLevel()) {
+			charmId = id;
+			break;
+		}
+	}
 
-	if (level >= 12 && level <= 23)
-		charmId = 12;	// Charm
-	else if (level >= 24 && level <= 38)
-		charmId = 182;	// Beguile
-	else if (level >= 39 && level <= 48)
-		charmId = 183;	// Cajoling Whispers
-	else if (level >= 49 && level <= 52)
-		charmId = 184;
-	else if (level >= 53 && level <= 59)
-		charmId = 1706;	// Boltran's Agacerie
-	else if (level == 60)
-		charmId = 1707;
-
+	if (!charmId) {
+		c->Message(Chat::Red, "%s is not high enough level to charm anything.", my_bot->GetCleanName());
+		return;
+	}
 
 	cast_success = helper_cast_standard_spell(my_bot, target_mob, charmId);
 	helper_no_available_bots(c, my_bot);
