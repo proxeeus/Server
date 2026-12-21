@@ -370,6 +370,9 @@ public:
 	// the Veeshan's Peak dragons, and VP's trash summons as the dragons do.
 	std::string PlayersCall(NPC* n, uint8 leader_level, bool raid);
 
+	// A raid boss: worth the main tank's discipline from the first swing.
+	bool IsBossFight(const BotTacticsPlan& p, NPC* n, uint8 leader_level);
+
 	// Raid groups for these bots, roles spread evenly: healers (clerics first)
 	// one per group before any gets two, tanks (best into group 1), then
 	// enchanters / bards, melee, casters. ^createraid and ^tactics layout.

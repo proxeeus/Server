@@ -72,6 +72,10 @@ constexpr float  kAssistHPRatio    = 97.0f; // ...unless it is already being hur
 // first 7 s, and a taunt over 10 levels lands about one time in five.
 constexpr uint32 kRaidAssistDelayMs = 8000;
 constexpr float  kRaidAssistHPRatio = 95.0f;
+constexpr uint32 kOrderedLeadMaxMs  = 15000; // ^attack: the tank not on it by then: everybody goes
+constexpr float  kBossFightS        = 60.0f;  // a raid fight this long, at the raid's kill rate, is a boss's...
+constexpr int64  kBossHealth        = 100000; // ...and with nothing killed yet, one with this much health
+constexpr uint32 kNewFightMs        = 1500;  // auto-defend: a mob the plan has not taken up yet waits this long
 
 // The v29c client's spdat.eff holds spell ids 1..2010; anything past that is
 // Luclin and later here (Vah Shir songs, Torrent of Pain, Berate) and renders
@@ -424,6 +428,23 @@ uint16 DefensiveDisciplineFor(uint8 class_id, uint8 level)
 		});
 	}
 	return BestOnLadder(ladder, class_id, level);
+}
+
+// The discipline a tank puts up: a warrior's Defensive (half the melee damage
+// for 3 minutes, 15 to use again, less a minute a level) or, below 55, Evasive.
+// The highest-level one used to be taken: Furious or Fortitude, 12 seconds, and
+// as all disciplines share one timer, no other for about an hour. Each of four
+// tanks spent it that way on Derakor (Kael 2026-12-21).
+uint16 TankDisciplineFor(uint8 class_id, uint8 level)
+{
+	if (class_id == Class::Warrior) {
+		for (const uint16 id : {4499, 4503}) { // Defensive, Evasive
+			if (IsValidSpell(id) && spells[id].classes[class_id - 1] <= level) {
+				return id;
+			}
+		}
+	}
+	return DefensiveDisciplineFor(class_id, level);
 }
 
 // The best resurrect (Revive effect) a class can cast at a level.
@@ -3287,6 +3308,28 @@ std::string BotTactics::PlayersCall(NPC* n, uint8 leader_level, bool raid)
 	return "";
 }
 
+bool BotTactics::IsBossFight(const BotTacticsPlan& p, NPC* n, uint8 leader_level)
+{
+	if (!n) {
+		return false;
+	}
+	if (n->IsRaidTarget() || n->GetSpecialAbility(SpecialAbility::AreaRampage)) {
+		return true;
+	}
+
+	// The dragons of Veeshan's Peak and their like: little health, but five
+	// levels up and hitting for it. Named only: trash can be 65 too.
+	const bool named = !std::islower(static_cast<unsigned char>(n->GetCleanName()[0]));
+	if (named && n->GetLevel() >= leader_level + 5) {
+		return true;
+	}
+
+	// Else a boss is what this raid will be at for long, at the rate it has
+	// been killing. PlayersCall is no use here: against the zone's median health
+	// 157 kinds of Kael count, every trooper with a rampage among them.
+	return p.hp_per_s > 0.0f ? n->GetMaxHP() / p.hp_per_s >= kBossFightS : n->GetMaxHP() >= kBossHealth;
+}
+
 BotRaidEncounter BotTactics::LearnedRow(const BotEncounterObservation& o) const
 {
 	BotRaidEncounter e;
@@ -4064,6 +4107,15 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 	}
 	if (tank) {
 		line += fmt::format("; tank {} {:.0f}%", tank->GetCleanName(), tank_hp);
+
+		// Not waited for, only said: a boss is better met with it.
+		if (tank->IsBot() && (p.key & kKeyRaid)) {
+			const uint16 disc = TankDisciplineFor(tank->GetClass(), tank->GetLevel());
+			const uint32 left = IsValidSpell(disc) ? tank->CastToBot()->GetDisciplineReuseRemainingTime(disc) / 1000 : 0;
+			if (left > 0) {
+				line += fmt::format(" ({} in {} min)", spells[disc].name, (left + 59) / 60);
+			}
+		}
 	}
 	if (fallen) {
 		line += fmt::format("; {} fallen", fallen);
@@ -4426,6 +4478,69 @@ bool Bot::TacticsTargetQuiet(Mob* tar) const
 	return p && tar && p->DamagePct(tar->GetID()) < kChainQuietPct;
 }
 
+bool Bot::TacticsHoldForTank(Mob* t, bool ordered)
+{
+	const BotTacticsPlan* p = GetTacticsPlan();
+	if (!p || !t || !t->IsNPC()) {
+		return false;
+	}
+
+	// Tanks go straight in; everyone else gives the tank a moment first, or
+	// waits for the health % a raid encounter asks for.
+	const uint16 id = t->GetID();
+	if (p->IsMainTank(GetID()) || p->AssignedAdd(GetID()) == id) {
+		return false;
+	}
+
+	Mob* tank = p->main_tank_id ? entity_list.GetMob(p->main_tank_id) : nullptr;
+	if (!IsAlive(tank)) {
+		return false;
+	}
+
+	// The mob is on a player of ours: defend now. The tank's head start is
+	// for a mob the tank holds; one beating on the player gets everybody
+	// (the tank's taunt takes it, and the aggro back-off keeps the casters
+	// honest).
+	if (Mob* victim = t->GetTarget(); victim && victim->IsClient() && p->IsMember(victim->GetID())) {
+		return false;
+	}
+
+	// How long we have been holding for this one.
+	const uint32 now = Timer::GetCurrentTime();
+	if (m_lead_mob_id != id || now - m_lead_seen_ms > 5000) {
+		m_lead_mob_id  = id;
+		m_lead_from_ms = now;
+	}
+	m_lead_seen_ms = now;
+
+	if (p->has_encounter && p->encounter_mob_id == id && p->encounter.assist_hp) {
+		return t->GetHPRatio() > p->encounter.assist_hp;
+	}
+
+	if (p->assist_target_id != id) {
+		if (ordered) {
+			// On its way in. A player tanks at their own pace, a tanking pet
+			// goes when its owner does, and with a camp the plan never takes
+			// up a mob out there: no lead to wait for.
+			return tank->IsBot() && !TacticsOutOfCamp(t) && now - m_lead_from_ms < kOrderedLeadMaxMs;
+		}
+		// Another fight is on: an add, not the tank's lead. None yet: the plan
+		// sees a new one at its next rebuild, a second at most.
+		return !p->assist_target_id && now - m_lead_from_ms < kNewFightMs;
+	}
+
+	const uint32 since = now - p->assist_since_ms;
+	if (p->key & kKeyRaid) {
+		// The raid's target: the tank builds its lead first. Join once it
+		// has held the mob that long, or the mob is already hurt, or --
+		// never stall a raid on a tank that cannot get it -- twice that.
+		const bool holds = t->GetHateTop() == tank;
+		return !((holds && since >= kRaidAssistDelayMs) || t->GetHPRatio() <= kRaidAssistHPRatio || since >= 2 * kRaidAssistDelayMs);
+	}
+
+	return t->GetHPRatio() > kAssistHPRatio && since < kAssistDelayMs;
+}
+
 bool Bot::TryTacticsAssist(Client* leash_owner, float leash_distance)
 {
 	const BotTacticsPlan* p = GetTacticsPlan();
@@ -4464,41 +4579,8 @@ bool Bot::TryTacticsAssist(Client* leash_owner, float leash_distance)
 		return false;
 	}
 
-	// Tanks go straight in; everyone else gives the tank a moment first, or
-	// waits for the health % a raid encounter asks for.
-	const bool tanking = p->IsMainTank(GetID()) || add == want_id;
-
-	// The mob is on a player of ours: defend now. The tank's head start is
-	// for a mob the tank holds; one beating on the player gets everybody
-	// (the tank's taunt takes it, and the aggro back-off keeps the casters
-	// honest).
-	Mob* const victim   = t->GetTarget();
-	const bool defending = victim && victim->IsClient() && p->IsMember(victim->GetID());
-
-	if (!tanking && !defending) {
-		const bool raid_unit = (p->key & kKeyRaid) != 0;
-
-		if (p->has_encounter && p->encounter_mob_id == want_id && p->encounter.assist_hp) {
-			if (t->GetHPRatio() > p->encounter.assist_hp) {
-				return false;
-			}
-		}
-		else if (raid_unit && want_id == p->assist_target_id) {
-			// The raid's target: the tank builds its lead first. Join once it
-			// has held the mob that long, or the mob is already hurt, or --
-			// never stall a raid on a tank that cannot get it -- twice that.
-			Mob*         tank   = p->main_tank_id ? entity_list.GetMob(p->main_tank_id) : nullptr;
-			const uint32 since  = Timer::GetCurrentTime() - p->assist_since_ms;
-			const bool   holds  = IsAlive(tank) && t->GetHateTop() == tank;
-			const bool   joined = (holds && since >= kRaidAssistDelayMs) ||
-				t->GetHPRatio() <= kRaidAssistHPRatio || since >= 2 * kRaidAssistDelayMs;
-			if (!joined) {
-				return false;
-			}
-		}
-		else if (t->GetHPRatio() > kAssistHPRatio && Timer::GetCurrentTime() - p->assist_since_ms < kAssistDelayMs) {
-			return false;
-		}
+	if (TacticsHoldForTank(t)) {
+		return false;
 	}
 
 	AddToHateList(t, 1);
@@ -4589,7 +4671,17 @@ void Bot::TacticsTankChecks(Mob* tar)
 		LogInfo("[BotTactics] [{}] taunt [{}] on [{}]", GetCleanName(), holding ? "on" : "off", tar->GetCleanName());
 	}
 
-	if (holding && (tar->IsRaidTarget() || GetHPRatio() < 40.0f)) {
+	if (!holding) {
+		return;
+	}
+
+	// A raid boss: up from its first swings at us, not once we are nearly dead
+	// (Derakor had the main tank at 21% after 9 seconds). Each tank that takes
+	// over does the same. Anything else: only in need.
+	Mob* const leader = p->camp_leader_id ? entity_list.GetMob(p->camp_leader_id) : nullptr;
+	const bool boss   = (p->key & kKeyRaid) && p->IsMainTank(GetID()) && tar->GetTarget() == this && CombatRange(tar) &&
+		bot_tactics.IsBossFight(*p, tar->CastToNPC(), leader ? leader->GetLevel() : GetLevel());
+	if (boss || tar->IsRaidTarget() || GetHPRatio() < 40.0f) {
 		TryDefensiveDiscipline();
 	}
 }
@@ -6618,7 +6710,7 @@ bool Bot::TacticsEncounterPositioning(Mob* tar)
 
 void Bot::TryDefensiveDiscipline()
 {
-	const uint16 spell_id = DefensiveDisciplineFor(GetClass(), GetLevel());
+	const uint16 spell_id = TankDisciplineFor(GetClass(), GetLevel());
 	if (!IsValidSpell(spell_id) || FindBuff(spell_id)) {
 		return;
 	}
@@ -7881,7 +7973,10 @@ bool Bot::TacticsShedAggro()
 {
 	const BotTacticsPlan* p = GetTacticsPlan();
 	if (
-		!p || (TankWeight(this) && GetClass() != Class::ShadowKnight) || p->IsMainTank(GetID()) || p->IsOffTank(GetID()) ||
+		// Every tank-class bot but the main tank is on the off-tank list, so
+		// testing that list kept shadow knights out altogether: test for an add
+		// it is really holding.
+		!p || (TankWeight(this) && GetClass() != Class::ShadowKnight) || p->IsMainTank(GetID()) || p->AssignedAdd(GetID()) ||
 		GetFeigned() || m_feign_spell_ms || IsFDPulling() || GetPullingFlag() || GetReturningFlag() || IsCasting()
 	) {
 		return false;

@@ -16,6 +16,11 @@ void bot_command_mesmerize(Client *c, const Seperator *sep)
 	std::list<Bot*> sbl;
 	MyBots::PopulateSBL_BySpawnedBots(c, sbl);
 
+	// The best mez a bot of ours can cast now: the list is in spell id order,
+	// not by level.
+	Mob*         best_target = nullptr;
+	STBaseEntry* best_entry  = nullptr;
+
 	for (auto list_iter : *local_list) {
 		auto local_entry = list_iter;
 		if (helper_spell_check_fail(local_entry))
@@ -25,18 +30,29 @@ void bot_command_mesmerize(Client *c, const Seperator *sep)
 		if (!target_mob)
 			continue;
 
-		if (spells[local_entry->spell_id].max_value[EFFECTIDTOINDEX(1)] < target_mob->GetLevel())
+		// No max level (0) means the default one, as in Mob::IsImmuneToSpell.
+		int max_level = spells[local_entry->spell_id].max_value[EFFECTIDTOINDEX(1)];
+		if (!max_level)
+			max_level = RuleI(Spells, BaseImmunityLevel);
+		if (max_level < target_mob->GetLevel())
 			continue;
 
-		my_bot = ActionableBots::Select_ByMinLevelAndClass(c, local_entry->target_type, sbl, local_entry->spell_level, local_entry->caster_class, target_mob);
-		if (!my_bot)
+		if (best_entry && local_entry->spell_level <= best_entry->spell_level)
 			continue;
 
+		auto candidate = ActionableBots::Select_ByMinLevelAndClass(c, local_entry->target_type, sbl, local_entry->spell_level, local_entry->caster_class, target_mob);
+		if (!candidate || !candidate->CheckSpellRecastTimer(local_entry->spell_id))
+			continue;
+
+		my_bot      = candidate;
+		best_target = target_mob;
+		best_entry  = local_entry;
+	}
+
+	if (my_bot) {
 		uint32 dont_root_before = 0;
-		if (helper_cast_standard_spell(my_bot, target_mob, local_entry->spell_id, true, &dont_root_before))
-			target_mob->SetDontRootMeBefore(dont_root_before);
-
-		break;
+		if (helper_cast_standard_spell(my_bot, best_target, best_entry->spell_id, true, &dont_root_before))
+			best_target->SetDontRootMeBefore(dont_root_before);
 	}
 
 	helper_no_available_bots(c, my_bot);

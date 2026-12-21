@@ -292,9 +292,12 @@ public:
 	bool GetGuardFlag() const { return m_guard_flag; }
 	void SetGuardFlag(bool flag = true) { m_guard_flag = flag; }
 	bool GetHoldFlag() const { return m_hold_flag; }
-	void SetHoldFlag(bool flag = true) { m_hold_flag = flag; }
+	void SetHoldFlag(bool flag = true) { m_hold_flag = flag; if (flag) { ClearAttackOrder(); } }
 	bool GetAttackFlag() const { return m_attack_flag; }
 	void SetAttackFlag(bool flag = true) { m_attack_flag = flag; }
+	// ^attack: go for this mob, after the tank's lead unless `now`.
+	void SetAttackOrder(uint16 mob_id, bool now) { m_attack_order_id = mob_id; m_attack_order_now = now; }
+	void ClearAttackOrder() { m_attack_order_id = 0; m_attack_order_now = false; }
 	bool GetAttackingFlag() const { return m_attacking_flag; }
 	bool GetPullFlag() const { return m_pull_flag; }
 	void SetPullFlag(bool flag = true) { m_pull_flag = flag; }
@@ -911,7 +914,7 @@ public:
 	Mob* SetFollowMob(Client* leash_owner);
 
 	Mob* GetBotTarget(Client* bot_owner);
-	void SetOwnerTarget(Client* bot_owner);
+	void SetOwnerTarget(Client* bot_owner, Mob* attack_target = nullptr);
 	bool IsValidTarget(
 		Client* bot_owner,
 		Client* leash_owner,
@@ -1013,6 +1016,9 @@ public:
 	bool TacticsChainCheck();              // our turn in the chain: cast it
 	bool TacticsHeal();                    // healer triage over the whole unit
 	bool TryTacticsAssist(Client* leash_owner, float leash_distance);
+	// The tank builds its lead on this mob first: do not go in yet. Asked by
+	// everything that sends us at a mob: assist, auto-defend, ^attack (ordered).
+	bool TacticsHoldForTank(Mob* t, bool ordered = false);
 	Mob* TacticsRetarget(Mob* tar);
 	void TacticsTankChecks(Mob* tar);
 	void TryDefensiveDiscipline();
@@ -1244,6 +1250,11 @@ private:
 	bool m_guard_flag;
 	bool m_hold_flag;
 	bool m_attack_flag;
+	uint16 m_attack_order_id  = 0;     // ^attack: the mob ordered, until we are sent in
+	bool   m_attack_order_now = false; // ...^attack now: no waiting for the tank
+	uint16 m_lead_mob_id  = 0;         // TacticsHoldForTank: the mob we hold for...
+	uint32 m_lead_from_ms = 0;         // ...since then...
+	uint32 m_lead_seen_ms = 0;         // ...and last asked about
 	bool m_attacking_flag;
 	bool m_pull_flag;
 	bool m_pulling_flag;

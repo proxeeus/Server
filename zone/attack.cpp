@@ -2803,11 +2803,24 @@ bool NPC::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::SkillTy
 	if (give_exp && give_exp->HasOwner()) {
 		bool owner_in_group = false;
 
+		// A raid bot has no Group: without the raid check a raid kill credited
+		// to a bot (usual: the damage top is the last raid member on the hate
+		// list) gave its player no experience at all.
+		auto in_owners_raid = [](Mob* m) {
+			Mob* bot_owner = m && m->IsBot() ? m->GetUltimateOwner() : nullptr;
+			if (!bot_owner || !bot_owner->IsClient()) {
+				return false;
+			}
+			Raid* raid = entity_list.GetRaidByBot(m->CastToBot());
+			return raid && raid == entity_list.GetRaidByClient(bot_owner->CastToClient());
+		};
+
 		if (
 			(
 				give_exp->HasGroup() &&
 				give_exp->GetGroup()->IsGroupMember(give_exp->GetUltimateOwner())
 			) ||
+			in_owners_raid(give_exp) ||
 			(
 				give_exp->IsPet() &&
 				(
@@ -2815,7 +2828,8 @@ bool NPC::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::SkillTy
 					(
 						give_exp->GetOwner()->HasGroup() &&
 						give_exp->GetOwner()->GetGroup()->IsGroupMember(give_exp->GetOwner()->GetUltimateOwner())
-					)
+					) ||
+					in_owners_raid(give_exp->GetOwner())
 				)
 			)
 		) {
@@ -3062,6 +3076,11 @@ bool NPC::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::SkillTy
 		((killer_mob && (killer_mob->IsClient() || (killer_mob->HasOwner() && killer_mob->GetUltimateOwner()->IsClient()) ||
 		(killer_mob->IsNPC() && killer_mob->CastToNPC()->GetSwarmInfo() && killer_mob->CastToNPC()->GetSwarmInfo()->GetOwner() && killer_mob->CastToNPC()->GetSwarmInfo()->GetOwner()->IsClient())))
 		|| (killer_mob && is_ldon_treasure))
+		// A bot is a player's even while that player is dead or away and it holds
+		// camp with no owner attached (Bot::BeginOwnerHold): without this Derakor
+		// left no corpse at all, killed 90 s after his raid's leader died (Kael
+		// 2026-12-21).
+		|| (killer_mob && (killer_mob->IsBot() || (killer_mob->HasOwner() && killer_mob->GetUltimateOwner()->IsBot())))
 		// Special check to see if an NPC killed a player bot
 		|| (killer_mob != 0 && killer_mob->IsNPC() && (this->IsPlayerBotNPC())))
 	{

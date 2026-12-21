@@ -2498,7 +2498,19 @@ void Bot::AI_Process()
 		// through to the normal fight this tick
 	}
 
-	if (GetAttackFlag()) { // Push owner's target onto our hate list
+	// ^attack: the mob that was targeted when it was given. The tank goes at
+	// once, the rest when it has its lead (TacticsHoldForTank).
+	if (m_attack_order_id) {
+		Mob* ordered = entity_list.GetMob(m_attack_order_id);
+		if (!ordered || ordered->IsCorpse() || ordered->GetHP() <= 0) {
+			ClearAttackOrder();
+		}
+		else if (m_attack_order_now || !TacticsHoldForTank(ordered, true)) {
+			ClearAttackOrder();
+			SetOwnerTarget(bot_owner, ordered);
+		}
+	}
+	else if (GetAttackFlag()) { // Push owner's target onto our hate list
 		SetOwnerTarget(bot_owner);
 	}
 	else if (GetPullFlag()) { // Push owner's target onto our hate list and set flags so other bots do not aggro
@@ -3111,6 +3123,16 @@ bool Bot::TryAutoDefend(Client* bot_owner, float leash_distance) {
 							LogInfo("[BotAI] [{}] auto-defend holds: [{}] is {}", GetCleanName(), hater->GetCleanName(),
 								pulled ? "being pulled" : "out of camp");
 						}
+						continue;
+					}
+
+					// The tank's own first hit puts its player on the mob's list
+					// (Mob::AddToHateList, "if other is a bot"), and this sent every
+					// bot in within a second: the lead TryTacticsAssist waits for
+					// never happened (Derakor, 2026-12-21: on a bard one second
+					// after the order). A mob hitting a player is still
+					// everybody's at once (TacticsHoldForTank).
+					if (hater && TacticsHoldForTank(hater)) {
 						continue;
 					}
 
@@ -3847,7 +3869,7 @@ Client* Bot::SetLeashOwner(Client* bot_owner, Group* bot_group, Raid* raid, uint
 	return leash_owner;
 }
 
-void Bot::SetOwnerTarget(Client* bot_owner) {
+void Bot::SetOwnerTarget(Client* bot_owner, Mob* attack_target) {
 	if (GetPet() && PULLING_BOT) {
 		GetPet()->SetPetOrder(m_previous_pet_order);
 	}
@@ -3861,7 +3883,9 @@ void Bot::SetOwnerTarget(Client* bot_owner) {
 
 	if (NOT_HOLDING && NOT_PASSIVE) {
 
-		auto attack_target = bot_owner->GetTarget();
+		if (!attack_target) {
+			attack_target = bot_owner->GetTarget();
+		}
 		if (attack_target) {
 
 			InterruptSpell();

@@ -33,6 +33,20 @@ void bot_command_invite(Client* bot_owner, const Seperator* sep)
 		return;
 	}
 
+	// Everything that would keep the new bot from spawning, before it is made:
+	// these used to be found out only in bot_command_playerbot_spawn, with the
+	// PlayerBot already gone, and the bot that was not there was then used.
+	if (bot_owner->GetFeigned()) {
+		bot_owner->Message(Chat::White, "You cannot invite a Player Bot while feigned.");
+		return;
+	}
+
+	const int spawn_limit = RuleI(Bots, SpawnLimit);
+	if (Bot::SpawnedBotCount(bot_owner->CharacterID()) >= spawn_limit && !bot_owner->GetGM()) {
+		bot_owner->Message(Chat::White, "You already have %i bots out, the most you can. ^botcamp one first.", spawn_limit);
+		return;
+	}
+
 	auto player_bot = bot_owner->GetTarget()->CastToNPC();
 
 	std::string bot_name = sep->arg[1];
@@ -138,7 +152,14 @@ void bot_command_invite(Client* bot_owner, const Seperator* sep)
 
 		player_bot->Depop(true);
 		bot_command_playerbot_spawn(bot_owner, sep, bot_name);
-		entity_list.GetMobByBotID(bot_id)->CastToBot()->CalcBotStats(true);
+
+		// Not up for some other reason: the bot is made and saved, ^spawn brings it.
+		if (auto new_bot = entity_list.GetMobByBotID(bot_id)) {
+			new_bot->CastToBot()->CalcBotStats(true);
+		}
+		else {
+			bot_owner->Message(Chat::White, "%s is yours but did not appear. Try ^spawn %s.", bot_name.c_str(), bot_name.c_str());
+		}
 	}
 
 }

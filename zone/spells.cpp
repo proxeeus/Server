@@ -5359,11 +5359,20 @@ bool Mob::IsImmuneToSpell(uint16 spell_id, Mob *caster)
 		// check max level for spell
 		effect_index = GetSpellEffectIndex(spell_id, SE_Mez);
 		assert(effect_index >= 0);
+		// No max (0) means the default level, 55, as for stuns (SE_Stun).  The
+		// client's spell file has no max on any mez, and since
+		// 2026_10_25_trilogy_spells_from_spdat.sql neither has spells_new: read
+		// as a limit of 0, every mez was refused on every target.
+		int mez_max_level = spells[spell_id].max_value[effect_index];
+		if (mez_max_level == 0) {
+			mez_max_level = RuleI(Spells, BaseImmunityLevel);
+		}
+
 		// NPCs get to ignore the max level
-		if((GetLevel() > spells[spell_id].max_value[effect_index]) &&
+		if((GetLevel() > mez_max_level) &&
 			(!caster->IsNPC() || (caster->IsNPC() && !RuleB(Spells, NPCIgnoreBaseImmunity))))
 		{
-			LogSpells("Our level ([{}]) is higher than the limit of this Mez spell ([{}])", GetLevel(), spells[spell_id].max_value[effect_index]);
+			LogSpells("Our level ([{}]) is higher than the limit of this Mez spell ([{}])", GetLevel(), mez_max_level);
 			caster->MessageString(Chat::SpellFailure, CANNOT_MEZ_WITH_SPELL);
 			AddToHateList(caster, 1,0,true,false,false,spell_id);
 			return true;
