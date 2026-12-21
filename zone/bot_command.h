@@ -349,8 +349,13 @@ namespace MyBots
 			}
 		}
 		else {
+			Group* group = bot_owner->GetGroup();
+			if (!group) {
+				return;
+			}
+
 			std::list<Bot*> group_list;
-			bot_owner->GetGroup()->GetBotList(group_list);
+			group->GetBotList(group_list);
 			for (auto member_iter : group_list) {
 				if (IsMyBot(bot_owner, member_iter)) {
 					sbl.push_back(member_iter);
@@ -434,8 +439,15 @@ namespace MyBots
 			}
 		}
 		else {
+			// The target's group, not the owner's -- who may be in none (a null
+			// group pointer, on a bare ^botreport with a grouped player targeted).
+			Group* group = target_mob->GetGroup();
+			if (!group) {
+				return;
+			}
+
 			std::list<Bot*> group_list;
-			bot_owner->GetGroup()->GetBotList(group_list);
+			group->GetBotList(group_list);
 			for (auto member_iter : group_list) {
 				if (IsMyBot(bot_owner, member_iter)) {
 					sbl.push_back(member_iter);
@@ -493,8 +505,13 @@ namespace MyBots
 			}
 		}
 		else {
+			Group* group = named_mob->GetGroup();
+			if (!group) {
+				return;
+			}
+
 			std::list<Bot*> group_list;
-			bot_owner->GetGroup()->GetBotList(group_list);
+			group->GetBotList(group_list);
 			for (auto member_iter : group_list) {
 				if (IsMyBot(bot_owner, member_iter)) {
 					sbl.push_back(member_iter);
