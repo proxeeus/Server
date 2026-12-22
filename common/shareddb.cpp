@@ -1896,6 +1896,33 @@ void SharedDatabase::LoadSpells(void *data, int max_spells) {
 		sp[tempid].damage_shield_type = 0;
 	}
 
+	// 2026_10_25_trilogy_spells_from_spdat.sql took the client's buffduration,
+	// 0 for 179 player spells that get their length from the formula alone (the
+	// Lich line, slows, Tashan, damage shields, regenerations...). The length
+	// was right -- 0 is "no cap" to CalcBuffDuration_formula -- but everything
+	// that reads buffduration took them for instant spells: a Lich was a
+	// Cannibalize to the bots, a DoT a nuke. Give them the cap the formula
+	// reaches at level 100: players stop at 60, but casting NPCs go to 99
+	// (The Sleeper, Kerafyrm), and every one of them keeps the length it had.
+	// Bard songs keep theirs: pulses are judged by it (IsPulsingBardSong).
+	int capped = 0;
+	for (int id = 0; id < max_spells; ++id) {
+		auto& s = sp[id];
+		bool bard_only = s.classes[Class::Bard - 1] < 255;
+		for (int c = 0; bard_only && c < Class::PLAYER_CLASS_COUNT; ++c) {
+			bard_only = c == Class::Bard - 1 || s.classes[c] >= 255;
+		}
+		if (s.buff_duration != 0 || s.buff_duration_formula < 1 || s.buff_duration_formula > 15 || bard_only) {
+			continue;
+		}
+		const int tics = CalcBuffDuration_formula(100, s.buff_duration_formula, 0);
+		if (tics > 0) {
+			s.buff_duration = tics;
+			++capped;
+		}
+	}
+	LogInfo("Spells with a duration formula and no cap given one: [{}]", capped);
+
 	LoadDamageShieldTypes(sp, max_spells);
 }
 
