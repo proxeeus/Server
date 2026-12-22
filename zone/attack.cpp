@@ -7180,6 +7180,35 @@ bool Client::CheckDualWield()
 	return zone->random.Int(1, 375) <= chance;
 }
 
+// Mobs will only dual wield w/ the flag or have a secondary weapon
+// For now, SpecialAbility::QuadrupleAttack means innate DW when Combat:UseLiveCombatRounds is true
+bool Mob::HasOffHandRounds()
+{
+	return GetSpecialAbility(SpecialAbility::DualWield) ||
+		(RuleB(Combat, UseLiveCombatRounds) && GetSpecialAbility(SpecialAbility::QuadrupleAttack)) ||
+		GetEquippedItemFromTextureSlot(EQ::textures::weaponSecondary) != 0;
+}
+
+// Combat:NPCTripleAttackInLiveRounds: a third main hand attack after a double attack, for NPCs flagged with
+// SpecialAbility::TripleAttack. The chance is the one the old rounds use (level + NPCTripleAttackModifier).
+// Not for NPCs with an off hand (they already reach four attacks), pets, charmed NPCs or mercenaries.
+bool Mob::CheckNPCTripleAttack()
+{
+	if (!RuleB(Combat, NPCTripleAttackInLiveRounds) || !GetSpecialAbility(SpecialAbility::TripleAttack)) {
+		return false;
+	}
+
+	if (!IsNPC() || IsMerc() || IsPet() || IsTempPet() || IsCharmed()) {
+		return false;
+	}
+
+	if (CanThisClassDualWield() && HasOffHandRounds()) {
+		return false;
+	}
+
+	return zone->random.Int(0, 99) < (GetLevel() + NPCTripleAttackModifier);
+}
+
 void Mob::DoMainHandAttackRounds(Mob *target, ExtraAttackOptions *opts, bool rampage)
 {
 	if (!target) {
@@ -7189,9 +7218,13 @@ void Mob::DoMainHandAttackRounds(Mob *target, ExtraAttackOptions *opts, bool ram
 	if (RuleB(Combat, UseLiveCombatRounds)) {
 		// A "quad" on live really is just a successful dual wield where both double attack
 		// The mobs that could triple lost the ability to when the triple attack skill was added in
+		// (Combat:NPCTripleAttackInLiveRounds gives it back)
 		Attack(target, EQ::invslot::slotPrimary, false, false, false, opts);
 		if (CanThisClassDoubleAttack() && CheckDoubleAttack()) {
 			Attack(target, EQ::invslot::slotPrimary, false, false, false, opts);
+			if (!rampage && CheckNPCTripleAttack()) {
+				Attack(target, EQ::invslot::slotPrimary, false, false, false, opts);
+			}
 			if ((IsPet() || IsTempPet()) && IsPetOwnerClient()) {
 				int chance = spellbonuses.PC_Pet_Flurry + itembonuses.PC_Pet_Flurry + aabonuses.PC_Pet_Flurry;
 				if (chance && zone->random.Roll(chance)) {
@@ -7243,11 +7276,7 @@ void Mob::DoOffHandAttackRounds(Mob *target, ExtraAttackOptions *opts, bool ramp
 		return;
 	}
 
-	// Mobs will only dual wield w/ the flag or have a secondary weapon
-	// For now, SpecialAbility::QuadrupleAttack means innate DW when Combat:UseLiveCombatRounds is true
-	if ((GetSpecialAbility(SpecialAbility::DualWield) ||
-		(RuleB(Combat, UseLiveCombatRounds) && GetSpecialAbility(SpecialAbility::QuadrupleAttack))) ||
-		GetEquippedItemFromTextureSlot(EQ::textures::weaponSecondary) != 0) {
+	if (HasOffHandRounds()) {
 		if (CheckDualWield()) {
 			Attack(target, EQ::invslot::slotSecondary, false, false, false, opts);
 			if (CanThisClassDoubleAttack() && GetLevel() > 35 && CheckDoubleAttack() && !rampage) {
