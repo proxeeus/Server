@@ -1845,6 +1845,13 @@ bool Bot::Process()
 
 	SpellProcess();
 
+	// Bolts and arrows in the air. A client does this in Client::Process and
+	// an NPC in Mob::AI_Process, which a bot never runs: its bolts were stored
+	// (TrySpellProjectile) and never landed, and once all ten slots were taken
+	// every further one failed. 1,412 Seeking Flames of Seukor in seven raid
+	// logs, not one hit or resist (Kael, Temple of Veeshan, 2026-12).
+	ProjectileAttack();
+
 	// Era regen: note when the current sit began, for the "seated more than
 	// 60 s" HP bonus (Mob::CalcEraHPRegen).  A player's client stamps this on
 	// the sit transition itself; a bot has no packet for it, so sample here.
@@ -11698,6 +11705,11 @@ float Bot::GetBotCasterMaxRange(float melee_distance_max) {// Calculate caster d
 	caster_distance_max = GetBotCasterRange() * GetBotCasterRange();
 	if (!GetBotCasterRange() && GetLevel() >= GetStopMeleeLevel() && GetClass() >= Class::Warrior && GetClass() <= Class::Berserker) {
 		caster_distance_max = MAX_CASTER_DISTANCE[GetClass() - 1];
+
+		// A raid's healers stand well back (bot_tactics.cpp); ^casterrange wins.
+		if (const float standoff = TacticsHealerStandoff(); standoff > 0.0f) {
+			caster_distance_max = standoff * standoff;
+		}
 	}
 	if (caster_distance_max) {
 		caster_distance_min = melee_distance_max;
