@@ -373,13 +373,10 @@ int TrilogyClient::PickSummonTargetSlot() const
 // ============================================================
 // PurgeStaleCursorRowsForItem — see trilogy_client.h for the contract.
 //
-// Trade staging on Trilogy is metadata-only (HandleTradeMoveItem doesn't
-// touch DB or m_inv), so a trade closed WITHOUT OP_CancelTrade leaves the
-// cursor row stranded in DB.  The client-side cursor is empty; the server's
-// CheckLoreConflict sees the row and blocks every future summon of that id.
-// A GM using `#si <same_id>` is asking for a fresh copy — deleting the
-// stale rows first is the intended semantic.  Also pops the m_inv cursor
-// stack of any entries with this item_id to keep in-memory consistent.
+// A cursor row the client isn't showing is invisible to the player, but
+// CheckLoreConflict sees it and blocks every future summon of that id.  A GM
+// using `#si <same_id>` is asking for a fresh copy, so those rows go first.
+// The row of the item the client IS holding stays: it is a real item.
 // ============================================================
 int TrilogyClient::PurgeStaleCursorRowsForItem(uint32 item_id)
 {
@@ -387,18 +384,12 @@ int TrilogyClient::PurgeStaleCursorRowsForItem(uint32 item_id)
 
 	auto r = database.QueryDatabase(fmt::format(
 	    "DELETE FROM `inventory` WHERE `charid`={} AND `itemid`={} "
-	    "AND (`slotid`=33 OR (`slotid` BETWEEN 8000 AND 8010))",
-	    CharacterID(), item_id));
+	    "AND (`slotid`=33 OR (`slotid` BETWEEN 8000 AND 8999)) AND `slotid`<>{}",
+	    CharacterID(), item_id, std::max(0, m_tzs->HeldCursorDbSlot(this))));
 	const int deleted = r.Success() ? static_cast<int>(r.RowsAffected()) : 0;
+	m_cursor_queue.Forget(item_id); // or it would still arrive, with no row behind it
 
-	// Drain m_inv cursor of any entries whose item id matches — the stack
-	// order isn't preserved by PopItem-and-repush, but we don't care: the
-	// caller (command_summonitem) is about to create a fresh instance.
-	auto& inv = GetInv();
-	while (auto* top = inv.GetItem(EQ::invslot::slotCursor)) {
-		if (!top->GetItem() || top->GetItem()->ID != item_id) break;
-		if (auto* popped = inv.PopItem(EQ::invslot::slotCursor)) safe_delete(popped);
-	}
+	if (deleted > 0) RebuildCursorFromDB();
 
 	if (deleted > 0) {
 		LogInfo("[TrilogyClient] PurgeStaleCursorRowsForItem char={} item={} "
@@ -1528,6 +1519,7 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 			m_tzs->SendToSession(m_session_key, 0x2c21,
 			                     reinterpret_cast<const uint8_t*>(&mv),
 			                     static_cast<uint32_t>(sizeof(mv)));
+			if (wire_slot == 0) m_tzs->OnServerClearedCursor(this);
 			break;
 		}
 
@@ -5575,23 +5567,48 @@ void TrilogyClient::HandleOutgoingWhoAllResponse(const EQApplicationPacket* app)
 // delta via OP_TradeMoneyUpdate (0x3d21), one packet per non-zero denomination.
 //
 // The update is INCREMENTAL — the client adds `amount` (@8) of denomination
-// `type` (@4; 0=cp 1=sp 2=gp 3=pp) to its purse (0x496743 compare 0x213d).  Coin
-// rewards (givecash / QuestReward) are deltas the server already added to the
-// PlayerProfile, so relaying them here keeps the live display in sync without a relog.
+// `type` (@4; 0=cp 1=sp 2=gp 3=pp) to its purse (0x496743 compare 0x213d) and
+// redraws the coin windows.  It is a plain 32-bit add with no sign check, so a
+// negative amount takes coin away.  Relaying what the server did to the
+// PlayerProfile keeps the live display in sync without a relog.
+//
+// The client also has an absolute "set purse" (0x21f9 -> 0x4960ae), not used
+// here: it does not redraw, and it would undo a coin move the client has already
+// made but whose OP_MoveCoin has not reached us yet.  Deltas cannot.
 // ============================================================
-void TrilogyClient::SendTrilogyMoneyDelta(uint32 copper, uint32 silver, uint32 gold, uint32 platinum)
+void TrilogyClient::SendTrilogyMoneyDelta(int32 copper, int32 silver, int32 gold, int32 platinum)
 {
 	struct TradeMoneyUpdate { int32_t trader; int32_t type; int32_t amount; };
 	auto push = [&](int32_t type, int32_t amount) {
-		if (amount <= 0) return;
+		if (amount == 0) return;
 		TradeMoneyUpdate u{ 0, type, amount };
 		m_tzs->SendToSession(m_session_key, 0x3d21,
 		                     reinterpret_cast<const uint8_t*>(&u), sizeof(u));
 	};
-	push(0, static_cast<int32_t>(copper));
-	push(1, static_cast<int32_t>(silver));
-	push(2, static_cast<int32_t>(gold));
-	push(3, static_cast<int32_t>(platinum));
+	push(0, copper);
+	push(1, silver);
+	push(2, gold);
+	push(3, platinum);
+}
+
+// ============================================================
+// SendTrilogyCoinSound — the sound of paying for something.
+//
+// 0x3d21 is silent.  0x2048 {uint32 spawn id, int16 sound (0..719)} plays a
+// numbered sound at that spawn (0x496743 compare 0x2048 -> 0x40e3ea ->
+// 0x4e286f); sound 0x8a is BuyItem.WAV, what the client plays itself on a
+// merchant purchase (0x496743 compare 0x2027).
+// ============================================================
+void TrilogyClient::SendTrilogyCoinSound()
+{
+	static constexpr int16_t kBuyItemSound = 0x8a;
+#pragma pack(push, 1)
+	struct PlaySoundAtSpawn { uint32_t spawn_id; int16_t sound; int16_t pad; };
+#pragma pack(pop)
+	static_assert(sizeof(PlaySoundAtSpawn) == 8, "0x2048 payload must be 8 bytes");
+	PlaySoundAtSpawn out{ TranslateId(static_cast<uint32_t>(GetID())), kBuyItemSound, 0 };
+	m_tzs->SendToSession(m_session_key, 0x4820,
+	                     reinterpret_cast<const uint8_t*>(&out), sizeof(out));
 }
 
 // ============================================================
@@ -6704,6 +6721,16 @@ void TrilogyClient::HandleMoneyOnCorpse(const EQApplicationPacket* app)
 
 	m_tzs->SendToSession(m_session_key, 0x5020, buf,
 	                     static_cast<uint32_t>(sizeof(buf)));
+
+	// On 1 and 3 the client adds these coins to its purse itself (0x464e5b), and
+	// Corpse::MakeLootRequestPackets has just added the same ones to the
+	// PlayerProfile.  Move the baseline along, or Tick() relays them a second time.
+	if (response == 1 || response == 3) {
+		const auto* money = reinterpret_cast<const ::moneyOnCorpseStruct*>(app->pBuffer);
+		m_tzs->AdvanceMoneyBaseline(m_session_key,
+		                            static_cast<int32_t>(money->copper), static_cast<int32_t>(money->silver),
+		                            static_cast<int32_t>(money->gold),   static_cast<int32_t>(money->platinum));
+	}
 }
 
 bool TrilogyClient::InputHoldActive() const
@@ -6804,66 +6831,131 @@ void TrilogyClient::FlushPendingLootEcho()
 }
 
 // ============================================================
-// v29c cursor deferred-delivery — a server-side queue of summoned items.
+// v29c cursor — deliveries, and the cursor rows behind them.
 //
-// EnqueueOrSendSummonedItem: if the v29c client's cursor is already showing
-// an item, we can't send another OP_SummonedItem — it will be silently
-// dropped client-side and the loot appears to vanish (item lives on
-// server-side cursor queue at DB 8000+ until next zone-in relocation).
-// CLIENT DISAGREES in part: its 0x7821 handler (0x496743 compare 0x2178 →
-// 0x494884) keeps its own 36-slot summoned-item list (0x6b67b4) and only
-// rejects an item whose id matches the cursor item or one already queued —
-// it answers that with 0x2c21 to_slot=-1.  We still hold every item
-// server-side until the cursor clears.
-// Instead we queue the pre-built wire bytes and dispatch them one at a
-// time as the client clears its cursor via OP_MoveItem.
-//
-// OnClientCursorCleared: called from TrilogyZoneServer::HandleMoveItem
-// after a from_wire=0 move (drop, equip, destroy, place-in-bag).  Clears
-// the busy flag, and if a queued summon is waiting, pops it and sends it —
-// this immediately re-arms busy so the next dequeue waits for another
-// cursor clear.  Net effect: rapid multi-loot works and every item lands
-// on cursor in sequence.
+// The client keeps a list of its own for items sent with 0x7821, but destroys
+// one whose id is already on the cursor or on that list (0x494884).  Two of the
+// same gem bought in a row lost the second one that way.  So we hold them and
+// send the next when the cursor is empty; see trilogy_cursor.h.
 // ============================================================
 
-void TrilogyClient::EnqueueOrSendSummonedItem(const uint8_t* wire, uint32_t size)
+void TrilogyClient::SendCursorDelivery(const TrilogyCursor::Delivery* d)
+{
+	if (!d) return;
+	LogInfo("[TRILOGY-LOOT] Cursor free — sending OP_SummonedItem item_id={} charges={} ({} bytes); waiting={}",
+	        d->item_id, d->charges, d->wire.size(), m_cursor_queue.Waiting());
+	m_tzs->SendToSession(m_session_key, 0x7821, d->wire.data(),
+	                     static_cast<uint32_t>(d->wire.size()));
+}
+
+void TrilogyClient::EnqueueOrSendSummonedItem(uint32_t item_id, int16_t charges,
+                                              const uint8_t* wire, uint32_t size)
 {
 	if (!wire || size == 0) return;
 
-	if (!m_client_cursor_busy) {
-		m_client_cursor_busy = true;
-		LogInfo("[TRILOGY-LOOT] Cursor free — sending OP_SummonedItem now ({} bytes), busy=true",
-		        size);
-		m_tzs->SendToSession(m_session_key, 0x7821, wire, size);
-		return;
+	const auto* now = m_cursor_queue.Offer({item_id, charges, std::vector<uint8_t>(wire, wire + size)});
+	if (!now) {
+		LogInfo("[TRILOGY-LOOT] Cursor busy (item_id={}) — holding OP_SummonedItem item_id={}; waiting={}",
+		        m_cursor_queue.ItemId(), item_id, m_cursor_queue.Waiting());
 	}
+	SendCursorDelivery(now);
+}
 
-	if (m_pending_summons.size() >= kMaxPendingSummons) {
-		LogInfo("[TRILOGY-LOOT] Cursor queue full ({}); dropping OP_SummonedItem "
-		        "(should never happen with normal loot volume)",
-		        m_pending_summons.size());
-		return;
-	}
-	m_pending_summons.emplace_back(wire, wire + size);
-	LogInfo("[TRILOGY-LOOT] Cursor busy — queued OP_SummonedItem ({} bytes); queue_depth={}",
-	        size, m_pending_summons.size());
+void TrilogyClient::OnClientCursorPulled()
+{
+	m_cursor_queue.Pulled();
+}
+
+void TrilogyClient::OnClientCursorHolding(uint32_t item_id, int16_t charges)
+{
+	m_cursor_queue.Holding(item_id, charges);
 }
 
 void TrilogyClient::OnClientCursorCleared()
 {
-	m_client_cursor_busy = false;
-	if (m_pending_summons.empty()) {
-		return;
+	SendCursorDelivery(m_cursor_queue.Cleared());
+}
+
+bool TrilogyClient::OnClientRefusedDuplicate()
+{
+	return m_cursor_queue.RefusedDuplicate();
+}
+
+int TrilogyClient::AllocCursorDbSlot(uint32 char_id)
+{
+	auto r = database.QueryDatabase(fmt::format(
+	    "SELECT COALESCE(MAX(`slotid`), 0) FROM `inventory` WHERE `charid`={} AND "
+	    "(`slotid`={} OR `slotid` BETWEEN {} AND {})",
+	    char_id, TrilogyCursor::kCursorSlot,
+	    TrilogyCursor::kCursorQueueBegin, TrilogyCursor::kCursorQueueEnd));
+	if (!r.Success() || r.RowCount() == 0) return -1;
+	const int last = Strings::ToInt(r.begin()[0]);
+	if (last == 0) return TrilogyCursor::kCursorSlot;
+	if (last == TrilogyCursor::kCursorSlot) return TrilogyCursor::kCursorQueueBegin + 1;
+	return last < TrilogyCursor::kCursorQueueEnd ? last + 1 : -1;
+}
+
+bool TrilogyClient::StoreItemOnCursor(const EQ::ItemInstance& inst)
+{
+	const int slot = AllocCursorDbSlot(CharacterID());
+	if (slot < 0) {
+		LogError("[TrilogyClient] StoreItemOnCursor char={} item={}: no cursor row available",
+		         CharacterID(), inst.GetItem() ? inst.GetItem()->ID : 0);
+		return false;
 	}
-	auto next = std::move(m_pending_summons.front());
-	m_pending_summons.pop_front();
-	m_client_cursor_busy = true;
-	LogInfo("[TRILOGY-LOOT] Cursor cleared — dispatching next queued OP_SummonedItem "
-	        "({} bytes); remaining_queue={}",
-	        static_cast<unsigned>(next.size()),
-	        m_pending_summons.size());
-	m_tzs->SendToSession(m_session_key, 0x7821, next.data(),
-	                     static_cast<uint32_t>(next.size()));
+	if (!database.SaveInventory(CharacterID(), &inst, static_cast<int16>(slot))) return false;
+	RebuildCursorFromDB();
+	return true;
+}
+
+void TrilogyClient::RebuildCursorFromDB()
+{
+	auto& inv = GetInv();
+	while (!inv.CursorEmpty()) {
+		auto* old = inv.PopItem(EQ::invslot::slotCursor);
+		safe_delete(old);
+	}
+
+	auto r = database.QueryDatabase(fmt::format(
+	    "SELECT `slotid`, `itemid`, `charges`, `color`, `augslot1`, `augslot2`, `augslot3`, "
+	    "`augslot4`, `augslot5`, `augslot6` FROM `inventory` WHERE `charid`={} AND "
+	    "(`slotid`={} OR `slotid` BETWEEN {} AND {} OR `slotid` BETWEEN {} AND {}) ORDER BY `slotid`",
+	    CharacterID(), TrilogyCursor::kCursorSlot,
+	    TrilogyCursor::kCursorBagBase, TrilogyCursor::kCursorBagBase + 9,
+	    TrilogyCursor::kCursorQueueBegin, TrilogyCursor::kCursorQueueEnd));
+	if (!r.Success()) return;
+
+	EQ::ItemInstance* front = nullptr; // row 33, held back until its contents are in
+	auto push_front_item = [&] {
+		if (front) inv.PushCursor(*front);
+		safe_delete(front);
+	};
+	for (auto row = r.begin(); row != r.end(); ++row) {
+		const int slot = Strings::ToInt(row[0]);
+		uint32    aug[6];
+		for (int i = 0; i < 6; ++i) aug[i] = Strings::ToUnsignedInt(row[4 + i]);
+		const int16 charges = static_cast<int16>(Strings::ToInt(row[2]));
+		auto* inst = database.CreateItem(Strings::ToUnsignedInt(row[1]), charges,
+		                                 aug[0], aug[1], aug[2], aug[3], aug[4], aug[5]);
+		if (!inst) continue;
+		inst->SetColor(Strings::ToUnsignedInt(row[3]));
+		if (charges == 0x7FFF)                      inst->SetCharges(-1);
+		else if (charges == 0 && inst->IsStackable()) inst->SetCharges(1);
+
+		if (slot == TrilogyCursor::kCursorSlot) {
+			front = inst;
+			continue;
+		}
+		if (slot < TrilogyCursor::kCursorQueueBegin) {
+			if (front && front->IsClassBag())
+				front->PutItem(static_cast<uint8>(slot - TrilogyCursor::kCursorBagBase), *inst);
+		} else {
+			push_front_item();
+			inv.PushCursor(*inst);
+		}
+		safe_delete(inst);
+	}
+	push_front_item();
 }
 
 // ============================================================
@@ -8728,12 +8820,12 @@ void TrilogyClient::HandleItemPacket(const EQApplicationPacket* app)
 		}
 	}
 
-	// Cursor deliveries route through the deferred-summon queue so multi-item
-	// loot doesn't silently drop past the first item (v29c only renders one
-	// cursor item at a time).  ItemPacketLimbo, ItemPacketTrade@slotCursor, and
+	// Cursor deliveries go out one at a time, or the client destroys a second
+	// item of the same id (see trilogy_cursor.h).  ItemPacketLimbo, ItemPacketTrade@slotCursor, and
 	// (via ItemPacketLoot) OP_SummonedItem all share opcode 0x7821 wire-side.
 	if (wire_opcode == 0x7821) {
-		EnqueueOrSendSummonedItem(reinterpret_cast<const uint8_t*>(&ci),
+		EnqueueOrSendSummonedItem(inst->GetItem() ? inst->GetItem()->ID : 0, inst->GetCharges(),
+		                          reinterpret_cast<const uint8_t*>(&ci),
 		                          static_cast<uint32_t>(sizeof(ci)));
 	} else {
 		m_tzs->SendToSession(m_session_key, wire_opcode,

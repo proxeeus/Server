@@ -1914,30 +1914,6 @@ static bool TranslateTrilogyCombatAbility(
 }
 
 // ============================================================
-// TrilogyWireSlotToEmuSlot — convert a v29c wire inventory slot
-// into its modern EQEmu (RoF2) slot equivalent.  Mirrors the
-// inline `wire_to_db` lambdas already used by the move-item /
-// drop-item paths in this file so we don't introduce a second
-// encoding.  Used by the ApplyPoison bridge below; safe to call
-// from any inbound path that carries an inventory-slot field.
-//
-// wire == 0          → cursor (session-tracked cursor_from_db when
-//                       set by a prior pickup, else 33 = slotCursor)
-// wire 1..20         → identity (head/chest/.../primary etc.)
-// wire 21..29        → +1 shift (general 21-29 ↔ EQEmu 22-30)
-// wire 250..339      → +1 shift (bag-content 250-339 ↔ 251-340)
-// anything else      → -1 (caller should drop the packet)
-// ============================================================
-static int TrilogyWireSlotToEmuSlot(uint32_t wire, int cursor_from_db)
-{
-	if (wire == 0)                  return (cursor_from_db >= 0) ? cursor_from_db : 33;
-	if (wire >= 1   && wire <= 20)  return static_cast<int>(wire);
-	if (wire >= 21  && wire <= 29)  return static_cast<int>(wire) + 1;
-	if (wire >= 250 && wire <= 339) return static_cast<int>(wire) + 1;
-	return -1;
-}
-
-// ============================================================
 // EncryptTrilogyProfilePacket — rolling-key stream cipher applied
 // to the zlib-compressed PlayerProfile buffer.  Inverse of the client's
 // decrypt, eqgame.exe 0x4a3977 (key ds:0x5fe78c + 0x65e7, step 0x37a9,
@@ -2964,22 +2940,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		else if (opcode == ZN_OP_ChannelMsg)
 			HandleChannelMessage(addr, port, s, payload, plen);
 		else if (opcode == ZN_OP_MoveItem) {
-			// Snapshot from_slot BEFORE HandleMoveItem runs — if it was 0 the client
-			// just emptied its cursor (drop, destroy, equip, place-in-bag).  We use
-			// that as the trigger to dispatch any queued OP_SummonedItem (deferred
-			// cursor deliveries from rapid multi-loot / #si / spells) — a
-			// server-side post-move check: pop the next summoned item once the
-			// cursor slot is empty.  See
-			// TrilogyClient::OnClientCursorCleared for full rationale.
-			uint32_t cursor_clear_probe = 0xFFFFFFFFu;
-			if (plen >= sizeof(Trilogy::structs::MoveItem_Struct)) {
-				cursor_clear_probe =
-				    reinterpret_cast<const Trilogy::structs::MoveItem_Struct*>(payload)->from_slot;
-			}
-			HandleMoveItem(addr, port, s, payload, plen);
-			if (cursor_clear_probe == 0 && s.trilogy_client) {
-				s.trilogy_client->OnClientCursorCleared();
-			}
+			OnMoveItem(addr, port, s, payload, plen);
 		}
 		else if (opcode == ZN_OP_DropItem && s.trilogy_client)
 			HandleDropItem(addr, port, s, payload, plen);
@@ -3138,6 +3099,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				memset(cd, 0, sizeof(::ClickDoor_Struct));
 				cd->doorid    = payload[0];
 				cd->player_id = static_cast<uint16>(s.trilogy_client->GetID());
+				// Locks look for the key or lockpick on m_inv's cursor.
+				if (HeldCursorDbSlot(s.trilogy_client) >= 0) HeldToCursorFront(s);
 				s.trilogy_client->Handle_OP_ClickDoor(&doorpkt);
 			}
 		}
@@ -4089,7 +4052,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					uint32_t wire_slot = 0;
 					memcpy(&wire_slot, payload, 4);
 					const int emu_slot =
-					    TrilogyWireSlotToEmuSlot(wire_slot, s.cursor_from_db);
+					    WireToInvSlot(s, wire_slot);
 					if (emu_slot < 0) break;
 					::ApplyPoison_Struct ap{};
 					ap.inventorySlot = static_cast<uint32_t>(emu_slot);
@@ -4320,10 +4283,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				int16_t wire_slot = 0;
 				memcpy(&wire_slot, payload, 2);
 				const int emu_slot =
-				    TrilogyWireSlotToEmuSlot(
-				        static_cast<uint32_t>(static_cast<uint16_t>(wire_slot)),
-				        s.cursor_from_db);
+				    WireToInvSlot(s, static_cast<uint32_t>(static_cast<uint16_t>(wire_slot)));
 				if (emu_slot >= 0) {
+					const int before = s.trilogy_client->GetCursorState().Charges();
 					::DeleteItem_Struct di{};
 					di.from_slot       = static_cast<uint32_t>(emu_slot);
 					di.to_slot         = 0;
@@ -4332,6 +4294,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					                        sizeof(::DeleteItem_Struct));
 					memcpy(pkt.pBuffer, &di, sizeof(di));
 					s.trilogy_client->Handle_OP_DeleteItem(&pkt);
+					AfterCursorUnitUsed(s, static_cast<uint32_t>(static_cast<uint16_t>(wire_slot)), before);
 				}
 			}
 		}
@@ -4361,8 +4324,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				memcpy(&cs, payload, sizeof(::Consume_Struct));
 				const uint32_t wire_slot = cs.slot;
 				const int emu_slot =
-				    TrilogyWireSlotToEmuSlot(cs.slot, s.cursor_from_db);
+				    WireToInvSlot(s, cs.slot);
 				if (emu_slot >= 0) {
+					const int before = s.trilogy_client->GetCursorState().Charges();
 					// Lazy m_inv sync from DB.  Trilogy direct-DB paths
 					// (HandleShopPlayerBuy, NPC trade returns, loot transfers)
 					// write to the `inventory` table without touching m_inv,
@@ -4411,6 +4375,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					                        sizeof(::Consume_Struct));
 					memcpy(pkt.pBuffer, &cs, sizeof(cs));
 					s.trilogy_client->Handle_OP_Consume(&pkt);
+					AfterCursorUnitUsed(s, wire_slot, before);
 				}
 			}
 		}
@@ -5009,69 +4974,89 @@ void TrilogyZoneServer::SendInventoryItems(const std::string& addr, int port, Se
 	// deleted; only items with no free home are left in place.  Once a cursor-queue
 	// item is relocated into a normal slot, slots 8000+ empty and it stops resurfacing.
 	{
-		bool occ_gen[31]   = {}; // general DB 23..30 occupied
-		int  bagslots[31]  = {}; // container capacity at general DB 23..30 (0 = not a container)
-		bool occ_cont[331] = {}; // bag-content DB 251..330 occupied
-		std::vector<int> to_relocate; // cursor/queue + orphaned content slots, in drain order
+		bool             occ[331]     = {}; // general DB 23..30 and content DB 251..330
+		int              bagslots[31] = {}; // capacity of the container at DB 23..30, 0 = none
+		std::map<int, bool> loose;          // slot -> is a bag; no client slot shows these
 
+		// Besides the cursor rows: trade stage rows left by a crash, and the
+		// contents of a bag in either place (see trilogy_cursor.h).
 		auto r = database.QueryDatabase(fmt::format(
 		    "SELECT i.`slotid`, it.`itemclass`, it.`bagslots` FROM `inventory` i "
 		    "LEFT JOIN `items` it ON i.`itemid` = it.`id` WHERE i.`charid`={} AND "
 		    "(i.`slotid` BETWEEN 23 AND 30 OR i.`slotid` BETWEEN 251 AND 330 OR i.`slotid`=33 "
-		    "OR i.`slotid` BETWEEN 8000 AND 8010) ORDER BY i.`slotid`",
-		    s.char_id));
+		    "OR i.`slotid` BETWEEN 351 AND 360 OR i.`slotid` BETWEEN 8000 AND 8999 "
+		    "OR i.`slotid` BETWEEN {} AND {}) ORDER BY i.`slotid`",
+		    s.char_id, TrilogyCursor::kStageBegin, TrilogyCursor::kStageBagEnd));
 		if (r.Success())
 			for (auto row = r.begin(); row != r.end(); ++row) {
-				const int sl        = Strings::ToInt(row[0]);
-				const int itemclass = row[1] ? Strings::ToInt(row[1]) : 0;
-				const int bs        = row[2] ? Strings::ToInt(row[2]) : 0;
-				if (sl >= 23 && sl <= 30) {
-					occ_gen[sl] = true;
-					if (itemclass == 1 && bs > 0) bagslots[sl] = bs;
-				} else if (sl >= 251 && sl <= 330) {
-					occ_cont[sl] = true;
-				} else if (sl == 33 || (sl >= 8000 && sl <= 8010)) {
-					to_relocate.push_back(sl); // cursor + cursor-queue
+				const int  sl     = Strings::ToInt(row[0]);
+				const bool is_bag = row[1] && Strings::ToInt(row[1]) == 1;
+				const int  bs     = row[2] ? Strings::ToInt(row[2]) : 0;
+				if (sl <= 330 && sl != 33) {
+					occ[sl] = true;
+					if (sl <= 30 && is_bag && bs > 0) bagslots[sl] = std::min(bs, 10);
+				} else {
+					loose[sl] = is_bag;
+					if (is_bag && bs > 0 && TrilogyCursor::BagContentBase(sl) < 0) loose[sl] = false;
 				}
 			}
 
 		// Orphaned bag-content rows: parent general slot isn't a container, or the
-		// content index is beyond that bag's capacity.  Detected after the scan so
-		// bagslots[] is fully populated.
+		// content index is beyond that bag's capacity.
 		for (int sl = 251; sl <= 330; ++sl) {
-			if (!occ_cont[sl]) continue;
-			const int g   = 23 + (sl - 251) / 10;
-			const int idx = (sl - 251) % 10;
-			if (g < 23 || g > 30 || bagslots[g] <= 0 || idx >= bagslots[g])
-				to_relocate.push_back(sl);
+			if (occ[sl] && (sl - 251) % 10 >= bagslots[23 + (sl - 251) / 10]) loose[sl] = false;
 		}
 
-		if (!to_relocate.empty()) {
-			// Ordered list of free visible target slots: general first, then bag contents.
-			std::vector<int> free_slots;
-			for (int g = 23; g <= 30; ++g) if (!occ_gen[g]) free_slots.push_back(g);
-			for (int g = 23; g <= 30; ++g) {
-				if (bagslots[g] <= 0) continue;
-				const int base = 251 + (g - 23) * 10;
-				const int n    = bagslots[g] > 10 ? 10 : bagslots[g];
-				for (int j = 0; j < n; ++j)
-					if (!occ_cont[base + j]) free_slots.push_back(base + j);
-			}
+		auto move_row = [&](int from, int to) {
+			database.QueryDatabase(fmt::format(
+			    "UPDATE `inventory` SET `slotid`={} WHERE `charid`={} AND `slotid`={}",
+			    to, s.char_id, from));
+			LogInfo("[TrilogyZone] InvRelocate char={}: moved slotid={} -> {}", s.char_id, from, to);
+			occ[to] = true;
+			loose.erase(from);
+		};
 
-			size_t fi = 0;
-			for (int from_slot : to_relocate) {
-				if (fi >= free_slots.size()) {
-					LogInfo("[TrilogyZone] InvRelocate char={}: no free slot, leaving item at slotid={}",
-					        s.char_id, from_slot);
-					continue;
-				}
-				const int to_slot = free_slots[fi++];
-				database.QueryDatabase(fmt::format(
-				    "UPDATE `inventory` SET `slotid`={} WHERE `charid`={} AND `slotid`={}",
-				    to_slot, s.char_id, from_slot));
-				LogInfo("[TrilogyZone] InvRelocate char={}: moved slotid={} -> {}",
-				        s.char_id, from_slot, to_slot);
+		// A bag first, to a general slot and with its contents.
+		std::vector<int> bags;
+		for (const auto& [sl, is_bag] : loose) if (is_bag) bags.push_back(sl);
+		for (int sl : bags) {
+			const int from_base = TrilogyCursor::BagContentBase(sl);
+			for (int g = 23; g <= 30; ++g) {
+				const int to_base = TrilogyCursor::BagContentBase(g);
+				bool      clear   = !occ[g];
+				for (int j = 0; clear && j < 10; ++j) clear = !occ[to_base + j];
+				if (!clear) continue;
+				move_row(sl, g);
+				for (int j = 0; j < 10; ++j) if (loose.count(from_base + j)) move_row(from_base + j, to_base + j);
+				break;
 			}
+		}
+
+		std::vector<int> free_slots;
+		for (int g = 23; g <= 30; ++g) if (!occ[g]) free_slots.push_back(g);
+		for (int g = 23; g <= 30; ++g)
+			for (int j = 0; j < bagslots[g]; ++j)
+				if (!occ[251 + (g - 23) * 10 + j]) free_slots.push_back(251 + (g - 23) * 10 + j);
+
+		size_t           fi = 0;
+		std::vector<int> rest;
+		for (const auto& [sl, is_bag] : loose) {
+			// The contents of a bag that found no room stay with it.
+			bool with_bag = false;
+			for (const auto& [parent, bag] : loose) {
+				const int base = bag ? TrilogyCursor::BagContentBase(parent) : -1;
+				if (base >= 0 && sl >= base && sl < base + 10) with_bag = true;
+			}
+			if (!is_bag && !with_bag) rest.push_back(sl);
+			else LogInfo("[TrilogyZone] InvRelocate char={}: no room for a bag, leaving slotid={}", s.char_id, sl);
+		}
+		for (int sl : rest) {
+			if (fi >= free_slots.size()) {
+				LogInfo("[TrilogyZone] InvRelocate char={}: no free slot, leaving item at slotid={}",
+				        s.char_id, sl);
+				continue;
+			}
+			move_row(sl, free_slots[fi++]);
 		}
 	}
 
@@ -8039,16 +8024,16 @@ void TrilogyZoneServer::HandleChannelMessage(const std::string& addr, int port, 
 // The client opens an NPC trade by sending OP_TradeRequest (0xd120, 8 B from
 // eqgame.exe 0x4cba05, Trade_Window_Struct {int32 fromid; int32 toid;}); the server echoes
 // OP_TradeAccepted (0xe620) with the ids swapped to pop the window open.  The
-// player then moves items into wire slots 3000-3007 (staged via
-// HandleTradeMoveItem) and may drag coins in (OP_TradeCoins 0xe420).  Clicking
+// player then moves items into wire slots 3000-3007 (HandleMoveItem +
+// SyncTradeSlot) and may drag coins in (OP_TradeCoins 0xe420).  Clicking
 // "Give" sends OP_Click_Give (0xda20); cancelling sends OP_CancelTrade (0xdb20).
 //
 // We do NOT route through Client::FinishTrade — Trilogy carried inventory is
 // persisted DB-direct and m_inv is not kept in lock-step with client moves.
-// Items dropped into the window are only RECORDED on the session (the inventory
-// DB row is left in place) so an abandoned trade can never lose items.  On Give
-// the rows are deleted and EVENT_TRADE fires (quest NPCs only); non-quest NPCs
-// do nothing and the client returns items locally.
+// A row dropped into the window moves to a stage slot (DB 9100-9107), because the
+// client shows its old slot as empty and lets the player fill it.  On Give the
+// rows are deleted and EVENT_TRADE fires (quest NPCs only); otherwise they are
+// returned (ReturnStagedTradeItem), or recovered at the next zone-in.
 //
 // PC-to-PC trade
 // --------------
@@ -9590,6 +9575,12 @@ void TrilogyZoneServer::HandleSocialCommand(const std::string& addr, int port, S
 		const auto* sp = reinterpret_cast<const ::Split_Struct*>(payload);
 		LogInfo("[TrilogyZone] Social: char={} /split {}p {}g {}s {}c",
 		        s.char_name, sp->platinum, sp->gold, sp->silver, sp->copper);
+		// The client took these exact coins off its purse before it sent this
+		// (0x4cfd5f).  Move the baseline with it, so Tick() relays only what the
+		// server does differently: other change, our share, or a refused split.
+		AdvanceMoneyBaseline(SessionKey(addr, port),
+		                     -static_cast<int32_t>(sp->copper), -static_cast<int32_t>(sp->silver),
+		                     -static_cast<int32_t>(sp->gold),   -static_cast<int32_t>(sp->platinum));
 		tc->Handle_OP_Split(app);
 		delete app;
 		break;
@@ -10891,6 +10882,175 @@ TrilogyZoneServer::Session* TrilogyZoneServer::FindSessionByEntityId(uint16_t en
 }
 
 // ============================================================
+// Inventory rows as trilogy_cursor.h wants to see them.
+// ============================================================
+namespace {
+struct TrilogyDbStore {
+	uint32_t char_id;
+
+	TrilogyCursor::Stack Read(int slot)
+	{
+		TrilogyCursor::Stack st;
+		auto r = database.QueryDatabase(fmt::format(
+		    "SELECT `itemid`, `charges` FROM `inventory` WHERE `charid`={} AND `slotid`={}", char_id, slot));
+		if (!r.Success() || r.RowCount() == 0) return st;
+		auto row   = r.begin();
+		st.item_id = Strings::ToUnsignedInt(row[0]);
+		st.charges = Strings::ToInt(row[1]);
+		const EQ::ItemData* item = database.GetItem(st.item_id);
+		st.stackable = item && item->Stackable && item->StackSize > 1;
+		if (st.stackable && st.charges <= 0) st.charges = 1; // as GetInventory reads it
+		return st;
+	}
+	void MoveRow(int from, int to)
+	{
+		database.QueryDatabase(fmt::format(
+		    "UPDATE `inventory` SET `slotid`={} WHERE `charid`={} AND `slotid`={}", to, char_id, from));
+	}
+	void SetCharges(int slot, int n)
+	{
+		database.QueryDatabase(fmt::format(
+		    "UPDATE `inventory` SET `charges`={} WHERE `charid`={} AND `slotid`={}", n, char_id, slot));
+	}
+	void DeleteRow(int slot)
+	{
+		database.QueryDatabase(fmt::format(
+		    "DELETE FROM `inventory` WHERE `charid`={} AND `slotid`={}", char_id, slot));
+	}
+	void SplitRow(int from, int to, int n)
+	{
+		database.QueryDatabase(fmt::format(
+		    "INSERT INTO `inventory` (`charid`,`slotid`,`itemid`,`charges`,`color`) "
+		    "SELECT `charid`,{},`itemid`,{},`color` FROM `inventory` WHERE `charid`={} AND `slotid`={}",
+		    to, n, char_id, from));
+	}
+	bool HasContents(int base)
+	{
+		auto r = database.QueryDatabase(fmt::format(
+		    "SELECT 1 FROM `inventory` WHERE `charid`={} AND `slotid` BETWEEN {} AND {} LIMIT 1",
+		    char_id, base, base + 9));
+		return r.Success() && r.RowCount() > 0;
+	}
+	void MoveContents(int from_base, int to_base)
+	{
+		database.QueryDatabase(fmt::format(
+		    "UPDATE `inventory` SET `slotid`=`slotid`-{}+{} WHERE `charid`={} AND `slotid` BETWEEN {} AND {}",
+		    from_base, to_base, char_id, from_base, from_base + 9));
+	}
+	int AllocCursorRow() { return TrilogyClient::AllocCursorDbSlot(char_id); }
+};
+} // namespace
+
+int TrilogyZoneServer::ResolveCursorDbSlot(const Session& s)
+{
+	if (!s.trilogy_client) return -1;
+	const auto&    cur  = s.trilogy_client->GetCursorState();
+	const uint32_t held = cur.ItemId(); // 0 = not known
+
+	if (s.cursor_from_db >= 0) {
+		const uint32_t id = TrilogyDbStore{s.char_id}.Read(s.cursor_from_db).item_id;
+		if (id != 0 && (held == 0 || id == held)) return s.cursor_from_db;
+	}
+
+	auto r = database.QueryDatabase(fmt::format(
+	    "SELECT `slotid` FROM `inventory` WHERE `charid`={} AND "
+	    "(`slotid`={} OR `slotid` BETWEEN {} AND {}){} ORDER BY (`charges`={}) DESC, `slotid` LIMIT 1",
+	    s.char_id, TrilogyCursor::kCursorSlot,
+	    TrilogyCursor::kCursorQueueBegin, TrilogyCursor::kCursorQueueEnd,
+	    held ? fmt::format(" AND `itemid`={}", held) : std::string(), cur.Charges()));
+	return (r.Success() && r.RowCount() > 0) ? Strings::ToInt(r.begin()[0]) : -1;
+}
+
+int TrilogyZoneServer::HeldCursorDbSlot(TrilogyClient* tc)
+{
+	Session* sp = tc ? FindSessionByEntityId(static_cast<uint16_t>(tc->GetID())) : nullptr;
+	return (sp && tc->GetCursorState().ItemId()) ? ResolveCursorDbSlot(*sp) : -1;
+}
+
+void TrilogyZoneServer::OnServerClearedCursor(TrilogyClient* tc)
+{
+	if (!tc) return;
+	if (Session* sp = FindSessionByEntityId(static_cast<uint16_t>(tc->GetID()))) sp->cursor_from_db = -1;
+	tc->OnClientCursorCleared();
+}
+
+int TrilogyZoneServer::HeldToCursorFront(Session& s)
+{
+	const int src_db = ResolveCursorDbSlot(s);
+	if (src_db < 0 || src_db == TrilogyCursor::kCursorSlot) return src_db;
+
+	TrilogyDbStore db{s.char_id};
+	if (!TrilogyCursor::FreeCursorFront(db)) {
+		LogInfo("[TrilogyZone] char={} a full bag is waiting on the cursor", s.char_id);
+		return -1;
+	}
+	TrilogyCursor::ExecuteMove(db, src_db, TrilogyCursor::kCursorSlot, 0, false);
+	ResyncMInvForRefund(s, {src_db, TrilogyCursor::kCursorSlot}); // skips worn slots
+	s.cursor_from_db = TrilogyCursor::kCursorSlot;
+	return src_db;
+}
+
+int TrilogyZoneServer::WireToInvSlot(Session& s, uint32_t wire)
+{
+	if (wire != 0) return (wire < 2000) ? WireToDbSlot(wire) : -1;
+
+	const int held = ResolveCursorDbSlot(s);
+	if (held < 0) return -1;
+	// m_inv finds a lifted item in the slot it came from, but not in a worn slot
+	// (ApplyWornSlotPickupSideEffects took it out) or behind another cursor item.
+	if (!TrilogyCursor::IsCursorRow(held) && !TrilogyCursor::IsWornSlot(held) &&
+	    !TrilogyCursor::IsStageSlot(held))
+		return held;
+	return HeldToCursorFront(s) >= 0 ? TrilogyCursor::kCursorSlot : -1;
+}
+
+void TrilogyZoneServer::AfterCursorUnitUsed(Session& s, uint32_t wire, int charges_before)
+{
+	if (wire != 0 || !s.trilogy_client) return;
+	if (charges_before > 1) SyncCursorState(s);
+	else OnServerClearedCursor(s.trilogy_client); // the client removes the last one itself
+}
+
+void TrilogyZoneServer::SyncCursorState(Session& s)
+{
+	if (!s.trilogy_client) return;
+	if (s.cursor_from_db >= 0) {
+		const auto held = TrilogyDbStore{s.char_id}.Read(s.cursor_from_db);
+		if (held.item_id != 0) {
+			s.trilogy_client->OnClientCursorHolding(held.item_id, static_cast<int16_t>(held.charges));
+			return;
+		}
+		s.cursor_from_db = -1;
+	}
+	s.trilogy_client->OnClientCursorCleared();
+}
+
+TrilogyCursor::MoveResult TrilogyZoneServer::ExecuteDbMove(Session& s, int from_db, int to_db,
+                                                           uint32_t client_count, bool from_cursor)
+{
+	TrilogyDbStore db{s.char_id};
+	const auto     res = TrilogyCursor::ExecuteMove(db, from_db, to_db, client_count, from_cursor);
+
+	static const char* const kActions[] = {"none", "FAILED (no source row)", "move", "split", "merge", "swap"};
+	LogInfo("[TrilogyZone] MoveItem char={} db {} -> {} count={} : {} moved={} left_in={}",
+	        s.char_id, from_db, to_db, client_count,
+	        kActions[static_cast<int>(res.plan.action)], res.plan.moved, res.residual);
+
+	if (res.plan.action == TrilogyCursor::MoveAction::None) {
+		// Put back where it came from.  A worn slot was emptied in m_inv when the
+		// item was lifted (ApplyWornSlotPickupSideEffects), so it goes back on.
+		RefreshWornSlotsAfterMove(s, from_db, -1, /*destroy_path=*/true);
+		return res;
+	}
+	if (res.plan.action == TrilogyCursor::MoveAction::Fail) return res;
+
+	std::vector<int> touched = {from_db, res.from_db, to_db, TrilogyCursor::kCursorSlot};
+	ResyncMInvForRefund(s, touched);
+	RefreshWornSlotsAfterMove(s, from_db, to_db, /*destroy_path=*/false);
+	return res;
+}
+
+// ============================================================
 // Bot ^invgive cursor materialization
 //
 // Bot::FinishTrade(BotTradeClientNoDropNoTrade) reads the cursor item via
@@ -10910,88 +11070,21 @@ int TrilogyZoneServer::MaterializeCursorForBotTrade(TrilogyClient* tc)
 	if (!sp) return -1;
 	Session& s = *sp;
 
-	// If m_inv.cursor is already populated (e.g. #si, summon, loot), the
-	// shared FinishTrade path will work as-is.  Treat as "no cleanup needed"
-	// by returning the sentinel 33 (FinalizeCursorAfterBotTrade no-ops on it).
-	if (tc->GetInv().GetItem(EQ::invslot::slotCursor)) {
-		LogInfo("[TrilogyZone] BotTrade: cursor already in m_inv for char={} — no materialization needed",
-		        s.char_id);
-		return 33;
-	}
-
-	// Resolve source DB slot — first try the session-tracked pickup slot,
-	// then fall back to DB slot 33 / 8000-8010 (cursor queue).
-	int src_db = s.cursor_from_db;
+	// FinishTrade takes the front cursor item, so the held one has to be there.
+	// A worn source is finished by Finalize's RefreshWornSlotsAfterMove.
+	const int src_db = HeldToCursorFront(s);
 	if (src_db < 0) {
-		auto r = database.QueryDatabase(fmt::format(
-		    "SELECT `slotid` FROM `inventory` WHERE `charid`={} AND "
-		    "(`slotid`=33 OR (`slotid` BETWEEN 8000 AND 8010)) "
-		    "ORDER BY `slotid` ASC LIMIT 1", s.char_id));
-		if (r.Success() && r.RowCount() > 0) {
-			src_db = static_cast<int>(Strings::ToInt(r.begin()[0]));
-		}
-	}
-	if (src_db < 0) {
-		LogInfo("[TrilogyZone] BotTrade: char={} cursor empty (no cursor_from_db, no DB row)",
-		        s.char_id);
+		LogInfo("[TrilogyZone] BotTrade: char={} cursor empty", s.char_id);
 		return -1;
 	}
-
-	// Read item from DB at the source slot.
-	auto r = database.QueryDatabase(fmt::format(
-	    "SELECT `itemid`, `charges`, `color`, `augslot1`, `augslot2`, `augslot3`, "
-	    "`augslot4`, `augslot5`, `augslot6` "
-	    "FROM `inventory` WHERE `charid`={} AND `slotid`={}", s.char_id, src_db));
-	if (!r.Success() || r.RowCount() == 0) {
-		LogInfo("[TrilogyZone] BotTrade: char={} src_db={} has no inventory row", s.char_id, src_db);
-		return -1;
-	}
-
-	auto row = r.begin();
-	const uint32 item_id = static_cast<uint32>(Strings::ToInt(row[0]));
-	if (item_id == 0) return -1;
-	const int16  charges = static_cast<int16>(Strings::ToInt(row[1]));
-	const uint32 color   = static_cast<uint32>(Strings::ToInt(row[2]));
-	const uint32 aug1    = static_cast<uint32>(Strings::ToInt(row[3]));
-	const uint32 aug2    = static_cast<uint32>(Strings::ToInt(row[4]));
-	const uint32 aug3    = static_cast<uint32>(Strings::ToInt(row[5]));
-	const uint32 aug4    = static_cast<uint32>(Strings::ToInt(row[6]));
-	const uint32 aug5    = static_cast<uint32>(Strings::ToInt(row[7]));
-	const uint32 aug6    = static_cast<uint32>(Strings::ToInt(row[8]));
-
-	EQ::ItemInstance* inst = database.CreateItem(item_id, charges, aug1, aug2, aug3, aug4, aug5, aug6);
-	if (!inst) {
-		LogInfo("[TrilogyZone] BotTrade: char={} CreateItem({}) failed", s.char_id, item_id);
-		return -1;
-	}
-	inst->SetColor(color);
-
 	auto& inv = tc->GetInv();
-	inv.PushCursor(*inst);
-	delete inst;
+	tc->RebuildCursorFromDB();
+	s.cursor_from_db        = TrilogyCursor::kCursorSlot;
+	s.bot_trade_cursor_size = inv.CursorSize();
 
-	// Persist the new cursor queue (DB slot 33) and remove the source row in
-	// one shot so DB and m_inv stay consistent regardless of whether the
-	// subsequent FinishTrade succeeds or bails into ResetTrade.
-	{
-		auto sc = inv.cursor_cbegin(), ec = inv.cursor_cend();
-		database.SaveCursor(s.char_id, sc, ec);
-	}
-	if (src_db != 33) {
-		database.QueryDatabase(fmt::format(
-		    "DELETE FROM `inventory` WHERE `charid`={} AND `slotid`={}",
-		    s.char_id, src_db));
-		// Mirror the DB delete in m_inv so FindFreeSlot/CalcBonuses/lore
-		// checks don't see a ghost.  Worn slots are handled downstream by
-		// Finalize's RefreshWornSlotsAfterMove (full equip-event chain).
-		auto is_worn = [](int slot) {
-			return (slot >= 1 && slot <= 20) || slot == EQ::invslot::slotAmmo;
-		};
-		if (!is_worn(src_db)) {
-			auto* old = inv.PopItem(static_cast<int16>(src_db));
-			safe_delete(old);
-		}
-	}
+	EQ::ItemInstance* held = inv.GetItem(EQ::invslot::slotCursor);
+	if (!held || !held->GetItem()) return -1;
+	const uint32 item_id = held->GetItem()->ID;
 
 	LogInfo("[TrilogyZone] BotTrade: materialized cursor for char={} from DB slot {} (item_id={})",
 	        s.char_id, src_db, item_id);
@@ -11007,58 +11100,33 @@ void TrilogyZoneServer::FinalizeCursorAfterBotTrade(TrilogyClient* tc, int src_d
 
 	auto& inv = tc->GetInv();
 
-	// Cursor tracking is consumed — the source slot has either been transferred
-	// to the bot or returned via the cursor queue.  Either way the next
-	// HandleMoveItem(0 → ...) must NOT reference the old src.
-	s.cursor_from_db = -1;
-
-	// Detect FinishTrade rejection.  On success it calls DeleteItemInInventory
-	// (slotCursor) which pops m_inv.cursor.  On rejection (class/race/level,
-	// no slot fit, etc.) it leaves the item on cursor with no movement action.
-	// src_db==33 is the sentinel "cursor was already populated; Materialize
-	// no-oped" — no rollback needed for that case.
-	const bool trade_rejected =
-	    (src_db != 33) && (inv.GetItem(EQ::invslot::slotCursor) != nullptr);
+	// FinishTrade took the item if the cursor is one shorter.  On rejection
+	// (class/race/level, no slot fit, etc.) it leaves it there.
+	if (src_db < 0) return;
+	const bool trade_rejected = inv.CursorSize() >= s.bot_trade_cursor_size;
 
 	if (trade_rejected) {
-		// Materialize already DELETEd DB[src_db] and (for non-worn) popped
-		// m_inv[src_db].  Put the cursor item back where it came from so the
-		// player's visible state matches "nothing happened."
-		EQ::ItemInstance* restore = inv.GetItem(EQ::invslot::slotCursor)->Clone();
+		// It was on the cursor already: still on the client's, nothing to undo.
+		if (TrilogyCursor::IsCursorRow(src_db)) return;
 
-		// Drain the cursor queue and persist empty so DB[33] / DB[8000-8999]
-		// are cleared.
-		while (auto* p = inv.PopItem(EQ::invslot::slotCursor)) {
-			safe_delete(p);
-		}
-		{
-			auto sc = inv.cursor_cbegin(), ec = inv.cursor_cend();
-			database.SaveCursor(s.char_id, sc, ec);
-		}
+		// Put it back where it was lifted from, for the server and the client.
+		TrilogyDbStore db{s.char_id};
+		TrilogyCursor::ExecuteMove(db, TrilogyCursor::kCursorSlot, src_db, 0, false);
+		ResyncMInvForRefund(s, {TrilogyCursor::kCursorSlot, src_db});
+		RefreshWornSlotsAfterMove(s, src_db, -1, /*destroy_path=*/true);
 
-		// Restore DB row + m_inv at src_db.  PutItem internally DeleteItem's
-		// any existing entry first, so this is safe whether the slot is
-		// currently empty (non-worn) or still holds the original (worn,
-		// skipped by Materialize).
-		database.SaveInventory(s.char_id, restore, static_cast<int16>(src_db));
-		inv.PutItem(static_cast<int16>(src_db), *restore);
-
-		// Re-deliver to the client so the visual appears in src_db.  Trilogy
-		// translates ItemPacketTrade → 0x3120 with the right wire slot.
-		tc->SendItemPacket(static_cast<int16>(src_db), restore, ItemPacketTrade);
-
-		// Clear the visual cursor on v29c (no OP_DeleteItem in this client).
 		Trilogy::structs::MoveItem_Struct mv{};
 		mv.from_slot       = 0;
 		mv.to_slot         = 0xFFFFFFFFu;
 		mv.number_in_stack = 0;
 		SendApp(s.source_addr, s.source_port, s, ZN_OP_MoveItem,
 		        reinterpret_cast<const uint8_t*>(&mv), sizeof(mv));
+		if (auto* restored = inv.GetItem(static_cast<int16>(src_db)))
+			tc->SendItemPacket(static_cast<int16>(src_db), restored, ItemPacketTrade);
+		OnServerClearedCursor(tc);
 
 		LogInfo("[TrilogyZone] BotTrade: trade rejected — restored item to DB slot {} for char={}",
 		        src_db, s.char_id);
-
-		safe_delete(restore);
 		tc->Save();
 		return;
 	}
@@ -11076,43 +11144,35 @@ void TrilogyZoneServer::FinalizeCursorAfterBotTrade(TrilogyClient* tc, int src_d
 		RefreshWornSlotsAfterMove(s, src_db, -1, /*destroy_path=*/true);
 	}
 
-	// Visual cursor sync: m_inv.cursor is empty (FinishTrade transferred the
-	// item to the bot) but the wire-level cursor still shows the original
-	// item.  v29c has no OP_DeleteItem; the pattern (see
-	// HandleMemorizeSpell) is OP_MoveItem(from=0, to=0xFFFFFFFF): the client's
-	// inbound 0x2c21 handler 0x492102 frees the item at `from` when `to` is -1.
-	if (!inv.GetItem(EQ::invslot::slotCursor)) {
+	// The client still shows the item unless FinishTrade's delete already told it
+	// (OnServerClearedCursor).  The pattern (see HandleMemorizeSpell) is
+	// OP_MoveItem(from=0, to=0xFFFFFFFF): the client's inbound 0x2c21 handler
+	// 0x492102 frees the item at `from` when `to` is -1.
+	if (tc->GetCursorState().IsHeld()) {
 		Trilogy::structs::MoveItem_Struct mv{};
 		mv.from_slot       = 0;
 		mv.to_slot         = 0xFFFFFFFFu;
 		mv.number_in_stack = 0;
 		SendApp(s.source_addr, s.source_port, s, ZN_OP_MoveItem,
 		        reinterpret_cast<const uint8_t*>(&mv), sizeof(mv));
+		OnServerClearedCursor(tc);
 		LogInfo("[TrilogyZone] BotTrade: cleared wire cursor for char={}", s.char_id);
 	}
 
 	tc->Save();
 }
 
-// Wire ↔ DB slot mapping for the trade handlers (mirrors HandleMoveItem;
-// shared by NPC + PC paths).  Wire slot 0 = cursor (DB 33 by default, or the
-// session's tracked cursor_from_db after a two-step unequip pickup).
-int TrilogyZoneServer::TradeWireToDb(const Session& s, uint32_t w)
+// Wire → DB slot, or -1 (destroy, the cursor, trade and station slots).  Worn
+// slots are the same; the rest is one higher because the client has no charm
+// slot.  Wire 330-339 is the cursor bag (0x496213).
+int TrilogyZoneServer::WireToDbSlot(uint32_t w)
 {
-	if (w == 0)               return (s.cursor_from_db >= 0) ? s.cursor_from_db : 33;
-	if (w >= 1  && w <= 20)   return static_cast<int>(w);
-	if (w >= 21 && w <= 29)   return static_cast<int>(w) + 1;
-	if (w >= 250 && w <= 339) return static_cast<int>(w) + 1;
-	return -1;
-}
-
-// DB content-slot base for the 10 contents of a bag at the given top slot,
-// or -1 if that slot can't hold a container.  Matches the inline lambda in
-// HandleMoveItem (general 23-30 → 251 + (slot-23)*10).
-int TrilogyZoneServer::TradeContBaseFor(int db_slot)
-{
-	if (db_slot >= 23   && db_slot <= 30)   return 251  + (db_slot - 23)   * 10;
-	if (db_slot >= 2000 && db_slot <= 2007) return 2031 + (db_slot - 2000) * 10;
+	if (w >= 1    && w <= 20)   return static_cast<int>(w);
+	if (w >= 21   && w <= 29)   return static_cast<int>(w) + 1;
+	if (w >= 250  && w <= 329)  return static_cast<int>(w) + 1;
+	if (w >= 330  && w <= 339)  return static_cast<int>(w) + 21;
+	if (w >= 2000 && w <= 2007) return static_cast<int>(w);     // bank
+	if (w >= 2030 && w <= 2109) return static_cast<int>(w) + 1; // bank bag contents
 	return -1;
 }
 
@@ -11136,6 +11196,22 @@ static void DeliverTradedItemToTrilogyClient(TrilogyClient* recipient,
 	if (!inst) return;
 	recipient->SendItemPacket(dest_db_slot, inst, ItemPacketTrade);
 	safe_delete(inst);
+}
+
+// Send what is inside the bag at dest_db to the client.
+void TrilogyZoneServer::DeliverBagContents(Session& s, int dest_db)
+{
+	const int base = TrilogyCursor::BagContentBase(dest_db);
+	if (base < 0) return;
+	auto c = database.QueryDatabase(fmt::format(
+	    "SELECT `slotid`,`itemid`,`charges` FROM `inventory` WHERE `charid`={} "
+	    "AND `slotid` BETWEEN {} AND {} ORDER BY `slotid`", s.char_id, base, base + 9));
+	if (!c.Success()) return;
+	for (auto row = c.begin(); row != c.end(); ++row)
+		DeliverTradedItemToTrilogyClient(s.trilogy_client,
+		    static_cast<int16_t>(Strings::ToInt(row[0])),
+		    static_cast<uint32_t>(Strings::ToInt(row[1])),
+		    static_cast<int16_t>(Strings::ToInt(row[2])));
 }
 
 // Free general slots 23-30 plus free bag-content slots inside any equipped
@@ -11169,8 +11245,6 @@ static std::vector<int> TrilogyFreeInventorySlots(uint32 char_id)
 	return free_slots;
 }
 
-static int TrilogyBagContentBase(int db_slot); // defined with HandleDropItem
-
 // ============================================================
 // ReturnStagedTradeItem — give one item that was sitting in a trade window back
 // to its owner, when the trade ends without it changing hands (cancel, a Give
@@ -11183,92 +11257,66 @@ static int TrilogyBagContentBase(int db_slot); // defined with HandleDropItem
 // +0x6c4ec and delete each item object.  Nothing is put back, so the
 // server must re-deliver each staged item itself.
 //
-// Where the item is in the DB decides the work:
-//   - picked up whole from an inventory slot: HandleMoveItem wrote nothing on
-//     the pickup, so the row is still in that slot and only the client's copy
-//     is missing — resend it there.
-//   - a cursor row (33, or the 8000-8010 queue: loot, a partial-stack pickup):
-//     move it to a free slot and resend it there.  With no free slot a slot-33
-//     row goes back on the cursor; a queue row stays for the zone-in relocation.
-// A container's contents move and are resent with it.  Partial-stack pickups
-// come back as their own stack rather than being merged into the source: the
-// client is showing the remainder in that slot, and merging would need the
-// occupied slot redrawn.
+// The row is in a stage slot (9100-9107, or 9110-9189 for what was in a bag).
+// It goes back to the slot it was lifted from when that is still free, else to
+// any free slot, else onto the cursor.  Part of a stack comes back as its own
+// stack rather than merged into the rest: the client is showing the rest, and
+// merging would need that slot redrawn.
 // ============================================================
-void TrilogyZoneServer::ReturnStagedTradeItem(Session& s, uint32_t item_id, int from_db,
+void TrilogyZoneServer::ReturnStagedTradeItem(Session& s, uint32_t item_id, int from_db, int origin_db,
                                               std::vector<int>& free_slots,
                                               std::vector<int>& resync, const char* why)
 {
 	if (!s.trilogy_client || item_id == 0 || from_db < 0) return;
 
-	auto r = database.QueryDatabase(fmt::format(
-	    "SELECT `charges` FROM `inventory` WHERE `charid`={} AND `slotid`={} AND `itemid`={}",
-	    s.char_id, from_db, item_id));
-	if (!r.Success() || r.RowCount() == 0) {
-		LogInfo("[TrilogyZone] TradeReturn ({}) char={} item={} from_db={} — no such row, nothing to return",
+	TrilogyDbStore db{s.char_id};
+	const auto     row = db.Read(from_db);
+	if (row.item_id != item_id) {
+		LogError("[TrilogyZone] TradeReturn ({}) char={} item={} from_db={} — row holds item {}, not returned",
+		         why, s.char_id, item_id, from_db, row.item_id);
+		return;
+	}
+	const int16_t charges = static_cast<int16_t>(row.charges);
+
+	const EQ::ItemData* item   = database.GetItem(item_id);
+	const bool          is_bag = item && item->ItemClass == EQ::item::ItemClassBag;
+
+	int  dest = -1;
+	auto take = [&](std::vector<int>::iterator it) { dest = *it; free_slots.erase(it); };
+	auto home = std::find(free_slots.begin(), free_slots.end(), origin_db);
+	if (home != free_slots.end()) {
+		take(home);
+	} else if (TrilogyCursor::IsWornSlot(origin_db) && db.Read(origin_db).item_id == 0) {
+		dest = origin_db;
+	} else {
+		auto any = std::find_if(free_slots.begin(), free_slots.end(), [&](int sl) {
+			return !is_bag || TrilogyCursor::BagContentBase(sl) >= 0;
+		});
+		if (any != free_slots.end()) take(any);
+	}
+	if (dest < 0) {
+		// Contents can only go with the front cursor item.
+		const int from_base = TrilogyCursor::BagContentBase(from_db);
+		if (from_base >= 0 && db.HasContents(from_base))
+			dest = TrilogyCursor::FreeCursorFront(db) ? TrilogyCursor::kCursorSlot : -1;
+		else
+			dest = db.AllocCursorRow();
+	}
+	if (dest < 0) {
+		// SendInventoryItems moves stage rows into free slots at the next zone-in.
+		s.trilogy_client->Message(Chat::Red,
+		    "Your inventory is full; an item from the trade will be returned when you next zone.");
+		LogInfo("[TrilogyZone] TradeReturn ({}) char={} item={} left in slot {}",
 		        why, s.char_id, item_id, from_db);
 		return;
 	}
-	const int16_t charges = static_cast<int16_t>(Strings::ToInt(r.begin()[0]));
 
-	const EQ::ItemData* item  = database.GetItem(item_id);
-	const bool is_bag         = item && item->ItemClass == EQ::item::ItemClassBag;
-	const bool is_cursor_row  = (from_db == 33) || (from_db >= 8000 && from_db <= 8010);
-
-	int dest = from_db;
-	if (is_cursor_row) {
-		for (size_t k = 0; k < free_slots.size(); ++k) {
-			const int sl = free_slots[k];
-			if (is_bag && (sl < 23 || sl > 30)) continue; // bags only in general slots
-			dest = sl;
-			free_slots.erase(free_slots.begin() + k);
-			break;
-		}
-	}
-
-	const int src_base = is_bag ? TrilogyBagContentBase(from_db) : -1;
-	const int dst_base = is_bag ? TrilogyBagContentBase(dest)    : -1;
-
-	if (dest != from_db) {
-		database.QueryDatabase(fmt::format(
-		    "UPDATE `inventory` SET `slotid`={} WHERE `charid`={} AND `slotid`={} AND `itemid`={}",
-		    dest, s.char_id, from_db, item_id));
-		if (src_base >= 0 && dst_base >= 0 && src_base != dst_base) {
-			database.QueryDatabase(fmt::format(
-			    "UPDATE `inventory` SET `slotid`=`slotid`+({}) WHERE `charid`={} "
-			    "AND `slotid` BETWEEN {} AND {}",
-			    dst_base - src_base, s.char_id, src_base, src_base + 9));
-		}
-	}
-
-	resync.push_back(from_db);
+	TrilogyCursor::ExecuteMove(db, from_db, dest, 0, false);
 	resync.push_back(dest);
-	if (src_base >= 0) for (int j = 0; j < 10; ++j) resync.push_back(src_base + j);
-	if (dst_base >= 0) for (int j = 0; j < 10; ++j) resync.push_back(dst_base + j);
 
-	if (dest >= 8000) {
-		// No free slot and not the front cursor: v29c shows one cursor item only.
-		// SendInventoryItems moves queue rows into free slots at the next zone-in.
-		s.trilogy_client->Message(Chat::Red,
-		    "Your inventory is full; an item from the trade will be returned when you next zone.");
-		LogInfo("[TrilogyZone] TradeReturn ({}) char={} item={} left in cursor queue slot {}",
-		        why, s.char_id, item_id, dest);
-		return;
-	}
-
-	DeliverTradedItemToTrilogyClient(s.trilogy_client, static_cast<int16_t>(dest), item_id, charges);
-	if (dst_base >= 0) {
-		auto c = database.QueryDatabase(fmt::format(
-		    "SELECT `slotid`,`itemid`,`charges` FROM `inventory` WHERE `charid`={} "
-		    "AND `slotid` BETWEEN {} AND {} ORDER BY `slotid`",
-		    s.char_id, dst_base, dst_base + 9));
-		if (c.Success())
-			for (auto row = c.begin(); row != c.end(); ++row)
-				DeliverTradedItemToTrilogyClient(s.trilogy_client,
-				    static_cast<int16_t>(Strings::ToInt(row[0])),
-				    static_cast<uint32_t>(Strings::ToInt(row[1])),
-				    static_cast<int16_t>(Strings::ToInt(row[2])));
-	}
+	const int wire_dest = TrilogyCursor::IsCursorRow(dest) ? TrilogyCursor::kCursorSlot : dest;
+	DeliverTradedItemToTrilogyClient(s.trilogy_client, static_cast<int16_t>(wire_dest), item_id, charges);
+	DeliverBagContents(s, dest);
 
 	LogInfo("[TrilogyZone] TradeReturn ({}) char={} item={} charges={} db {} -> {}{}",
 	        why, s.char_id, item_id, (int)charges, from_db, dest, is_bag ? " (bag)" : "");
@@ -11289,10 +11337,12 @@ void TrilogyZoneServer::ReturnNpcTradeToPlayer(Session& s, const char* why)
 	std::vector<int> resync;
 	for (auto& st : s.trade_items) {
 		if (st.item_id == 0) continue;
-		ReturnStagedTradeItem(s, st.item_id, st.from_db_slot, free_slots, resync, why);
+		ReturnStagedTradeItem(s, st.item_id, st.from_db_slot, st.original_source_db_slot,
+		                      free_slots, resync, why);
 		st = Session::TradeStageItem{};
 	}
 	ResyncMInvForRefund(s, resync);
+	for (int sl : resync) RefreshWornSlotsAfterMove(s, sl, -1, /*destroy_path=*/true);
 
 	if (s.trade_cp || s.trade_sp || s.trade_gp || s.trade_pp) {
 		LogInfo("[TrilogyZone] TradeReturn ({}) char={} coin cp={} sp={} gp={} pp={}",
@@ -11312,9 +11362,12 @@ void TrilogyZoneServer::ReturnPcTradeItemsToPlayer(Session& s, const char* why)
 	std::vector<int> resync;
 	for (auto& st : s.pc_trade_main) {
 		if (st.item_id == 0) continue;
-		ReturnStagedTradeItem(s, st.item_id, st.from_db_slot, free_slots, resync, why);
+		ReturnStagedTradeItem(s, st.item_id, st.from_db_slot, st.original_source_db_slot,
+		                      free_slots, resync, why);
+		st = Session::TradeStageItem{};
 	}
 	ResyncMInvForRefund(s, resync);
+	for (int sl : resync) RefreshWornSlotsAfterMove(s, sl, -1, /*destroy_path=*/true);
 }
 
 void TrilogyZoneServer::HandleTradeRequest(const std::string& addr, int port, Session& s,
@@ -11603,198 +11656,106 @@ void TrilogyZoneServer::HandleTradeAccepted(const std::string& /*addr*/, int /*p
 	        s.char_name, partner->char_name);
 }
 
-void TrilogyZoneServer::HandleTradeMoveItem(Session& s, uint32_t from_wire, uint32_t to_wire,
-                                            uint32_t number_in_stack)
+// Paint one slot of the partner's side of a PC trade window: 0-7, or 30+10i+j
+// for item j inside the bag in slot i.
+//
+// 0xdf20 is 302 bytes (client handler 0x496743, compare 0x20df): uint32 entity
+// id (not read), int16 slot @4, uint8 kind @6, item body @7.  Kind 0 is an item,
+// 1 a container, 2 a book, -1 empties the slot.  A stackable item with the id
+// already shown in that slot has its charges ADDED (capped at 20), so a merge
+// sends only what was added.  Every one of these clears both accept flags.
+void TrilogyZoneServer::PcTradeShowItem(Session& partner, int slot, uint32_t item_id, int16_t charges)
 {
-	if (!s.trilogy_client) return;
+	if (!partner.trilogy_client) return;
 
-	// ── Item moved INTO a trade slot ─────────────────────────────────────────
-	if (to_wire >= 3000 && to_wire <= 3007) {
-		const int idx     = static_cast<int>(to_wire - 3000);
-		const int from_db = TradeWireToDb(s, from_wire);
-		if (from_db < 0) return;
+	uint8_t        buf[4 + 2 + 1 + sizeof(Trilogy::structs::ClassicItem_Struct) + 3] = {};
+	const uint32_t recipient = static_cast<uint32_t>(partner.trilogy_client->GetID());
+	const int16_t  to_slot   = static_cast<int16_t>(slot);
+	std::memcpy(buf + 0, &recipient, 4);
+	std::memcpy(buf + 4, &to_slot, 2);
+	buf[6] = 0xFF;
 
-		uint32_t item_id    = 0;
-		int16_t  db_charges = 0;
-		auto r = database.QueryDatabase(fmt::format(
-		    "SELECT itemid, charges FROM inventory WHERE charid={} AND slotid={}",
-		    s.char_id, from_db));
-		if (r.Success() && r.RowCount() > 0) {
-			auto row = r.begin();
-			item_id    = static_cast<uint32_t>(Strings::ToInt(row[0]));
-			db_charges = static_cast<int16_t>(Strings::ToInt(row[1]));
+	if (item_id != 0) {
+		EQ::ItemInstance* inst = database.CreateItem(item_id, charges);
+		if (!inst) return;
+		Trilogy::structs::ClassicItem_Struct ci{};
+		const bool ok = BuildClassicItemFromInst(inst, ci, to_slot);
+		buf[6] = inst->GetItem()->ItemClass;
+		safe_delete(inst);
+		if (!ok) return;
+		std::memcpy(buf + 7, &ci, sizeof(ci));
+	}
+	SendApp(partner.source_addr, partner.source_port, partner,
+	        ZN_OP_TradeItemPacket, buf, static_cast<uint32_t>(sizeof(buf)));
+}
+
+// The client's 0xe420 handler (0x496743, compare 0x20e4) reads the coin type @4
+// and adds the int32 @8 to the other side's coin, so a negative amount takes it
+// off again.  It clears both accept flags too.
+void TrilogyZoneServer::PcTradeShowCoin(Session& partner, uint8_t denom, int32_t amount)
+{
+	if (!partner.trilogy_client) return;
+	uint8_t        out[22]    = {};
+	const uint32_t partner_id = static_cast<uint32_t>(partner.trilogy_client->GetID());
+	std::memcpy(out + 0, &partner_id, 4);
+	out[4] = denom;
+	std::memcpy(out + 8, &amount, 4);
+	SendApp(partner.source_addr, partner.source_port, partner,
+	        ZN_OP_TradeCoins, out, static_cast<uint32_t>(sizeof(out)));
+}
+
+// The client drops both accept flags whenever an offer changes: its own on the
+// move (0x486cb6, 0x4870ed, 0x4cba05, 0x457cd6), the other side's on the packet
+// that shows it.  So an earlier Give no longer counts.
+void TrilogyZoneServer::PcTradeOfferChanged(Session& s)
+{
+	s.pc_trade_gave = false;
+	if (Session* partner = FindSessionByEntityId(s.pc_trade_partner_id)) partner->pc_trade_gave = false;
+}
+
+void TrilogyZoneServer::SyncTradeSlot(Session& s, int idx, bool emptied, int added, int origin_db)
+{
+	auto&          st        = s.pc_trade_active ? s.pc_trade_main[idx] : s.trade_items[idx];
+	const bool     was_shown = st.item_id != 0;
+	const int      stage     = TrilogyCursor::kStageBegin + idx;
+	const auto     now       = emptied ? TrilogyCursor::Stack{} : TrilogyDbStore{s.char_id}.Read(stage);
+
+	if (added > 0) {
+		st.charges = static_cast<int16_t>(now.charges);
+	} else {
+		st = Session::TradeStageItem{};
+		if (now.item_id != 0) {
+			st.item_id                 = now.item_id;
+			st.charges                 = static_cast<int16_t>(now.charges);
+			st.from_db_slot            = stage;
+			st.original_source_db_slot = origin_db;
 		}
-		if (item_id == 0) return;
+	}
+	LogInfo("[TrilogyZone] {} slot {} char={} item={} charges={} added={} origin={}",
+	        s.pc_trade_active ? "PCTrade" : "NPCTrade", idx, s.char_id, st.item_id,
+	        (int)st.charges, added, st.original_source_db_slot);
 
-		// Partial-stack staging is now correct: HandleMoveItem materialises a
-		// real cursor row at DB slot 33 (or 8000-8010 queue) on partial pickup
-		// and decrements the source row.  TradeWireToDb(0) returns
-		// cursor_from_db, which now points at that cursor row, so db_charges
-		// already reflects the partial qty the client put on cursor.  On Give,
-		// HandleTradeGive deletes the cursor row only — the source remainder
-		// stays put.  This log stays as the staging trace.
-		LogInfo("[TrilogyZone] TradeStageDIAG char={} item={} trade_slot={} from_db={} "
-		        "db_charges={} client_number_in_stack={} from_wire={} (cursor_from_db_was={})",
-		        s.char_id, item_id, idx, from_db,
-		        (int)db_charges, number_in_stack, from_wire,
-		        s.cursor_from_db);
+	if (!s.pc_trade_active) return;
+	PcTradeOfferChanged(s);
+	Session* partner = FindSessionByEntityId(s.pc_trade_partner_id);
+	if (!partner) return;
 
-		int16_t charges = db_charges;
-
-		// ── PC trade staging ────────────────────────────────────────────────
-		if (s.pc_trade_active) {
-			const EQ::ItemData* item = database.GetItem(item_id);
-			if (!item) return;
-
-			// NoDrop enforcement: NoDrop items must never enter a PC trade window.
-			// EQ::ItemData::NoDrop == 0 means "no drop" (same convention as
-			// FinishTrade's `inst->IsDroppable()`/`item->NoDrop` checks).
-			if (item->NoDrop == 0) {
-				s.trilogy_client->Message(Chat::Red,
-				    "You cannot trade that item to another player.");
-				LogInfo("[TrilogyZone] PCTrade NoDrop reject char={} item={}",
-				        s.char_id, item_id);
-				return;
-			}
-
-			Session* partner = FindSessionByEntityId(s.pc_trade_partner_id);
-			if (!partner || !partner->trilogy_client) {
-				// Partner vanished — silently abort our side; next interaction
-				// will detect and close.
-				return;
-			}
-
-			s.pc_trade_main[idx].item_id                 = item_id;
-			s.pc_trade_main[idx].charges                 = charges;
-			s.pc_trade_main[idx].from_db_slot            = from_db;
-			s.pc_trade_main[idx].original_source_db_slot = (from_wire == 0)
-			    ? s.cursor_partial_origin_db
-			    : -1;
-			for (auto& bs : s.pc_trade_bag[idx]) bs = Session::PcTradeBagSlot{};
-			if (from_wire == 0) {
-				s.cursor_from_db           = -1;
-				s.cursor_partial_origin_db = -1;
-			}
-
-			// Notify partner: main item at trade slot idx.
-			//
-			// OP_ItemToTrade wire layout (302 bytes with the 292-byte
-			// ClassicItem_Struct embedded; read by the client's 0xdf20 handler
-			// in 0x496743):
-			//   /*000*/ uint32 playerid;   // RECIPIENT's entity id (the partner)
-			//   /*004*/ int16  to_slot;    // trade-window slot id (0-7 main, 30+10i+j contents)
-			//   /*006*/ int8   unknown;    // 0 — the client reads it as the item kind:
-			//                              //   0 item (0x124 B), 1 container (0xdc B),
-			//                              //   2 book (0xd0 B), -1 clear the slot
-			//   /*007*/ ClassicItem_Struct item;  // 292 B
-			//   /*299*/ int8   pad[3];     // 3 B
-			//
-			// NB: the send_bank_trade lambda elsewhere in this file uses a
-			// 2+2+1+292+5 layout; that path always sends slotid=0 because the
-			// bank position is encoded inside ClassicItem_Struct.equipslot, so
-			// the misalignment of slotid never bit it.  PC trade absolutely
-			// relies on the outer slotid landing in v29c's to_slot field, so
-			// we use the client's layout.
-			const uint32_t recipient_id =
-			    static_cast<uint32_t>(partner->trilogy_client->GetID());
-
-			auto send_notify = [&](uint16_t slotid, uint32_t iid, int16_t ch) {
-				EQ::ItemInstance* inst = database.CreateItem(iid, ch);
-				if (!inst) return;
-
-				Trilogy::structs::ClassicItem_Struct ci{};
-				const bool ok = BuildClassicItemFromInst(
-				    inst, ci, static_cast<int16_t>(slotid));
-				safe_delete(inst);
-				if (!ok) return;
-
-				uint8_t buf[4 + 2 + 1 + sizeof(Trilogy::structs::ClassicItem_Struct) + 3];
-				std::memset(buf, 0, sizeof(buf));
-				std::memcpy(buf + 0, &recipient_id, 4);
-				const int16_t to_slot = static_cast<int16_t>(slotid);
-				std::memcpy(buf + 4, &to_slot, 2);
-				// buf[6] = 0 (unknown)
-				std::memcpy(buf + 7, &ci, sizeof(ci));
-				// buf[299..301] = 0 (padding)
-				SendApp(partner->source_addr, partner->source_port, *partner,
-				        ZN_OP_TradeItemPacket, buf, static_cast<uint32_t>(sizeof(buf)));
-			};
-
-			send_notify(static_cast<uint16_t>(idx), item_id, charges);
-
-			// Bag-content staging: if the staged item is a bag, also stage its
-			// contents and notify the partner.  Sub-slot wire convention (the
-			// client's 0xdf20 handler maps slot s >= 30 to trade slot (s-30)/10,
-			// content (s-30)%10): trade slot i bag content j →
-			// notify slot 30 + 10*i + j.
-			if (item->ItemClass == EQ::item::ItemClassBag) {
-				const int content_base = TradeContBaseFor(from_db);
-				if (content_base >= 0) {
-					auto cr = database.QueryDatabase(fmt::format(
-					    "SELECT slotid, itemid, charges FROM inventory "
-					    "WHERE charid={} AND slotid BETWEEN {} AND {}",
-					    s.char_id, content_base, content_base + 9));
-					if (cr.Success()) {
-						for (auto row = cr.begin(); row != cr.end(); ++row) {
-							const int sub_db   = Strings::ToInt(row[0]);
-							const uint32_t iid = static_cast<uint32_t>(Strings::ToInt(row[1]));
-							const int16_t  ch  = static_cast<int16_t>(Strings::ToInt(row[2]));
-							const int j = sub_db - content_base;
-							if (j < 0 || j > 9 || iid == 0) continue;
-							s.pc_trade_bag[idx][j].item_id      = iid;
-							s.pc_trade_bag[idx][j].charges      = ch;
-							s.pc_trade_bag[idx][j].from_db_slot = sub_db;
-							send_notify(static_cast<uint16_t>(30 + 10 * idx + j), iid, ch);
-						}
-					}
-				}
-			}
-
-			LogInfo("[TrilogyZone] PCTrade stage char={} -> partner_char={} "
-			        "item={} slot_idx={} (db_slot={})",
-			        s.char_id, s.pc_trade_partner_ch, item_id, idx, from_db);
-			return;
-		}
-
-		// ── NPC trade staging (existing behaviour) ──────────────────────────
-		s.trade_items[idx].item_id                 = item_id;
-		s.trade_items[idx].charges                 = charges;
-		s.trade_items[idx].from_db_slot            = from_db;
-		// Carry forward the partial-pickup origin so cancel / non-quest give
-		// can merge the cursor row back into the source slot.
-		s.trade_items[idx].original_source_db_slot = (from_wire == 0)
-		    ? s.cursor_partial_origin_db
-		    : -1;
-		if (from_wire == 0) {
-			s.cursor_from_db           = -1;
-			s.cursor_partial_origin_db = -1;
-		}
-
-		LogInfo("[TrilogyZone] Trade stage char={} item={} -> slot {} (db_slot={} orig_src={})",
-		        s.char_id, item_id, idx, from_db,
-		        s.trade_items[idx].original_source_db_slot);
+	if (added > 0) {
+		PcTradeShowItem(*partner, idx, st.item_id, static_cast<int16_t>(added));
 		return;
 	}
+	if (was_shown) PcTradeShowItem(*partner, idx, 0, 0);
+	if (st.item_id == 0) return;
+	PcTradeShowItem(*partner, idx, st.item_id, st.charges);
 
-	// ── Item moved OUT of a trade slot ──────────────────────────────────────
-	if (from_wire >= 3000 && from_wire <= 3007) {
-		const int idx = static_cast<int>(from_wire - 3000);
-		// The item goes back onto the cursor, and its DB row is wherever it was
-		// staged from (staging writes nothing).  Point the cursor tracking at that
-		// row, or the next drop cannot tell which row it is placing.
-		const int back_db  = s.pc_trade_active ? s.pc_trade_main[idx].from_db_slot
-		                                       : s.trade_items[idx].from_db_slot;
-		const int back_org = s.pc_trade_active ? s.pc_trade_main[idx].original_source_db_slot
-		                                       : s.trade_items[idx].original_source_db_slot;
-		if (s.pc_trade_active) {
-			s.pc_trade_main[idx] = Session::PcTradeStageItem{};
-			for (auto& bs : s.pc_trade_bag[idx]) bs = Session::PcTradeBagSlot{};
-		}
-		s.trade_items[idx] = Session::TradeStageItem{};
-		s.cursor_from_db           = (to_wire == 0) ? back_db  : -1;
-		s.cursor_partial_origin_db = (to_wire == 0) ? back_org : -1;
-		return;
-	}
+	const int base = TrilogyCursor::BagContentBase(stage);
+	auto      c    = database.QueryDatabase(fmt::format(
+	    "SELECT `slotid`,`itemid`,`charges` FROM `inventory` WHERE `charid`={} AND `slotid` BETWEEN {} AND {}",
+	    s.char_id, base, base + 9));
+	if (!c.Success()) return;
+	for (auto row = c.begin(); row != c.end(); ++row)
+		PcTradeShowItem(*partner, 30 + 10 * idx + Strings::ToInt(row[0]) - base,
+		                Strings::ToUnsignedInt(row[1]), static_cast<int16_t>(Strings::ToInt(row[2])));
 }
 
 void TrilogyZoneServer::HandleTradeCoins(const std::string& addr, int port, Session& s,
@@ -11819,25 +11780,9 @@ void TrilogyZoneServer::HandleTradeCoins(const std::string& addr, int port, Sess
 			default: return;
 		}
 
-		Session* partner = FindSessionByEntityId(s.pc_trade_partner_id);
-		if (partner && partner->trilogy_client) {
-			// Forward TradeCoin_Struct to partner with trader = partner's entity id.
-			// The client's 0xe420 handler (0x496743) reads only the coin type @+4
-			// and the amount @+8 and always adds to the OTHER side's coin slot.
-			// CLIENT DISAGREES: the trader id @0 is not read, so stamping the
-			// partner's id here (meant to pick the window side) has no effect.
-			uint8_t out[22];
-			std::memset(out, 0, sizeof(out));
-			const uint32_t partner_id =
-			    static_cast<uint32_t>(partner->trilogy_client->GetID());
-			std::memcpy(out + 0, &partner_id, 4);
-			out[4] = coin_type;
-			const uint16_t magic = 0x4fD2; // filler; the client never reads +5
-			std::memcpy(out + 5, &magic, 2);
-			std::memcpy(out + 8, &amount, 4);
-			SendApp(partner->source_addr, partner->source_port, *partner,
-			        ZN_OP_TradeCoins, out, static_cast<uint32_t>(sizeof(out)));
-		}
+		PcTradeOfferChanged(s);
+		if (Session* partner = FindSessionByEntityId(s.pc_trade_partner_id))
+			PcTradeShowCoin(*partner, coin_type, static_cast<int32_t>(amount));
 
 		LogInfo("[TrilogyZone] PCTrade coins char={} type={} amount={}",
 		        s.char_name, coin_type, amount);
@@ -11874,9 +11819,7 @@ void TrilogyZoneServer::PcTradeClearState(Session& s)
 	s.pc_trade_partner_id = 0;
 	s.pc_trade_partner_ch = 0;
 	s.pc_trade_gave       = false;
-	for (auto& it : s.pc_trade_main) it = Session::PcTradeStageItem{};
-	for (auto& row : s.pc_trade_bag)
-		for (auto& it : row) it = Session::PcTradeBagSlot{};
+	for (auto& it : s.pc_trade_main) it = Session::TradeStageItem{};
 	s.pc_trade_offer_cp = s.pc_trade_offer_sp = 0;
 	s.pc_trade_offer_gp = s.pc_trade_offer_pp = 0;
 }
@@ -11960,52 +11903,54 @@ void TrilogyZoneServer::HandleTradeGive(const std::string& addr, int port, Sessi
 		// Wait for the partner's Give.  Relay our 0xda20 so their window can
 		// show "waiting for accept" if v29c renders that state.
 		if (!partner->pc_trade_gave) {
-			uint8_t empty = 0;
+			// The client takes its "other side accepted" flag from the byte @4
+			// (0x496743, compare 0x20da), the same {id, 1} it sends itself.
+			uint8_t        given[8] = {};
+			const uint32_t pid      = static_cast<uint32_t>(partner->trilogy_client->GetID());
+			std::memcpy(given, &pid, 4);
+			given[4] = 1;
 			SendApp(partner->source_addr, partner->source_port, *partner,
-			        ZN_OP_ClickGive, &empty, 0);
+			        ZN_OP_ClickGive, given, sizeof(given));
 			LogInfo("[TrilogyZone] PCTrade give (waiting): {} → {}",
 			        s.char_name, partner->char_name);
 			return;
 		}
 
 		// Both Gave — run the precheck.
-		auto count_free_slots = [](uint32 char_id) -> std::vector<int> {
-			return TrilogyFreeInventorySlots(char_id);
-		};
-
-		// Count items each side will receive (skip stale / disappeared slots).
-		auto reconcile = [&](Session& src) -> std::vector<int> {
-			// Returns indices [0..7] of pc_trade_main slots whose DB row still
-			// matches the staged item_id (mid-trade reshuffle guard).
-			std::vector<int> live;
-			for (int i = 0; i < 8; ++i) {
-				const auto& st = src.pc_trade_main[i];
+		struct Incoming { uint32_t item_id; int16_t charges; int stage; bool bag; int dest; };
+		auto offered = [](Session& src) {
+			std::vector<Incoming> v;
+			for (const auto& st : src.pc_trade_main) {
 				if (st.item_id == 0) continue;
-				auto r = database.QueryDatabase(fmt::format(
-				    "SELECT 1 FROM inventory WHERE charid={} AND slotid={} AND itemid={}",
-				    src.char_id, st.from_db_slot, st.item_id));
-				if (r.Success() && r.RowCount() > 0) live.push_back(i);
+				const auto row = TrilogyDbStore{src.char_id}.Read(st.from_db_slot);
+				if (row.item_id != st.item_id) {
+					LogError("[TrilogyZone] PCTrade char={} slot {} holds item {}, expected {} — left out",
+					         src.char_id, st.from_db_slot, row.item_id, st.item_id);
+					continue;
+				}
+				const EQ::ItemData* item = database.GetItem(st.item_id);
+				v.push_back({st.item_id, static_cast<int16_t>(row.charges), st.from_db_slot,
+				             item && item->ItemClass == EQ::item::ItemClassBag, -1});
 			}
-			return live;
+			return v;
 		};
+		std::vector<Incoming> a_to_b = offered(s);
+		std::vector<Incoming> b_to_a = offered(*partner);
 
-		std::vector<int> a_to_b = reconcile(s);
-		std::vector<int> b_to_a = reconcile(*partner);
-
-		// Lore precheck (both ways) using DB-authoritative override.
+		// Lore precheck (both ways), bag contents included, using the
+		// DB-authoritative override.
 		auto lore_blocked = [](TrilogyClient* receiver, const Session& src,
-		                        const std::vector<int>& live) -> uint32_t {
-			for (int i : live) {
-				const EQ::ItemData* it = database.GetItem(src.pc_trade_main[i].item_id);
-				if (!it) continue;
-				if (receiver->CheckLoreConflict(it)) return it->ID;
-				// Lore inside bag contents too.
-				if (it->ItemClass == EQ::item::ItemClassBag) {
-					for (const auto& bs : src.pc_trade_bag[i]) {
-						if (bs.item_id == 0) continue;
-						const EQ::ItemData* sub = database.GetItem(bs.item_id);
-						if (sub && receiver->CheckLoreConflict(sub)) return sub->ID;
-					}
+		                       const std::vector<Incoming>& items) -> uint32_t {
+			for (const auto& in : items) {
+				const int base = in.bag ? TrilogyCursor::BagContentBase(in.stage) : -1;
+				auto r = database.QueryDatabase(fmt::format(
+				    "SELECT `itemid` FROM `inventory` WHERE `charid`={} AND "
+				    "(`slotid`={} OR `slotid` BETWEEN {} AND {})",
+				    src.char_id, in.stage, base, base < 0 ? -1 : base + 9));
+				if (!r.Success()) continue;
+				for (auto row = r.begin(); row != r.end(); ++row) {
+					const EQ::ItemData* it = database.GetItem(Strings::ToUnsignedInt(row[0]));
+					if (it && receiver->CheckLoreConflict(it)) return it->ID;
 				}
 			}
 			return 0;
@@ -12026,110 +11971,63 @@ void TrilogyZoneServer::HandleTradeGive(const std::string& addr, int port, Sessi
 			return;
 		}
 
-		// Free-slot precheck.  Each main item needs one top-level destination
-		// slot on the receiver; bag contents follow inside the bag (no top-slot
-		// allocation required).
-		//
-		// A side's outgoing items will VACATE their source slots when executed
-		// before the inbound delivery runs, so the receiver's "effective" free
-		// slot count = current_free + their_own_outgoing_count.  Without this
-		// adjustment a 1-for-1 swap with a full inventory would falsely fail.
-		std::vector<int> s_free       = count_free_slots(s.char_id);
-		std::vector<int> partner_free = count_free_slots(partner->char_id);
-
-		const size_t partner_effective = partner_free.size() + b_to_a.size();
-		const size_t s_effective       = s_free.size()       + a_to_b.size();
-
-		if (a_to_b.size() > partner_effective) {
-			LogInfo("[TrilogyZone] PCTrade abort: partner has no space ({} needed, {} effective free)",
-			        a_to_b.size(), partner_effective);
+		// Give every item a destination before anything moves.  Outgoing items are
+		// in the stage slots, so what they left behind already counts as free.
+		// Bags first: they need a general slot, their contents travel inside.
+		auto assign = [](uint32 receiver_char, std::vector<Incoming>& items) {
+			std::vector<int> free_slots = TrilogyFreeInventorySlots(receiver_char);
+			for (const bool bags : {true, false})
+				for (auto& in : items) {
+					if (in.bag != bags) continue;
+					auto it = std::find_if(free_slots.begin(), free_slots.end(), [&](int sl) {
+						return !in.bag || TrilogyCursor::BagContentBase(sl) >= 0;
+					});
+					if (it == free_slots.end()) return false;
+					in.dest = *it;
+					free_slots.erase(it);
+				}
+			return true;
+		};
+		if (!assign(partner->char_id, a_to_b)) {
+			LogInfo("[TrilogyZone] PCTrade abort: partner has no space for {} item(s)", a_to_b.size());
 			PcTradeAbortBoth(s, partner,
 			    "Your trade partner does not have enough inventory space.",
 			    "You do not have enough inventory space.");
 			return;
 		}
-		if (b_to_a.size() > s_effective) {
-			LogInfo("[TrilogyZone] PCTrade abort: we have no space ({} needed, {} effective free)",
-			        b_to_a.size(), s_effective);
+		if (!assign(s.char_id, b_to_a)) {
+			LogInfo("[TrilogyZone] PCTrade abort: we have no space for {} item(s)", b_to_a.size());
 			PcTradeAbortBoth(s, partner,
 			    "You do not have enough inventory space.",
 			    "Your trade partner does not have enough inventory space.");
 			return;
 		}
 
-		// ── Execute (atomic-ish — DELETE+INSERT per item) ──────────────────
-		// dst_free is re-queried at the start of each direction so that slots
-		// freed by the previous direction's execute (receiver's outgoing items
-		// vacating) are visible.  A bag MUST land in a general-inventory slot
-		// (23-30); other items can use any free slot the count_free_slots
-		// helper returned.
-		auto execute_side = [&](Session& src, Session& dst,
-		                         const std::vector<int>& live) -> bool {
-			std::vector<int> dst_free = count_free_slots(dst.char_id);
-			for (int i : live) {
-				const auto& st = src.pc_trade_main[i];
-				const EQ::ItemData* item = database.GetItem(st.item_id);
-				if (!item) continue;
-
-				int chosen_idx = -1;
-				if (item->ItemClass == EQ::item::ItemClassBag) {
-					for (size_t k = 0; k < dst_free.size(); ++k) {
-						if (dst_free[k] >= 23 && dst_free[k] <= 30) {
-							chosen_idx = static_cast<int>(k);
-							break;
-						}
-					}
-				} else if (!dst_free.empty()) {
-					chosen_idx = 0;
-				}
-				if (chosen_idx < 0) {
-					LogInfo("[TrilogyZone] PCTrade execute: no destination for item {} (bag={}); skipping",
-					        st.item_id,
-					        (item->ItemClass == EQ::item::ItemClassBag) ? 1 : 0);
-					continue;
-				}
-				const int dst_slot = dst_free[chosen_idx];
-				dst_free.erase(dst_free.begin() + chosen_idx);
-
+		// ── Execute ────────────────────────────────────────────────────────
+		// The rows change owner as they are, so dye, augments and charges survive.
+		auto execute_side = [&](Session& src, Session& dst, const std::vector<Incoming>& items) {
+			std::vector<int> resync;
+			for (const auto& in : items) {
+				const int src_base = TrilogyCursor::BagContentBase(in.stage);
+				const int dst_base = TrilogyCursor::BagContentBase(in.dest);
 				database.QueryDatabase(fmt::format(
-				    "DELETE FROM inventory WHERE charid={} AND slotid={} AND itemid={}",
-				    src.char_id, st.from_db_slot, st.item_id));
-
-				database.QueryDatabase(fmt::format(
-				    "INSERT INTO inventory (charid, slotid, itemid, charges) "
-				    "VALUES ({}, {}, {}, {})",
-				    dst.char_id, dst_slot, st.item_id, (int)st.charges));
-
+				    "UPDATE `inventory` SET `charid`={}, `slotid`={} WHERE `charid`={} AND `slotid`={}",
+				    dst.char_id, in.dest, src.char_id, in.stage));
+				if (in.bag)
+					database.QueryDatabase(fmt::format(
+					    "UPDATE `inventory` SET `charid`={}, `slotid`=`slotid`-{}+{} "
+					    "WHERE `charid`={} AND `slotid` BETWEEN {} AND {}",
+					    dst.char_id, src_base, dst_base, src.char_id, src_base, src_base + 9));
 				DeliverTradedItemToTrilogyClient(dst.trilogy_client,
-				    static_cast<int16_t>(dst_slot), st.item_id, st.charges);
+				    static_cast<int16_t>(in.dest), in.item_id, in.charges);
+				if (in.bag) DeliverBagContents(dst, in.dest);
+				resync.push_back(in.dest);
 
-				if (item->ItemClass == EQ::item::ItemClassBag) {
-					const int src_base = TradeContBaseFor(st.from_db_slot);
-					const int dst_base = TradeContBaseFor(dst_slot);
-					if (src_base >= 0 && dst_base >= 0) {
-						for (int j = 0; j < 10; ++j) {
-							const auto& bs = src.pc_trade_bag[i][j];
-							if (bs.item_id == 0) continue;
-							database.QueryDatabase(fmt::format(
-							    "DELETE FROM inventory WHERE charid={} AND slotid={} AND itemid={}",
-							    src.char_id, bs.from_db_slot, bs.item_id));
-							database.QueryDatabase(fmt::format(
-							    "INSERT INTO inventory (charid, slotid, itemid, charges) "
-							    "VALUES ({}, {}, {}, {})",
-							    dst.char_id, dst_base + j, bs.item_id, (int)bs.charges));
-							DeliverTradedItemToTrilogyClient(dst.trilogy_client,
-							    static_cast<int16_t>(dst_base + j), bs.item_id, bs.charges);
-						}
-					}
-				}
-
-				LogInfo("[TrilogyZone] PCTrade commit: char {} -> char {} item {} db {} -> {} (bag={})",
-				        src.char_id, dst.char_id, st.item_id, st.from_db_slot, dst_slot,
-				        (item->ItemClass == EQ::item::ItemClassBag) ? 1 : 0);
+				LogInfo("[TrilogyZone] PCTrade commit: char {} -> char {} item {} charges {} -> slot {} (bag={})",
+				        src.char_id, dst.char_id, in.item_id, (int)in.charges, in.dest, in.bag);
 			}
-			return true;
+			ResyncMInvForRefund(dst, resync);
 		};
-
 		execute_side(s,        *partner, a_to_b);
 		execute_side(*partner, s,        b_to_a);
 
@@ -12179,26 +12077,29 @@ void TrilogyZoneServer::HandleTradeGive(const std::string& addr, int port, Sessi
 		for (int i = 0; i < 4; ++i) {
 			auto& st = s.trade_items[i];
 			if (st.item_id == 0) continue;
-			auto r = database.QueryDatabase(fmt::format(
-			    "SELECT charges FROM inventory WHERE charid={} AND slotid={} AND itemid={}",
-			    s.char_id, st.from_db_slot, st.item_id));
-			if (!r.Success() || r.RowCount() == 0) continue;
+			TrilogyDbStore db{s.char_id};
+			const auto     row = db.Read(st.from_db_slot);
+			if (row.item_id != st.item_id) {
+				LogError("[TrilogyZone] TradeGive char={} trade_slot={} holds item {}, expected {} — not given",
+				         s.char_id, i, row.item_id, st.item_id);
+				continue;
+			}
+			LogInfo("[TrilogyZone] TradeGive char={} npc={} trade_slot={} item={} charges={}",
+			        s.char_id, npc->GetNPCTypeID(), i, st.item_id, row.charges);
+			taken[i] = database.CreateItem(st.item_id, static_cast<int16_t>(row.charges));
+			if (!taken[i]) continue; // stays staged: recovered at the next zone-in
+			db.DeleteRow(st.from_db_slot);
 
-			// DIAG: compare what we staged (st.charges, captured when the item
-			// was dropped into the trade window) with what the inventory row
-			// currently holds.  Any mismatch points at a partial-stack split
-			// the server failed to model (we read & stage the FULL row but the
-			// client only intended to give number_in_stack).
-			const int16_t db_charges_now = static_cast<int16_t>(Strings::ToInt(r.begin()[0]));
-			LogInfo("[TrilogyZone] TradeGiveDIAG char={} npc={} trade_slot={} item={} "
-			        "from_db={} staged_charges={} db_charges_now={} (deleting full row)",
-			        s.char_id, npc->GetNPCTypeID(), i, st.item_id,
-			        st.from_db_slot, (int)st.charges, (int)db_charges_now);
-
-			taken[i] = database.CreateItem(st.item_id, st.charges);
-			database.QueryDatabase(fmt::format(
-			    "DELETE FROM inventory WHERE charid={} AND slotid={} AND itemid={}",
-			    s.char_id, st.from_db_slot, st.item_id));
+			// The script gets the bag, not what is in it: that goes back.
+			const int base = TrilogyCursor::BagContentBase(st.from_db_slot);
+			if (db.HasContents(base)) {
+				std::vector<int> free_slots = TrilogyFreeInventorySlots(s.char_id);
+				std::vector<int> resync;
+				for (int j = 0; j < 10; ++j)
+					ReturnStagedTradeItem(s, db.Read(base + j).item_id, base + j, -1,
+					                      free_slots, resync, "contents of a bag given to an NPC");
+				ResyncMInvForRefund(s, resync);
+			}
 		}
 
 		// The coin already left the player when it was dropped into the window
@@ -12244,28 +12145,58 @@ void TrilogyZoneServer::ResyncMInvForRefund(Session& s,
 {
 	if (!s.trilogy_client) return;
 	auto& inv = s.trilogy_client->GetInv();
-	auto is_worn_slot = [](int slot) -> bool {
-		return (slot >= 1 && slot <= 20) || slot == EQ::invslot::slotAmmo;
-	};
-	for (int db_slot : slots_to_sync) {
-		if (db_slot < 0 || is_worn_slot(db_slot)) continue;
-		auto* old = inv.PopItem(static_cast<int16>(db_slot));
-		safe_delete(old);
-		auto r = database.QueryDatabase(fmt::format(
-		    "SELECT `itemid`,`charges`,`color` FROM `inventory` "
-		    "WHERE `charid`={} AND `slotid`={}", s.char_id, db_slot));
-		if (!r.Success() || r.RowCount() == 0) continue;
-		auto row = r.begin();
-		const uint32 iid = static_cast<uint32>(Strings::ToInt(row[0]));
-		if (iid == 0) continue;
-		const int16  ch  = static_cast<int16>(Strings::ToInt(row[1]));
-		const uint32 col = static_cast<uint32>(Strings::ToInt(row[2]));
-		EQ::ItemInstance* inst = database.CreateItem(iid, ch);
-		if (!inst) continue;
-		inst->SetColor(col);
-		inv.PutItem(static_cast<int16>(db_slot), *inst);
-		safe_delete(inst);
+
+	// A bag is reloaded with its contents, which m_inv keeps inside it.  Worn
+	// slots belong to RefreshWornSlotsAfterMove; stage slots are not in m_inv.
+	bool          cursor = false;
+	std::set<int> tops, inside;
+	for (int slot : slots_to_sync) {
+		if (TrilogyCursor::IsCursorRow(slot) ||
+		    (slot >= TrilogyCursor::kCursorBagBase && slot < TrilogyCursor::kCursorBagBase + 10)) {
+			cursor = true;
+		} else if ((slot >= 23 && slot <= 30) || (slot >= 2000 && slot <= 2007)) {
+			tops.insert(slot);
+		} else if ((slot >= 251 && slot <= 330) || (slot >= 2031 && slot <= 2110)) {
+			const int parent = (slot <= 330) ? 23 + (slot - 251) / 10 : 2000 + (slot - 2031) / 10;
+			if (inv.GetItem(static_cast<int16>(parent))) inside.insert(slot);
+			else                                         tops.insert(parent);
+		}
 	}
+
+	auto reload = [&](int first, int last) {
+		for (int slot = first; slot <= last; ++slot) {
+			auto* old = inv.PopItem(static_cast<int16>(slot));
+			safe_delete(old);
+		}
+		auto r = database.QueryDatabase(fmt::format(
+		    "SELECT `slotid`, `itemid`, `charges`, `color`, `augslot1`, `augslot2`, `augslot3`, "
+		    "`augslot4`, `augslot5`, `augslot6` FROM `inventory` "
+		    "WHERE `charid`={} AND `slotid` BETWEEN {} AND {}", s.char_id, first, last));
+		if (!r.Success()) return;
+		for (auto row = r.begin(); row != r.end(); ++row) {
+			uint32 aug[6];
+			for (int i = 0; i < 6; ++i) aug[i] = Strings::ToUnsignedInt(row[4 + i]);
+			const int16 charges = static_cast<int16>(Strings::ToInt(row[2]));
+			auto* inst = database.CreateItem(Strings::ToUnsignedInt(row[1]), charges,
+			                                 aug[0], aug[1], aug[2], aug[3], aug[4], aug[5]);
+			if (!inst) continue;
+			inst->SetColor(Strings::ToUnsignedInt(row[3]));
+			if (charges == 0x7FFF)                        inst->SetCharges(-1);
+			else if (charges == 0 && inst->IsStackable()) inst->SetCharges(1);
+			inv.PutItem(static_cast<int16>(Strings::ToInt(row[0])), *inst);
+			safe_delete(inst);
+		}
+	};
+	for (int slot : tops) {
+		reload(slot, slot);
+		const auto* bag = inv.GetItem(static_cast<int16>(slot));
+		if (bag && bag->IsClassBag()) {
+			const int base = TrilogyCursor::BagContentBase(slot);
+			reload(base, base + 9);
+		}
+	}
+	for (int slot : inside) reload(slot, slot);
+	if (cursor) s.trilogy_client->RebuildCursorFromDB();
 }
 
 void TrilogyZoneServer::HandleTradeCancel(const std::string& addr, int port, Session& s)
@@ -12395,9 +12326,8 @@ void TrilogyZoneServer::HandleShopPlayerBuy(const std::string& addr, int port, S
 	if (free_slot < 0) {
 		// Inventory + bags full — fall back to the cursor if it's empty (a
 		// server-side choice).  Only refuse if the cursor is also occupied.
-		auto cq = database.QueryDatabase(fmt::format(
-		    "SELECT COUNT(*) FROM `inventory` WHERE `charid`={} AND `slotid`=33", s.char_id));
-		const bool cursor_busy = cq.Success() && cq.RowCount() > 0 && Strings::ToInt(cq.begin()[0]) > 0;
+		const bool cursor_busy = HeldCursorDbSlot(s.trilogy_client) >= 0 ||
+		    TrilogyClient::AllocCursorDbSlot(s.char_id) != TrilogyCursor::kCursorSlot;
 		if (cursor_busy) {
 			s.trilogy_client->Message(Chat::Red, "Your inventory appears full now!");
 			return;
@@ -12431,10 +12361,11 @@ void TrilogyZoneServer::HandleShopPlayerBuy(const std::string& addr, int port, S
 
 	EQ::ItemInstance* inst = database.CreateItem(item, charges);
 	if (inst) {
-		// Persist + deliver (no m_inv involvement; HandleItemPacket translates the send).
+		// Persist + deliver (HandleItemPacket translates the send).
 		// ItemPacketTrade is the mid-session "place item in this inventory slot" path
 		// (→ OP_ItemTradeIn 0x3120); ItemPacketCharInventory is zone-in only.
 		database.SaveInventory(s.char_id, inst, static_cast<int16>(free_slot));
+		ResyncMInvForRefund(s, {free_slot});
 		s.trilogy_client->SendItemPacket(static_cast<int16>(free_slot), inst, ItemPacketTrade);
 		safe_delete(inst);
 	}
@@ -12484,16 +12415,9 @@ void TrilogyZoneServer::HandleShopPlayerSell(const std::string& addr, int port, 
 	if (!m || !m->IsNPC()) return;
 	NPC* npc = m->CastToNPC();
 
-	// Wire → DB slot (mirror HandleMoveItem): worn 1-20 same, bags 21-29 → +1,
-	// bag contents 250-339 → +1, wire 0 = cursor (DB 33).
-	auto wire_to_db = [&s](uint32_t w) -> int {
-		if (w == 0)               return (s.cursor_from_db >= 0) ? s.cursor_from_db : 33;
-		if (w >= 1  && w <= 20)   return static_cast<int>(w);
-		if (w >= 21 && w <= 29)   return static_cast<int>(w) + 1;
-		if (w >= 250 && w <= 339) return static_cast<int>(w) + 1;
-		return -1;
-	};
-	const int db_slot = wire_to_db(static_cast<uint32_t>(static_cast<uint16_t>(mp->itemslot)));
+	const uint32_t sell_wire = static_cast<uint16_t>(mp->itemslot);
+	const int      db_slot   = (sell_wire == 0) ? ResolveCursorDbSlot(s)
+	                         : (sell_wire < 2000) ? WireToDbSlot(sell_wire) : -1;
 	if (db_slot < 0) return;
 
 	// Read the item currently at that slot directly from the DB.
@@ -12558,7 +12482,12 @@ void TrilogyZoneServer::HandleShopPlayerSell(const std::string& addr, int port, 
 		    "DELETE FROM `inventory` WHERE `charid`={} AND `slotid`={}",
 		    s.char_id, db_slot));
 	}
-	if (mp->itemslot == 0) s.cursor_from_db = -1; // sold from cursor — clear stale ref
+	ResyncMInvForRefund(s, {db_slot});
+	RefreshWornSlotsAfterMove(s, db_slot, -1, /*destroy_path=*/true);
+	if (sell_wire == 0) {
+		s.cursor_from_db = (item->Stackable && qty < have) ? db_slot : -1;
+		SyncCursorState(s);
+	}
 
 	// Add to the merchant's persistent unique stock so it (and other players) can
 	// buy it back.  SaveTempItem(sold=true) ADDS charges; returns the merchant slot
@@ -12707,23 +12636,6 @@ void TrilogyZoneServer::HandleMoveCoin(const std::string& addr, int port, Sessio
 			if (from_slot == 1) adjust_pp(-1);
 			if (from_slot == 0) adjust_cursor(-1);
 
-			// Notify partner so their window paints our offer.
-			Session* partner = coin_npc_trade ? nullptr
-			                                  : FindSessionByEntityId(s.pc_trade_partner_id);
-			if (partner && partner->trilogy_client) {
-				uint8_t out[22];
-				std::memset(out, 0, sizeof(out));
-				const uint32_t partner_id =
-				    static_cast<uint32_t>(partner->trilogy_client->GetID());
-				std::memcpy(out + 0, &partner_id, 4);
-				out[4] = static_cast<uint8_t>(denom);
-				const uint16_t magic = 0x4fD2;
-				std::memcpy(out + 5, &magic, 2);
-				std::memcpy(out + 8, &amount, 4);
-				SendApp(partner->source_addr, partner->source_port, *partner,
-				        ZN_OP_TradeCoins, out, static_cast<uint32_t>(sizeof(out)));
-			}
-
 			LogInfo("[TrilogyZone] {} coin deposit char={} denom={} amount={} from={} "
 			        "(offer cp={} sp={} gp={} pp={})",
 			        coin_npc_trade ? "NPCTrade" : "PCTrade",
@@ -12747,6 +12659,14 @@ void TrilogyZoneServer::HandleMoveCoin(const std::string& addr, int port, Sessio
 			        coin_npc_trade ? s.trade_sp : s.pc_trade_offer_sp,
 			        coin_npc_trade ? s.trade_gp : s.pc_trade_offer_gp,
 			        coin_npc_trade ? s.trade_pp : s.pc_trade_offer_pp);
+		}
+
+		// Show the partner the change, up or down.
+		if (s.pc_trade_active) {
+			PcTradeOfferChanged(s);
+			if (Session* partner = FindSessionByEntityId(s.pc_trade_partner_id))
+				PcTradeShowCoin(*partner, static_cast<uint8_t>(denom),
+				                (to_slot == 3) ? mc->amount : -mc->amount);
 		}
 
 		s.trilogy_client->Save();
@@ -12888,30 +12808,6 @@ void TrilogyZoneServer::HandleMoveCoin(const std::string& addr, int port, Sessio
 }
 
 // ============================================================
-// TrilogyBagContentBase — first DB slotid of the 10 content rows belonging to a
-// container sitting at `db_slot`, or -1 if that slot cannot hold bag contents.
-//
-// Mirrors EQ::InventoryProfile::CalcSlotId(db_slot, 0):
-//   general bag @DB 23-30    → 251  + (slot-23)  *10
-//   cursor      @DB 33 / 8000 → 351               (invbag::CURSOR_BAG_BEGIN)
-//   bank bag    @DB 2000-2007 → 2031 + (slot-2000)*10
-//
-// NOTE the cursor arm, which HandleMoveItem's own cont_base_for lambda does not
-// have.  Only the FRONT cursor item can persist contents at all — CalcSlotId
-// maps both slotCursor and 8000 to 351, and returns INVALID_INDEX for
-// 8001-8010 — so 351-360 unambiguously belongs to DB slot 33, and anything
-// sitting there when slot 33 goes away is either that bag's contents or an
-// already-orphaned row.  Either way it should go with it.
-// ============================================================
-static int TrilogyBagContentBase(int db_slot)
-{
-	if (db_slot >= 23   && db_slot <= 30)   return 251  + (db_slot - 23)   * 10;
-	if (db_slot == 33   || db_slot == 8000) return 351;
-	if (db_slot >= 2000 && db_slot <= 2007) return 2031 + (db_slot - 2000) * 10;
-	return -1;
-}
-
-// ============================================================
 // HandleDropItem — player dropped the cursor item on the ground (0x3520).
 //
 // The client fills in a 240-byte Object_Struct from its own cursor
@@ -12955,7 +12851,7 @@ void TrilogyZoneServer::HandleDropItem(const std::string& addr, int port, Sessio
 	if (plen < kClassicObjSize) {
 		LogError("[TrilogyZone] DropItem char={} short packet plen={} (expected {}) — ignoring",
 		         s.char_id, plen, kClassicObjSize);
-		s.cursor_from_db = -1;
+		OnServerClearedCursor(s.trilogy_client);
 		return;
 	}
 
@@ -12976,33 +12872,19 @@ void TrilogyZoneServer::HandleDropItem(const std::string& addr, int port, Sessio
 		        *reinterpret_cast<const int32_t*>(payload + 228));
 	}
 
-	// Drop-to-ground empties the client cursor no matter how this turns out —
-	// dispatch any deferred OP_SummonedItem waiting on that event.  Done via
-	// this guard so every early return below still honours it.
-	struct CursorClearedGuard {
-		TrilogyClient* tc;
-		~CursorClearedGuard() { if (tc) tc->OnClientCursorCleared(); }
-	} cursor_guard{s.trilogy_client};
-
 	// ── Resolve the source inventory row ────────────────────────────────
-	// cursor_from_db is set when the player lifted the item out of a bag or
-	// worn slot (two-step move) and has not put it down again, so its row is
-	// still at the origin.  Otherwise the cursor row is DB slot 33, with the
-	// invisible cursor queue at 8000-8010 behind it.
-	int src_db = s.cursor_from_db;
+	const int src_db = ResolveCursorDbSlot(s);
+
+	// Drop-to-ground empties the client cursor no matter how this turns out, so
+	// every return below lets the next waiting item through.
+	struct CursorClearedGuard {
+		TrilogyZoneServer* tzs;
+		TrilogyClient*     tc;
+		~CursorClearedGuard() { tzs->OnServerClearedCursor(tc); }
+	} cursor_guard{this, s.trilogy_client};
+
 	if (src_db < 0) {
-		auto r = database.QueryDatabase(fmt::format(
-		    "SELECT `slotid` FROM `inventory` WHERE `charid`={} AND "
-		    "(`slotid`=33 OR (`slotid` BETWEEN 8000 AND 8010)) "
-		    "ORDER BY `slotid` ASC LIMIT 1", s.char_id));
-		if (r.Success() && r.RowCount() > 0)
-			src_db = static_cast<int>(Strings::ToInt(r.begin()[0]));
-	}
-	s.cursor_from_db           = -1;
-	s.cursor_partial_origin_db = -1;
-	if (src_db < 0) {
-		LogError("[TrilogyZone] DropItem char={} wire_item_id={}: cursor has no DB row "
-		         "(nothing at cursor_from_db / 33 / 8000-8010) — nothing dropped",
+		LogError("[TrilogyZone] DropItem char={} wire_item_id={}: cursor has no DB row — nothing dropped",
 		         s.char_id, wire_item_id);
 		return;
 	}
@@ -13064,7 +12946,7 @@ void TrilogyZoneServer::HandleDropItem(const std::string& addr, int port, Sessio
 	// anything — invisible to the player, but still holding that item's lore
 	// flag (see CheckLoreConflict, which queries the DB directly).
 	std::vector<int> content_slots;
-	const int cont_base = TrilogyBagContentBase(src_db);
+	const int cont_base = TrilogyCursor::BagContentBase(src_db);
 	if (inst->IsClassBag() && cont_base >= 0) {
 		auto rc = database.QueryDatabase(fmt::format(
 		    "SELECT `slotid`, `itemid`, `charges`, `color`, `augslot1`, `augslot2`, "
@@ -13106,33 +12988,7 @@ void TrilogyZoneServer::HandleDropItem(const std::string& addr, int port, Sessio
 		    s.char_id, in_list));
 	}
 
-	// Keep m_inv in step with the direct-DB delete.  Exactly ONE pop:
-	//
-	//   * src_db 33 / 8000-8010 — the item really is in m_inv's cursor deque
-	//     (loot / #si / summon push it there), so pop the cursor front.  Note
-	//     invslot::slotCursor IS 33, so popping "src_db" and then popping the
-	//     cursor would be the same deque twice and would eat the item queued
-	//     behind it.
-	//   * any other non-worn slot — the two-step pickup left the row at its
-	//     origin and never touched m_inv.cursor (see the comment on
-	//     MaterializeCursorForBotTrade), so pop the origin and leave the
-	//     cursor alone.
-	//   * a worn slot — left to RefreshWornSlotsAfterMove below, which re-reads
-	//     worn slots from the DB and fires the unequip side-effects.
-	{
-		auto& inv = s.trilogy_client->GetInv();
-		const bool cursor_row = (src_db == EQ::invslot::slotCursor) ||
-		                        (src_db >= 8000 && src_db <= 8010);
-		const bool worn_row   = (src_db >= 1 && src_db <= 20) ||
-		                        (src_db == EQ::invslot::slotAmmo);
-		if (cursor_row) {
-			auto* cur = inv.PopItem(EQ::invslot::slotCursor);
-			safe_delete(cur);
-		} else if (!worn_row) {
-			auto* old = inv.PopItem(static_cast<int16>(src_db));
-			safe_delete(old);
-		}
-	}
+	ResyncMInvForRefund(s, {src_db});
 	// Worn-slot side-effects (CalcBonuses / attack timer / EVENT_UNEQUIP_ITEM)
 	// for the case where the item was still in a worn DB row when it was dropped.
 	RefreshWornSlotsAfterMove(s, src_db, -1, /*destroy_path=*/true);
@@ -15673,12 +15529,16 @@ void TrilogyZoneServer::Tick()
 		}
 
 		// Money-display reconciliation: the on-screen coin counter only refreshes from
-		// the PlayerProfile at zone-in.  Quest rewards (givecash / QuestReward / direct
-		// AddMoneyToPP) change the PlayerProfile without pushing a money update the
-		// Trilogy client understands, so detect any INCREASE per denomination and relay
-		// it as an incremental OP_TradeMoneyUpdate.  Decreases are left alone (the client
-		// already adjusts locally for trade-window coin; the PlayerProfile stays
-		// authoritative on relog) to avoid double-subtracting.
+		// the PlayerProfile at zone-in.  Quest rewards and charges (AddMoneyToPP /
+		// TakeMoneyFromPP: givecash, QuestReward, buying from a PlayerBot, ...) change
+		// the PlayerProfile without pushing a money update the Trilogy client
+		// understands, so relay any change per denomination as an incremental
+		// OP_TradeMoneyUpdate, with the purchase sound when the player paid.
+		//
+		// Coin the client moves by itself must not be relayed on top: merchant,
+		// trainer, OP_MoveCoin (bank, trade window), corpse coin, begging, pick
+		// pocket and /split all bring the baseline up to date themselves.  On death the client empties its own purse
+		// (0x48048e) as the coin goes to the corpse, so a loss while dead is skipped.
 		if (s.trilogy_client) {
 			const auto& pp = s.trilogy_client->GetPP();
 			if (!s.money_synced) {
@@ -15695,12 +15555,15 @@ void TrilogyZoneServer::Tick()
 				const int32_t dsp = pp.silver   - s.last_silver;
 				const int32_t dgp = pp.gold     - s.last_gold;
 				const int32_t dpp = pp.platinum - s.last_platinum;
-				if (dcp > 0 || dsp > 0 || dgp > 0 || dpp > 0) {
-					s.trilogy_client->SendTrilogyMoneyDelta(
-					    dcp > 0 ? static_cast<uint32_t>(dcp) : 0u,
-					    dsp > 0 ? static_cast<uint32_t>(dsp) : 0u,
-					    dgp > 0 ? static_cast<uint32_t>(dgp) : 0u,
-					    dpp > 0 ? static_cast<uint32_t>(dpp) : 0u);
+				// Net worth, because making change raises some denominations
+				// while the player pays.
+				const int64_t net = static_cast<int64_t>(dcp) + 10 * static_cast<int64_t>(dsp) +
+				                    100 * static_cast<int64_t>(dgp) + 1000 * static_cast<int64_t>(dpp);
+				if (net >= 0 || !s.trilogy_client->IsDead()) {
+					s.trilogy_client->SendTrilogyMoneyDelta(dcp, dsp, dgp, dpp);
+					if (net < 0) {
+						s.trilogy_client->SendTrilogyCoinSound();
+					}
 				}
 				s.last_copper   = pp.copper;
 				s.last_silver   = pp.silver;
@@ -17889,9 +17752,7 @@ void TrilogyZoneServer::RefreshWornSlotsAfterMove(Session& s, int from_db, int t
 // This helper mirrors the essential CalcBonuses / ApplyWeaponsStance /
 // SetAttackTimer / WearChange / EVENT_UNEQUIP tail of RefreshWornSlotsAfterMove
 // but skips the DB re-read — it directly pops the ItemInstance out of m_inv at
-// the worn slot and stashes it at m_inv[slotCursor] so lore/CalcBonuses and any
-// engine code that consults m_inv sees the cursor state instead of the stale
-// equipped state.
+// the worn slot so any engine code that consults m_inv stops seeing it equipped.
 //
 // Consequences of NOT calling this (the pre-fix behavior):
 //   • m_inv[Primary/Secondary] still points at the weapon, so Client::Attack
@@ -17934,15 +17795,8 @@ void TrilogyZoneServer::ApplyWornSlotPickupSideEffects(Session& s, int from_db)
 		}
 	}
 
-	// Stash on cursor so m_inv[slotCursor] matches the logical state (item is
-	// on the cursor).  Any existing cursor item is displaced silently — the
-	// v29c client can only hold one thing on the cursor at a time, so a
-	// well-behaved client won't reach this branch with a pre-populated cursor.
-	if (worn_inst) {
-		auto* prev = inv.PopItem(EQ::invslot::slotCursor);
-		safe_delete(prev);
-		inv.PutItem(EQ::invslot::slotCursor, *worn_inst);
-	}
+	// It is not put on m_inv's cursor: its row is still in the worn slot, and a
+	// SaveCursor would write the copy out as a second item.
 
 	tc->CalcBonuses();
 	tc->ApplyWeaponsStance();
@@ -18027,362 +17881,248 @@ void TrilogyZoneServer::ApplyWornSlotPickupSideEffects(Session& s, int from_db)
 // quest events) are fired — see RefreshWornSlotsAfterMove above.
 // ============================================================
 
+void TrilogyZoneServer::OnMoveItem(const std::string& addr, int port, Session& s,
+                                   const uint8_t* payload, uint32_t plen)
+{
+	if (plen < sizeof(Trilogy::structs::MoveItem_Struct) || !s.trilogy_client) return;
+	const auto*    mi        = reinterpret_cast<const Trilogy::structs::MoveItem_Struct*>(payload);
+	const uint32_t from_wire = mi->from_slot;
+	const uint32_t to_wire   = mi->to_slot;
+
+	if (from_wire == 0 && to_wire == 0) {
+		// The client took the item we sent onto its cursor (0x4dd0c2).
+		s.trilogy_client->OnClientCursorPulled();
+		s.cursor_from_db = -1;
+		s.cursor_from_db = ResolveCursorDbSlot(s);
+		LogInfo("[TrilogyZone] MoveItem char={} item {} is on the cursor (DB slot {})",
+		        s.char_id, s.trilogy_client->GetCursorState().ItemId(), s.cursor_from_db);
+		return;
+	}
+	if (from_wire == 0 && to_wire == 0xFFFFFFFFu && s.trilogy_client->OnClientRefusedDuplicate()) {
+		LogInfo("[TrilogyZone] MoveItem char={} client refused a second item {} while holding one; "
+		        "kept for later", s.char_id, s.trilogy_client->GetCursorState().ItemId());
+		return;
+	}
+	if (from_wire == to_wire) return;
+
+	HandleMoveItem(addr, port, s, payload, plen);
+	if (from_wire == 0 || to_wire == 0) SyncCursorState(s);
+
+	// A No Drop item can't change hands (EQ::ItemData::NoDrop == 0).  The client
+	// already shows it in the window, so the trade has to end to give it back.
+	if (s.pc_trade_active && to_wire >= 3000 && to_wire <= 3007) {
+		const uint32_t      item_id = s.pc_trade_main[to_wire - 3000].item_id;
+		const EQ::ItemData* item    = item_id ? database.GetItem(item_id) : nullptr;
+		if (item && item->NoDrop == 0) {
+			LogInfo("[TrilogyZone] PCTrade NoDrop reject char={} item={}", s.char_id, item_id);
+			PcTradeAbortBoth(s, FindSessionByEntityId(s.pc_trade_partner_id),
+			    "You cannot trade that item to another player.",
+			    "Your trade partner offered an item that cannot be traded.");
+		}
+	}
+}
+
+// Wire slots 4000-4009 are the 10 slots of whatever forge/oven/box the player
+// has open.  Items here live on the Object, not in the inventory table.  Moves go
+// through the cursor; {4000+i, 0, n} lifts n units and {0, 4000+i, n} merges n.
+void TrilogyZoneServer::HandleStationMove(Session& s, uint32_t from_wire, uint32_t to_wire, uint32_t count)
+{
+	Object* obj = s.trilogy_client ? s.trilogy_client->GetTradeskillObject() : nullptr;
+	if (!obj) {
+		LogInfo("[TrilogyZone] MoveItem char={} world-slot move but no tradeskill object open "
+		        "(from={} to={}); ignoring", s.char_id, from_wire, to_wire);
+		if (from_wire != 0) return;
+		s.cursor_from_db = -1;
+		return;
+	}
+	const bool from_station = (from_wire >= 4000 && from_wire <= 4009);
+	const bool to_station   = (to_wire   >= 4000 && to_wire   <= 4009);
+
+	// Put an item from the station on the cursor.
+	auto to_cursor = [&](const EQ::ItemInstance* inst) {
+		const int slot = TrilogyClient::AllocCursorDbSlot(s.char_id);
+		if (slot < 0 || !database.SaveInventory(s.char_id, inst, static_cast<int16>(slot))) {
+			LogError("[TrilogyZone] MoveItem char={} no cursor row for station item {}",
+			         s.char_id, inst->GetItem()->ID);
+			return false;
+		}
+		s.trilogy_client->RebuildCursorFromDB();
+		s.cursor_from_db = slot;
+		return true;
+	};
+
+	if (from_station && to_station) {
+		const uint8 src = static_cast<uint8>(from_wire - 4000);
+		const uint8 dst = static_cast<uint8>(to_wire   - 4000);
+		EQ::ItemInstance* a = obj->PopItem(src);
+		EQ::ItemInstance* b = obj->PopItem(dst);
+		if (a) obj->PutItem(dst, a);
+		if (b) obj->PutItem(src, b);
+		obj->Save();
+		safe_delete(a);
+		safe_delete(b);
+		return;
+	}
+
+	if (from_station && to_wire == 0) {
+		const uint8       idx  = static_cast<uint8>(from_wire - 4000);
+		EQ::ItemInstance* inst = obj->PopItem(idx);
+		if (!inst) {
+			LogInfo("[TrilogyZone] MoveItem char={} world-pop idx={} empty", s.char_id, idx);
+			return;
+		}
+		EQ::ItemInstance* rest = nullptr;
+		if (inst->IsStackable() && count > 0 && static_cast<int>(count) < inst->GetCharges()) {
+			rest = inst->Clone();
+			rest->SetCharges(static_cast<int16>(inst->GetCharges() - count));
+			inst->SetCharges(static_cast<int16>(count));
+		}
+		if (to_cursor(inst)) {
+			if (rest) obj->PutItem(idx, rest);
+		} else {
+			if (rest) inst->SetCharges(static_cast<int16>(inst->GetCharges() + rest->GetCharges()));
+			obj->PutItem(idx, inst);
+		}
+		LogInfo("[TrilogyZone] MoveItem char={} station[{}] -> cursor (DB slot {}) item={} charges={}",
+		        s.char_id, idx, s.cursor_from_db, inst->GetItem()->ID, inst->GetCharges());
+		obj->Save();
+		safe_delete(rest);
+		safe_delete(inst);
+		return;
+	}
+
+	if (from_wire == 0 && to_station) {
+		const uint8    idx    = static_cast<uint8>(to_wire - 4000);
+		const int      src_db = ResolveCursorDbSlot(s);
+		TrilogyDbStore db{s.char_id};
+		s.cursor_from_db = -1;
+		if (src_db < 0) {
+			LogInfo("[TrilogyZone] MoveItem char={} drop-to-station but no cursor row found", s.char_id);
+			return;
+		}
+		auto r = database.QueryDatabase(fmt::format(
+		    "SELECT `itemid`,`charges`,`color` FROM `inventory` WHERE `charid`={} AND `slotid`={}",
+		    s.char_id, src_db));
+		if (!r.Success() || r.RowCount() == 0) return;
+		auto        row     = r.begin();
+		const int16 charges = static_cast<int16>(Strings::ToInt(row[1]));
+		EQ::ItemInstance* inst = database.CreateItem(Strings::ToUnsignedInt(row[0]), charges);
+		if (!inst) return;
+		inst->SetColor(Strings::ToUnsignedInt(row[2]));
+		if (charges == 0x7FFF)                        inst->SetCharges(-1);
+		else if (charges == 0 && inst->IsStackable()) inst->SetCharges(1);
+
+		EQ::ItemInstance* existing = obj->PopItem(idx);
+		int left = 0; // units that stay on the cursor
+		if (existing && count > 0 && inst->IsStackable() && existing->GetItem()->ID == inst->GetItem()->ID) {
+			const int moved = std::min<int>(static_cast<int>(count), inst->GetCharges());
+			left = inst->GetCharges() - moved;
+			inst->SetCharges(static_cast<int16>(existing->GetCharges() + moved));
+			safe_delete(existing);
+		}
+		obj->PutItem(idx, inst);
+		if (left > 0) {
+			db.SetCharges(src_db, left);
+			s.cursor_from_db = src_db;
+		} else {
+			db.DeleteRow(src_db);
+		}
+		LogInfo("[TrilogyZone] MoveItem char={} cursor (DB slot {}) -> station[{}] item={} charges={} left={}",
+		        s.char_id, src_db, idx, inst->GetItem()->ID, inst->GetCharges(), left);
+		ResyncMInvForRefund(s, {src_db});
+		RefreshWornSlotsAfterMove(s, src_db, -1, /*destroy_path=*/true);
+		if (existing) to_cursor(existing); // swapped out
+		obj->Save();
+		safe_delete(existing);
+		safe_delete(inst);
+		return;
+	}
+
+	LogInfo("[TrilogyZone] MoveItem char={} unsupported world-slot shape from={} to={}",
+	        s.char_id, from_wire, to_wire);
+}
+
+// Every move is one of three shapes: lift (to 0), destroy (to -1), or put
+// somewhere.  A whole lifted item keeps its row where it was until it is put
+// down; s.cursor_from_db says where that is.  On return it is the slot of what
+// is on the client's cursor now, or -1.
 void TrilogyZoneServer::HandleMoveItem(const std::string& addr, int port, Session& s,
                                         const uint8_t* payload, uint32_t plen)
 {
 	if (plen < sizeof(Trilogy::structs::MoveItem_Struct)) return;
-	const auto* mi = reinterpret_cast<const Trilogy::structs::MoveItem_Struct*>(payload);
-
+	const auto*    mi        = reinterpret_cast<const Trilogy::structs::MoveItem_Struct*>(payload);
 	const uint32_t from_wire = mi->from_slot;
 	const uint32_t to_wire   = mi->to_slot;
+	const uint32_t count     = mi->number_in_stack;
 
 	if (from_wire == to_wire) return;
-
-	// NPC trade window staging: wire slots 3000-3007 are the trade "give" slots.
-	// Items moved into them are pulled out of the inventory DB and held on the
-	// session until the player clicks Give (fires EVENT_TRADE) or cancels — they
-	// never go through Client::FinishTrade / m_inv.
-	if ((to_wire   >= 3000 && to_wire   <= 3007) ||
-	    (from_wire >= 3000 && from_wire <= 3007)) {
-		HandleTradeMoveItem(s, from_wire, to_wire, mi->number_in_stack);
+	if ((from_wire >= 4000 && from_wire <= 4009) || (to_wire >= 4000 && to_wire <= 4009)) {
+		HandleStationMove(s, from_wire, to_wire, count);
 		return;
 	}
 
-	// Tradeskill / world-container interior: wire slots 4000-4009 are the 10
-	// "station" slots inside whatever forge/oven/box the player clicked open.
-	// Items here live on the Object (m_tradeskill_object->m_inst as a bag),
-	// NOT in the inventory DB, so the regular wire_to_db path can't touch them.
-	// All non-trivial moves go through cursor (wire 0) in v29c, so the only
-	// real shapes are:
-	//   from=4000..4009, to=0       → take item out of station → cursor
-	//   from=0,         to=4000..4009 → put cursor item → station
-	//   from=4000..4009, to=4000..4009 → reorder inside station (rare)
-	const bool from_is_world = (from_wire >= 4000 && from_wire <= 4009);
-	const bool to_is_world   = (to_wire   >= 4000 && to_wire   <= 4009);
-	if (from_is_world || to_is_world) {
-		Object* obj = s.trilogy_client ? s.trilogy_client->GetTradeskillObject() : nullptr;
-		if (!obj) {
-			LogInfo("[TrilogyZone] MoveItem char={} world-slot move but no tradeskill object open "
-			        "(from={} to={}); ignoring", s.char_id, from_wire, to_wire);
-			return;
-		}
-
-		auto insert_cursor_row = [&](uint32 item_id, int16 charges, uint32 color) {
-			// Use DB slot 33 (cursor) for the freshly extracted item.  If it's
-			// occupied push to the queue at 8000-8010 (mirrors EQEmu's cursor
-			// queue behaviour for arbitrary item arrivals; see project memory
-			// `project_trilogy_cursor_queue`).
-			auto occ = database.QueryDatabase(fmt::format(
-			    "SELECT COUNT(*) FROM `inventory` WHERE `charid`={} AND `slotid`=33", s.char_id));
-			int cursor_slot = 33;
-			if (occ.Success() && occ.RowCount() > 0 && Strings::ToInt(occ.begin()[0]) > 0) {
-				auto q = database.QueryDatabase(fmt::format(
-				    "SELECT COALESCE(MAX(`slotid`),7999)+1 FROM `inventory` WHERE `charid`={} AND "
-				    "`slotid` BETWEEN 8000 AND 8010", s.char_id));
-				if (q.Success() && q.RowCount() > 0) {
-					cursor_slot = static_cast<int>(Strings::ToInt(q.begin()[0]));
-					if (cursor_slot > 8010) cursor_slot = 8010;
-				}
-			}
-			database.QueryDatabase(fmt::format(
-			    "REPLACE INTO `inventory` (`charid`,`slotid`,`itemid`,`charges`,`color`) "
-			    "VALUES ({},{},{},{},{})",
-			    s.char_id, cursor_slot, item_id, charges, color));
-			return cursor_slot;
-		};
-
-		if (from_is_world && to_wire == 0) {
-			// Take item out of station → cursor.
-			const uint8 idx = static_cast<uint8>(from_wire - 4000);
-			EQ::ItemInstance* inst = obj->PopItem(idx);
-			if (!inst) {
-				LogInfo("[TrilogyZone] MoveItem char={} world-pop idx={} empty", s.char_id, idx);
-				return;
-			}
-			const EQ::ItemData* item = inst->GetItem();
-			if (item) {
-				const int cur_slot = insert_cursor_row(item->ID,
-				                                      static_cast<int16>(inst->GetCharges()),
-				                                      inst->GetColor());
-				s.cursor_from_db = cur_slot;
-				LogInfo("[TrilogyZone] MoveItem char={} station[{}] → cursor (DB slot {}) item={}",
-				        s.char_id, idx, cur_slot, item->ID);
-			}
-			obj->Save();
-			safe_delete(inst);
-			return;
-		}
-
-		if (from_wire == 0 && to_is_world) {
-			// Place cursor item → station.  Resolve the source DB row the same
-			// way the regular drop-from-cursor path does.
-			int src_db = s.cursor_from_db;
-			if (src_db < 0) {
-				auto r = database.QueryDatabase(fmt::format(
-				    "SELECT `slotid` FROM `inventory` WHERE `charid`={} AND "
-				    "(`slotid`=33 OR (`slotid` BETWEEN 8000 AND 8010)) "
-				    "ORDER BY `slotid` ASC LIMIT 1", s.char_id));
-				if (r.Success() && r.RowCount() > 0)
-					src_db = static_cast<int>(Strings::ToInt(r.begin()[0]));
-			}
-			if (src_db < 0) {
-				LogInfo("[TrilogyZone] MoveItem char={} drop-to-station but no cursor row found",
-				        s.char_id);
-				return;
-			}
-
-			auto r = database.QueryDatabase(fmt::format(
-			    "SELECT `itemid`,`charges`,`color` FROM `inventory` "
-			    "WHERE `charid`={} AND `slotid`={}", s.char_id, src_db));
-			if (!r.Success() || r.RowCount() == 0) return;
-			auto row = r.begin();
-			const uint32 item_id = static_cast<uint32>(Strings::ToInt(row[0]));
-			const int16  charges = static_cast<int16>(Strings::ToInt(row[1]));
-			const uint32 color   = static_cast<uint32>(Strings::ToInt(row[2]));
-			if (item_id == 0) return;
-
-			EQ::ItemInstance* inst = database.CreateItem(item_id, charges);
-			if (!inst) return;
-			inst->SetColor(color);
-
-			const uint8 idx = static_cast<uint8>(to_wire - 4000);
-			// Swap: if the target slot is occupied, pop existing first and
-			// stash it on cursor instead of the just-placed item.
-			EQ::ItemInstance* existing = obj->PopItem(idx);
-			obj->PutItem(idx, inst);
-			database.QueryDatabase(fmt::format(
-			    "DELETE FROM `inventory` WHERE `charid`={} AND `slotid`={}",
-			    s.char_id, src_db));
-			s.cursor_from_db = -1;
-			LogInfo("[TrilogyZone] MoveItem char={} cursor (DB slot {}) → station[{}] item={}",
-			        s.char_id, src_db, idx, item_id);
-			safe_delete(inst);
-
-			if (existing) {
-				const EQ::ItemData* eitem = existing->GetItem();
-				if (eitem) {
-					const int cur_slot = insert_cursor_row(eitem->ID,
-					                                      static_cast<int16>(existing->GetCharges()),
-					                                      existing->GetColor());
-					s.cursor_from_db = cur_slot;
-					LogInfo("[TrilogyZone] MoveItem char={} station[{}] swap-out → cursor (DB slot {}) item={}",
-					        s.char_id, idx, cur_slot, eitem->ID);
-				}
-				safe_delete(existing);
-			}
-
-			obj->Save();
-			return;
-		}
-
-		if (from_is_world && to_is_world) {
-			// Reorder inside the station.
-			const uint8 src = static_cast<uint8>(from_wire - 4000);
-			const uint8 dst = static_cast<uint8>(to_wire   - 4000);
-			EQ::ItemInstance* a = obj->PopItem(src);
-			EQ::ItemInstance* b = obj->PopItem(dst);
-			if (a) obj->PutItem(dst, a);
-			if (b) obj->PutItem(src, b);
-			obj->Save();
-			safe_delete(a);
-			safe_delete(b);
-			return;
-		}
-
-		// Other combinations (world ↔ non-cursor inventory) shouldn't happen
-		// in v29c — the client always routes through cursor.  Drop quietly.
-		LogInfo("[TrilogyZone] MoveItem char={} unsupported world-slot shape from={} to={}",
-		        s.char_id, from_wire, to_wire);
-		return;
-	}
-
-	// Wire → EQEmu DB slotid. v29c: bags wire 21-29 → DB 22-30 (+1), content wire 250-339 → DB 251-340 (+1).
-	// Worn wire 1-20 → DB 1-20 (no shift). Wire slot 0 = cursor — NOT mapped here.
+	// The trade window's slots are the stage slots.
 	auto wire_to_db = [](uint32_t w) -> int {
-		if (w == 0xFFFFFFFFu)          return -1;       // destroy
-		if (w >= 1    && w <= 20)      return (int)w;   // worn slots 1-20 (no shift)
-		if (w >= 21   && w <= 29)      return (int)w + 1; // personal bags → DB 22-30
-		if (w >= 250  && w <= 339)     return (int)w + 1; // bag contents → DB 251-340
-		if (w >= 2000 && w <= 2007)    return (int)w;     // bank top-level (no shift)
-		if (w >= 2030 && w <= 2109)    return (int)w + 1; // bank-bag contents → DB 2031-2110
-		return -1;
+		if (w >= 3000 && w <= 3007) return TrilogyCursor::kStageBegin + static_cast<int>(w - 3000);
+		return WireToDbSlot(w);
 	};
+	const int from_db = (from_wire == 0) ? ResolveCursorDbSlot(s) : wire_to_db(from_wire);
+	const int from_trade = TrilogyCursor::IsStageSlot(from_db) && from_wire != 0
+	                     ? from_db - TrilogyCursor::kStageBegin : -1;
 
-	// Trilogy unequip/equip is a two-step move through the cursor (wire slot 0):
-	//   Step 1: worn_slot → 0  (pick up)   — save DB slot in cursor_from_db, no DB write
-	//   Step 2: 0 → dest_slot  (place)     — use cursor_from_db as source, then clear it
-	// Destroy from cursor: 0 → 0xFFFFFFFF  — delete cursor_from_db row from DB.
-
+	// ---- lift ----
 	if (to_wire == 0) {
-		// Picking up to cursor.  Resolve the DB slot now.
-		const int from_db = wire_to_db(from_wire);
 		if (from_db < 0) return;
-
-		// ── Partial-stack pickup ────────────────────────────────────────────
-		// v29c sends MoveItem_Struct.number_in_stack > 0 when the client is
-		// splitting a stack (e.g. right-click pickup of 5 from a stack of 20).
-		// Stock EQEmu Client::SwapItem (inventory.cpp:2138-2148) decrements
-		// the source row and puts the partial on cursor at pickup time, and
-		// so do we (server-side).  Without
-		// this:
-		//   • the cursor "represents" the whole source row, so any subsequent
-		//     drop moves/swaps the ENTIRE row (corrupting same-item moves);
-		//   • trade staging reads the full DB row, and giving the trade to a
-		//     quest NPC deletes the whole row — losing the leftover the
-		//     player never intended to give.
-		// Materialise the partial as a real cursor row (DB slot 33, or the
-		// 8000-8010 queue if 33 is occupied) so the rest of the pipeline
-		// (drop / trade / destroy) sees the correct partial qty.
-		if (mi->number_in_stack > 0) {
-			auto src_q = database.QueryDatabase(fmt::format(
-			    "SELECT `itemid`, `charges`, `color` FROM `inventory` "
-			    "WHERE `charid`={} AND `slotid`={}",
-			    s.char_id, from_db));
-			if (src_q.Success() && src_q.RowCount() > 0) {
-				auto row = src_q.begin();
-				const uint32 src_iid = static_cast<uint32>(Strings::ToInt(row[0]));
-				const int16  src_chg = static_cast<int16>(Strings::ToInt(row[1]));
-				const uint32 src_col = static_cast<uint32>(Strings::ToInt(row[2]));
-				const int16  pick    = static_cast<int16>(mi->number_in_stack);
-
-				if (src_iid != 0 && src_chg > pick) {
-					// Pick a free cursor DB slot: 33 if empty, else the next
-					// 8000-8010 queue slot (matches the world-container path
-					// just above and the cursor-queue convention).
-					int cursor_slot = 33;
-					auto occ_q = database.QueryDatabase(fmt::format(
-					    "SELECT COUNT(*) FROM `inventory` "
-					    "WHERE `charid`={} AND `slotid`=33", s.char_id));
-					if (occ_q.Success() && occ_q.RowCount() > 0 &&
-					    Strings::ToInt(occ_q.begin()[0]) > 0) {
-						auto next_q = database.QueryDatabase(fmt::format(
-						    "SELECT COALESCE(MAX(`slotid`),7999)+1 FROM `inventory` "
-						    "WHERE `charid`={} AND `slotid` BETWEEN 8000 AND 8010",
-						    s.char_id));
-						if (next_q.Success() && next_q.RowCount() > 0) {
-							cursor_slot = static_cast<int>(Strings::ToInt(next_q.begin()[0]));
-							if (cursor_slot > 8010) cursor_slot = 8010;
-						}
-					}
-
-					database.QueryDatabase(fmt::format(
-					    "UPDATE `inventory` SET `charges`=`charges`-{} "
-					    "WHERE `charid`={} AND `slotid`={}",
-					    pick, s.char_id, from_db));
-					database.QueryDatabase(fmt::format(
-					    "REPLACE INTO `inventory` (`charid`,`slotid`,`itemid`,`charges`,`color`) "
-					    "VALUES ({},{},{},{},{})",
-					    s.char_id, cursor_slot, src_iid, pick, src_col));
-
-					s.cursor_from_db           = cursor_slot;
-					s.cursor_partial_origin_db = from_db;
-
-					// m_inv sync: source slot charges changed; cursor row may
-					// be new.  Re-read both so engine code that consults m_inv
-					// (lore checks, CalcBonuses, etc.) doesn't see stale data.
-					if (s.trilogy_client) {
-						auto& inv = s.trilogy_client->GetInv();
-						auto sync_one = [&](int db_slot) {
-							auto* old = inv.PopItem(static_cast<int16>(db_slot));
-							safe_delete(old);
-							auto r = database.QueryDatabase(fmt::format(
-							    "SELECT `itemid`,`charges`,`color` FROM `inventory` "
-							    "WHERE `charid`={} AND `slotid`={}",
-							    s.char_id, db_slot));
-							if (!r.Success() || r.RowCount() == 0) return;
-							auto rrow = r.begin();
-							const uint32 iid = static_cast<uint32>(Strings::ToInt(rrow[0]));
-							if (iid == 0) return;
-							const int16  ch  = static_cast<int16>(Strings::ToInt(rrow[1]));
-							const uint32 col = static_cast<uint32>(Strings::ToInt(rrow[2]));
-							EQ::ItemInstance* inst = database.CreateItem(iid, ch);
-							if (!inst) return;
-							inst->SetColor(col);
-							inv.PutItem(static_cast<int16>(db_slot), *inst);
-							safe_delete(inst);
-						};
-						sync_one(from_db);
-						sync_one(cursor_slot);
-					}
-
-					LogInfo("[TrilogyZone] MoveItem (partial pickup) char={} from_wire={} "
-					        "src_db={} src_remaining={} cursor_db={} partial_chg={} item={}",
-					        s.char_id, from_wire, from_db, (src_chg - pick),
-					        cursor_slot, pick, src_iid);
-					return;
-				}
-			}
+		TrilogyDbStore db{s.char_id};
+		const auto     src = db.Read(from_db);
+		if (src.item_id == 0) {
+			LogInfo("[TrilogyZone] MoveItem char={} lift from DB slot {} but it is empty", s.char_id, from_db);
+			s.cursor_from_db = -1;
+			return;
 		}
+		// Part of a stack becomes a cursor row of its own.
+		if (count > 0 && count <= 0x7FFF && src.stackable && static_cast<int>(count) < src.charges) {
+			const int slot = db.AllocCursorRow();
+			if (slot < 0) {
+				LogError("[TrilogyZone] MoveItem char={} no cursor row for a split", s.char_id);
+				return;
+			}
+			db.SplitRow(from_db, slot, static_cast<int>(count));
+			db.SetCharges(from_db, src.charges - static_cast<int>(count));
+			s.cursor_from_db = slot;
+			ResyncMInvForRefund(s, {from_db, slot});
+			RefreshWornSlotsAfterMove(s, from_db, -1, /*destroy_path=*/true);
+			if (from_trade >= 0) {
+				const auto& st = s.pc_trade_active ? s.pc_trade_main[from_trade] : s.trade_items[from_trade];
+				SyncTradeSlot(s, from_trade, false, 0, st.original_source_db_slot);
+			}
+			LogInfo("[TrilogyZone] MoveItem char={} lift {} of {} item={} db {} -> {}",
+			        s.char_id, count, src.charges, src.item_id, from_db, slot);
+			return;
+		}
+		s.cursor_from_db = from_db;
+		LogInfo("[TrilogyZone] MoveItem char={} lift item={} charges={} from DB slot {} (count={})",
+		        s.char_id, src.item_id, src.charges, from_db, count);
+		if (from_trade >= 0) SyncTradeSlot(s, from_trade, true, 0, -1);
 
-		// Whole-stack pickup (n_i_s == 0, or n_i_s ≥ src.charges = degenerate):
-		// keep the existing optimisation — record source slot, defer the row
-		// movement until drop.  Drop path handles row UPDATE / merge / swap.
-		LogInfo("[TrilogyZone] MoveItem (pick up) char={} from_wire={} → cursor, "
-		        "cursor_from_db={} client_number_in_stack={}",
-		        s.char_id, from_wire, from_db, mi->number_in_stack);
-		s.cursor_from_db           = from_db;
-		s.cursor_partial_origin_db = -1;
-
-		// If we just picked up from a worn slot (equip → cursor), the DB row
-		// stays put but m_inv, bonuses, attack timer, and the weapon visual all
-		// need to be updated NOW — otherwise the auto-attack loop keeps swinging
-		// the still-referenced weapon with its weapon skill mid-combat.
+		// If it was worn, m_inv, bonuses, attack timer and weapon visual change
+		// NOW, or auto-attack keeps swinging the lifted weapon.
 		ApplyWornSlotPickupSideEffects(s, from_db);
 		return;
 	}
 
-	// Determine the effective source DB slot.
-	int from_db;
-	if (from_wire == 0) {
-		// Placing from cursor — use the slot we saved on the matching pickup if
-		// there was one. If cursor_from_db is unset the item arrived via
-		// loot/summon/#si and lives somewhere in EQEmu's cursor storage: the
-		// real cursor at DB slot 33, or — when slot 33 is already occupied — the
-		// invisible cursor queue at DB slots 8000-8010 (see project memory
-		// `project_trilogy_cursor_queue`). Query both ranges and use whichever
-		// row exists, lowest-slotid first (queue front).
-		if (s.cursor_from_db < 0) {
-			from_db = -1;
-			auto r = database.QueryDatabase(fmt::format(
-			    "SELECT `slotid` FROM `inventory` WHERE `charid`={} AND "
-			    "(`slotid`=33 OR (`slotid` BETWEEN 8000 AND 8010)) "
-			    "ORDER BY `slotid` ASC LIMIT 1", s.char_id));
-			if (r.Success() && r.RowCount() > 0) {
-				from_db = static_cast<int>(Strings::ToInt(r.begin()[0]));
-			}
-			if (from_db < 0) {
-				LogInfo("[TrilogyZone] MoveItem char={} drop-from-cursor but no DB row "
-				        "in 33/8000-8010 — ignoring (client visual likely desynced)",
-				        s.char_id);
-				return;
-			}
-		} else {
-			from_db          = s.cursor_from_db;
-			s.cursor_from_db = -1;
-		}
-		// Drop from cursor terminates the partial-pickup origin tracking — the
-		// cursor row is about to be merged/moved/destroyed regardless of where
-		// it lands.
-		s.cursor_partial_origin_db = -1;
-	} else {
-		from_db = wire_to_db(from_wire);
-		if (from_db < 0) return;
+	if (from_wire == 0) s.cursor_from_db = -1; // unless something stays, see below
+	if (from_db < 0) {
+		LogInfo("[TrilogyZone] MoveItem char={} from_wire={} to_wire={}: no such item — ignored",
+		        s.char_id, from_wire, to_wire);
+		return;
 	}
 
-	LogInfo("[TrilogyZone] MoveItem char={} from_wire={} to_wire={} from_db={}",
-	        s.char_id, from_wire, to_wire, from_db);
-
+	// ---- destroy ----
 	if (to_wire == 0xFFFFFFFFu) {
-		// ── Destroy ──────────────────────────────────────────────────────
-		// A container's 10 content rows go with it.  Leaving them behind
-		// strands the items in `inventory` under a parent slot that no longer
-		// holds anything: invisible to the player, impossible for them to
-		// remove, and still counted by CheckLoreConflict (which queries the DB
-		// directly), which is how the "#si says duplicate lore but I don't
-		// have one" deadlock starts.  The range is deleted unconditionally —
-		// if the destroyed item was not a bag its content range is empty
-		// anyway, and anything found there was already an orphan.
-		const int cont_base = TrilogyBagContentBase(from_db);
+		// A container's 10 content rows go with it.  Left behind they are
+		// invisible to the player and still counted by CheckLoreConflict.
+		const int cont_base = TrilogyCursor::BagContentBase(from_db);
 		database.QueryDatabase(
 		    (cont_base >= 0)
 		        ? fmt::format("DELETE FROM `inventory` WHERE `charid`={} AND "
@@ -18390,348 +18130,33 @@ void TrilogyZoneServer::HandleMoveItem(const std::string& addr, int port, Sessio
 		                      s.char_id, from_db, cont_base, cont_base + 9)
 		        : fmt::format("DELETE FROM `inventory` WHERE `charid`={} AND `slotid`={}",
 		                      s.char_id, from_db));
-
-		if (s.trilogy_client) {
-			auto& inv = s.trilogy_client->GetInv();
-			// Exactly ONE pop.  invslot::slotCursor IS 33, so the old
-			// "pop from_db, then also pop the cursor" pair popped the same
-			// deque twice whenever the destroyed item was on the cursor,
-			// silently eating whatever was queued invisibly behind it.  And
-			// when from_db was a real inventory slot (two-step pickup, row
-			// still at its origin) m_inv.cursor was empty of THIS item, so the
-			// extra pop could only ever destroy an unrelated queued one.
-			//   * cursor row (33 / 8000-8010) → pop the cursor deque front
-			//   * any other non-worn slot     → pop that slot
-			//   * worn slot                   → left to RefreshWornSlotsAfterMove
-			const bool cursor_row = (from_db == EQ::invslot::slotCursor) ||
-			                        (from_db >= 8000 && from_db <= 8010);
-			const bool worn_row   = (from_db >= 1 && from_db <= 20) ||
-			                        (from_db == EQ::invslot::slotAmmo);
-			if (cursor_row) {
-				auto* cur = inv.PopItem(EQ::invslot::slotCursor);
-				safe_delete(cur);
-			} else if (!worn_row) {
-				auto* old = inv.PopItem(static_cast<int16>(from_db));
-				safe_delete(old);
-			}
-		}
-
-		LogInfo("[TrilogyZone] MoveItem DESTROY char={} from_db={} from_wire={} "
-		        "content_range={}",
-		        s.char_id, from_db, from_wire,
-		        (cont_base >= 0) ? fmt::format("{}-{}", cont_base, cont_base + 9)
-		                         : std::string("none"));
-
+		LogInfo("[TrilogyZone] MoveItem DESTROY char={} from_db={} from_wire={} contents={}",
+		        s.char_id, from_db, from_wire, cont_base);
+		ResyncMInvForRefund(s, {from_db});
 		RefreshWornSlotsAfterMove(s, from_db, -1, /*destroy_path=*/true);
+		if (from_trade >= 0) SyncTradeSlot(s, from_trade, false, 0, -1);
 		return;
 	}
 
+	// ---- put ----
 	const int to_db = wire_to_db(to_wire);
-	if (to_db < 0) return; // unknown destination
-
-	LogInfo("[TrilogyZone] MoveItem char={} from_db={} to_db={}", s.char_id, from_db, to_db);
-
-	// DB slotid base for the 10 content slots of a container at a given slot, or -1
-	// if that slot can't hold a bag's contents.  Must match EQEmu core + the client:
-	//   general bag@DB 23-30   → 251  + (slot-23)  *10  (bag@23 → 251-260, …)
-	//   bank bag  @DB 2000-2007 → 2031 + (slot-2000)*10  (bank@2000 → 2031-2040, …)
-	// Used to migrate bag contents when a container itself is moved/swapped between
-	// inventory and bank slots, so the contents follow the bag.
-	auto cont_base_for = [](int db_slot) -> int {
-		if (db_slot >= 23   && db_slot <= 30)   return 251  + (db_slot - 23)   * 10;
-		if (db_slot >= 2000 && db_slot <= 2007) return 2031 + (db_slot - 2000) * 10;
-		return -1;
-	};
-	const int from_cont_base = cont_base_for(from_db);
-	const int to_cont_base   = cont_base_for(to_db);
-
-	// ---- persist bag/item row swap ----
-	// Determine if the destination is occupied so we know whether to swap or move.
-	bool to_occupied = false;
-	bool from_present = false;
-	{
-		auto r = database.QueryDatabase(fmt::format(
-		    "SELECT COUNT(*) FROM `inventory` WHERE `charid`={} AND `slotid`={}",
-		    s.char_id, to_db));
-		if (r.Success() && r.RowCount() > 0)
-			to_occupied = (Strings::ToInt(r.begin()[0]) > 0);
-	}
-	{
-		auto r = database.QueryDatabase(fmt::format(
-		    "SELECT COUNT(*) FROM `inventory` WHERE `charid`={} AND `slotid`={}",
-		    s.char_id, from_db));
-		if (r.Success() && r.RowCount() > 0)
-			from_present = (Strings::ToInt(r.begin()[0]) > 0);
-	}
-
-	// Safety: if the source slot has no DB row, the swap branch below would
-	// wrongly move the destination item into the source slot (it does
-	// `UPDATE slotid=from_db WHERE slotid=to_db` unconditionally), leaving the
-	// destination empty server-side while the client visually thinks both
-	// slots are populated. Bail out to keep DB state coherent — the client
-	// will be visually desynced until it next reloads, which is far better
-	// than silently destroying the destination item. The simple-move branch
-	// is harmless when source is missing (the UPDATE matches 0 rows).
-	if (!from_present && to_occupied) {
-		LogInfo("[TrilogyZone] MoveItem char={} aborting swap: from_db={} has no DB row "
-		        "(would steal dest from to_db={})", s.char_id, from_db, to_db);
+	if (to_db < 0) {
+		LogInfo("[TrilogyZone] MoveItem char={} unknown destination wire={}", s.char_id, to_wire);
+		if (from_wire == 0) s.cursor_from_db = from_db;
 		return;
 	}
+	const auto res = ExecuteDbMove(s, from_db, to_db, count, from_wire == 0);
+	if (from_wire == 0) s.cursor_from_db = res.residual;
 
-	// Stack-merge probe: if both slots hold the same stackable item, MERGE
-	// charges (cap at StackSize, overflow stays at source) instead of swapping.
-	// Catches both the partial-pickup-then-drop-onto-existing-stack case (cursor
-	// row has the partial qty, dest has the original stack) and whole-stack
-	// pickup dropped onto another same-item stack.  Without this, the swap
-	// path moved entire rows around silently, mangling the per-slot counts the
-	// client expected after the merge.
-	bool did_stack_merge = false;
-	if (to_occupied) {
-		auto src_q = database.QueryDatabase(fmt::format(
-		    "SELECT `itemid`, `charges` FROM `inventory` "
-		    "WHERE `charid`={} AND `slotid`={}", s.char_id, from_db));
-		auto dst_q = database.QueryDatabase(fmt::format(
-		    "SELECT `itemid`, `charges` FROM `inventory` "
-		    "WHERE `charid`={} AND `slotid`={}", s.char_id, to_db));
-		if (src_q.Success() && src_q.RowCount() > 0 &&
-		    dst_q.Success() && dst_q.RowCount() > 0) {
-			auto srow = src_q.begin();
-			auto drow = dst_q.begin();
-			const uint32 src_iid = static_cast<uint32>(Strings::ToInt(srow[0]));
-			const int16  src_chg = static_cast<int16>(Strings::ToInt(srow[1]));
-			const uint32 dst_iid = static_cast<uint32>(Strings::ToInt(drow[0]));
-			const int16  dst_chg = static_cast<int16>(Strings::ToInt(drow[1]));
-			if (src_iid != 0 && src_iid == dst_iid) {
-				const EQ::ItemData* item = database.GetItem(src_iid);
-				if (item && item->Stackable && item->StackSize > 1) {
-					const int stack_max = item->StackSize;
-					const int total     = src_chg + dst_chg;
-					if (total <= stack_max) {
-						database.QueryDatabase(fmt::format(
-						    "UPDATE `inventory` SET `charges`={} "
-						    "WHERE `charid`={} AND `slotid`={}",
-						    total, s.char_id, to_db));
-						database.QueryDatabase(fmt::format(
-						    "DELETE FROM `inventory` "
-						    "WHERE `charid`={} AND `slotid`={}",
-						    s.char_id, from_db));
-					} else {
-						database.QueryDatabase(fmt::format(
-						    "UPDATE `inventory` SET `charges`={} "
-						    "WHERE `charid`={} AND `slotid`={}",
-						    stack_max, s.char_id, to_db));
-						database.QueryDatabase(fmt::format(
-						    "UPDATE `inventory` SET `charges`={} "
-						    "WHERE `charid`={} AND `slotid`={}",
-						    total - stack_max, s.char_id, from_db));
-					}
-					LogInfo("[TrilogyZone] MoveItem char={} stack-merge item={} "
-					        "src_db={} ({}) + dst_db={} ({}) → dst {} (stack_max={})",
-					        s.char_id, src_iid, from_db, (int)src_chg,
-					        to_db, (int)dst_chg,
-					        (total <= stack_max ? total : stack_max), stack_max);
-					did_stack_merge = true;
-				}
-			}
-		}
+	if (TrilogyCursor::IsStageSlot(to_db)) {
+		const bool whole = res.plan.action == TrilogyCursor::MoveAction::Move ||
+		                   res.plan.action == TrilogyCursor::MoveAction::Swap;
+		const bool slot  = !TrilogyCursor::IsCursorRow(from_db) && !TrilogyCursor::IsStageSlot(from_db);
+		SyncTradeSlot(s, to_db - TrilogyCursor::kStageBegin, false,
+		              res.plan.action == TrilogyCursor::MoveAction::Merge ? res.plan.moved : 0,
+		              (whole && slot) ? from_db : -1);
 	}
-
-	if (!to_occupied) {
-		// Simple move: from → to (no item at destination)
-		database.QueryDatabase(fmt::format(
-		    "UPDATE `inventory` SET `slotid`={} WHERE `charid`={} AND `slotid`={}",
-		    to_db, s.char_id, from_db));
-
-		// Migrate bag contents if the item being moved is a bag container
-		if (from_cont_base >= 0 && to_cont_base >= 0) {
-			// Move contents from_cont_base..+9 → to_cont_base..+9 via temp range 9000-9009
-			database.QueryDatabase(fmt::format(
-			    "UPDATE `inventory` SET `slotid`=`slotid`+{} "
-			    "WHERE `charid`={} AND `slotid` BETWEEN {} AND {}",
-			    9000 - from_cont_base, s.char_id, from_cont_base, from_cont_base + 9));
-			database.QueryDatabase(fmt::format(
-			    "UPDATE `inventory` SET `slotid`=`slotid`-{} "
-			    "WHERE `charid`={} AND `slotid` BETWEEN 9000 AND 9009",
-			    9000 - to_cont_base, s.char_id));
-		}
-	} else if (!did_stack_merge) {
-		// Swap: both slots occupied — use temp slotid 9999 to avoid unique-key conflict
-		database.QueryDatabase(fmt::format(
-		    "UPDATE `inventory` SET `slotid`=9999 WHERE `charid`={} AND `slotid`={}",
-		    s.char_id, from_db));
-		database.QueryDatabase(fmt::format(
-		    "UPDATE `inventory` SET `slotid`={} WHERE `charid`={} AND `slotid`={}",
-		    from_db, s.char_id, to_db));
-		database.QueryDatabase(fmt::format(
-		    "UPDATE `inventory` SET `slotid`={} WHERE `charid`={} AND `slotid`=9999",
-		    to_db, s.char_id));
-
-		// Swap bag contents if both slots are bag positions
-		if (from_cont_base >= 0 && to_cont_base >= 0) {
-			const int diff = to_cont_base - from_cont_base;
-			// Step 1: from_cont → temp 9000-9009
-			database.QueryDatabase(fmt::format(
-			    "UPDATE `inventory` SET `slotid`=`slotid`+{} "
-			    "WHERE `charid`={} AND `slotid` BETWEEN {} AND {}",
-			    9000 - from_cont_base, s.char_id, from_cont_base, from_cont_base + 9));
-			// Step 2: to_cont → from_cont (subtract diff)
-			database.QueryDatabase(fmt::format(
-			    "UPDATE `inventory` SET `slotid`=`slotid`-{} "
-			    "WHERE `charid`={} AND `slotid` BETWEEN {} AND {}",
-			    diff, s.char_id, to_cont_base, to_cont_base + 9));
-			// Step 3: temp 9000-9009 → to_cont
-			database.QueryDatabase(fmt::format(
-			    "UPDATE `inventory` SET `slotid`=`slotid`-{} "
-			    "WHERE `charid`={} AND `slotid` BETWEEN 9000 AND 9009",
-			    9000 - to_cont_base, s.char_id));
-		}
-	}
-
-	// ---- m_inv sync: mirror every DB mutation into m_inv ----
-	//
-	// Trilogy's HandleMoveItem mutates the `inventory` table directly
-	// without going through m_inv.  Engine systems that read m_inv
-	// (death/corpse MoveItemToCorpse, CalcBonuses, lore checks, aggro
-	// radius) will see stale data unless we mirror the move.
-	//
-	// Strategy: the DB is authoritative after the UPDATE/swap above.
-	// Clear old m_inv entries, then re-read from DB so m_inv matches.
-	// Worn slots (1-20, ammo=22) are skipped here because
-	// RefreshWornSlotsAfterMove (below) already handles them with
-	// full quest-event / CalcBonuses / attack-timer side-effects.
-	if (s.trilogy_client) {
-		auto& inv = s.trilogy_client->GetInv();
-
-		auto is_worn_slot = [](int slot) -> bool {
-			return (slot >= 1 && slot <= 20) || slot == EQ::invslot::slotAmmo;
-		};
-
-		// Read one inventory DB row into m_inv, clearing any stale entry
-		// first.  For bag-content slots (251-340, 2031-2110), PutItem
-		// needs the parent container in m_inv; if the parent was placed
-		// by a prior unsynced cursor-place, it may be absent — load it
-		// from DB on demand.
-		auto sync_slot = [&](int db_slot) {
-			auto* old = inv.PopItem(static_cast<int16>(db_slot));
-			safe_delete(old);
-			auto r = database.QueryDatabase(fmt::format(
-			    "SELECT `itemid`, `charges`, `color` FROM `inventory` "
-			    "WHERE `charid`={} AND `slotid`={}", s.char_id, db_slot));
-			if (!r.Success() || r.RowCount() == 0) return;
-			auto row = r.begin();
-			const uint32 item_id = static_cast<uint32>(Strings::ToInt(row[0]));
-			if (item_id == 0) return;
-			const int16  charges = static_cast<int16>(Strings::ToInt(row[1]));
-			const uint32 color   = static_cast<uint32>(Strings::ToInt(row[2]));
-			auto* inst = database.CreateItem(item_id, charges);
-			if (!inst) return;
-			inst->SetColor(color);
-			int16 result = inv.PutItem(static_cast<int16>(db_slot), *inst);
-			if (result < 0) {
-				// Parent container missing — determine parent and load it.
-				int parent = -1;
-				if (db_slot >= 251 && db_slot <= 340)
-					parent = EQ::invslot::GENERAL_BEGIN + (db_slot - 251) / 10;
-				else if (db_slot >= 2031 && db_slot <= 2110)
-					parent = 2000 + (db_slot - 2031) / 10;
-				if (parent >= 0 && !inv.GetItem(static_cast<int16>(parent))) {
-					auto pr = database.QueryDatabase(fmt::format(
-					    "SELECT `itemid`, `charges`, `color` FROM `inventory` "
-					    "WHERE `charid`={} AND `slotid`={}", s.char_id, parent));
-					if (pr.Success() && pr.RowCount() > 0) {
-						auto prow = pr.begin();
-						const uint32 pid = static_cast<uint32>(Strings::ToInt(prow[0]));
-						if (pid > 0) {
-							auto* pinst = database.CreateItem(pid,
-							    static_cast<int16>(Strings::ToInt(prow[1])));
-							if (pinst) {
-								pinst->SetColor(static_cast<uint32>(Strings::ToInt(prow[2])));
-								inv.PutItem(static_cast<int16>(parent), *pinst);
-								delete pinst;
-							}
-						}
-					}
-					result = inv.PutItem(static_cast<int16>(db_slot), *inst);
-				}
-			}
-			delete inst;
-		};
-
-		// 1. Clear cursor — item may have arrived via PutLootInInventory
-		//    (at slotCursor) or via buy/summon without touching m_inv.
-		if (from_wire == 0) {
-			auto* cur = inv.PopItem(EQ::invslot::slotCursor);
-			safe_delete(cur);
-		}
-
-		// 2. Clear the source slot (the DB row has moved away).
-		if (!is_worn_slot(from_db)) {
-			auto* old_src = inv.PopItem(static_cast<int16>(from_db));
-			safe_delete(old_src);
-		}
-
-		// 3. Re-read the destination from DB.
-		if (!is_worn_slot(to_db))
-			sync_slot(to_db);
-
-		// 4. Swap: the old destination item is now at from_db — re-read it.
-		if (to_occupied && !is_worn_slot(from_db))
-			sync_slot(from_db);
-
-		// 5. Bag-content migration: when a container moves between
-		//    bag-capable slots, its contents change slotids.  Clear
-		//    the old range and batch-sync the new range from DB.
-		if (from_cont_base >= 0 && to_cont_base >= 0) {
-			for (int i = 0; i < 10; i++) {
-				auto* oldc = inv.PopItem(static_cast<int16>(from_cont_base + i));
-				safe_delete(oldc);
-			}
-			auto cr = database.QueryDatabase(fmt::format(
-			    "SELECT `slotid`, `itemid`, `charges`, `color` FROM `inventory` "
-			    "WHERE `charid`={} AND `slotid` BETWEEN {} AND {}",
-			    s.char_id, to_cont_base, to_cont_base + 9));
-			if (cr.Success()) {
-				for (auto row = cr.begin(); row != cr.end(); ++row) {
-					const int    slot    = static_cast<int>(Strings::ToInt(row[0]));
-					const uint32 item_id = static_cast<uint32>(Strings::ToInt(row[1]));
-					if (item_id == 0) continue;
-					const int16  charges = static_cast<int16>(Strings::ToInt(row[2]));
-					const uint32 color   = static_cast<uint32>(Strings::ToInt(row[3]));
-					auto* inst = database.CreateItem(item_id, charges);
-					if (!inst) continue;
-					inst->SetColor(color);
-					inv.PutItem(static_cast<int16>(slot), *inst);
-					delete inst;
-				}
-			}
-			if (to_occupied) {
-				for (int i = 0; i < 10; i++) {
-					auto* oldc2 = inv.PopItem(static_cast<int16>(to_cont_base + i));
-					safe_delete(oldc2);
-				}
-				auto cr2 = database.QueryDatabase(fmt::format(
-				    "SELECT `slotid`, `itemid`, `charges`, `color` FROM `inventory` "
-				    "WHERE `charid`={} AND `slotid` BETWEEN {} AND {}",
-				    s.char_id, from_cont_base, from_cont_base + 9));
-				if (cr2.Success()) {
-					for (auto row = cr2.begin(); row != cr2.end(); ++row) {
-						const int    slot    = static_cast<int>(Strings::ToInt(row[0]));
-						const uint32 item_id = static_cast<uint32>(Strings::ToInt(row[1]));
-						if (item_id == 0) continue;
-						const int16  charges = static_cast<int16>(Strings::ToInt(row[2]));
-						const uint32 color   = static_cast<uint32>(Strings::ToInt(row[3]));
-						auto* inst = database.CreateItem(item_id, charges);
-						if (!inst) continue;
-						inst->SetColor(color);
-						inv.PutItem(static_cast<int16>(slot), *inst);
-						delete inst;
-					}
-				}
-			}
-		}
-	}
-
-	RefreshWornSlotsAfterMove(s, from_db, to_db, /*destroy_path=*/false);
+	if (from_trade >= 0) SyncTradeSlot(s, from_trade, false, 0, -1);
 }
 
 // ============================================================
@@ -19046,9 +18471,8 @@ void TrilogyZoneServer::HandleCastSpell(const std::string& addr, int port, Sessi
 	// general shift by one, 250-339 bag contents shift by one).  Gem casts leave
 	// the field unused, so only translate when it actually addresses an item.
 	if (emu->slot == static_cast<uint32>(EQ::spells::CastingSlot::Item)) {
-		const int emu_slot = TrilogyWireSlotToEmuSlot(
-		    static_cast<uint32_t>(static_cast<uint16>(tri->inventoryslot)),
-		    s.cursor_from_db);
+		const int emu_slot = WireToInvSlot(
+		    s, static_cast<uint32_t>(static_cast<uint16>(tri->inventoryslot)));
 		if (emu_slot < 0) {
 			LogInfo("[TrilogyZone] CastSpell: char={} item click from unmappable "
 			        "wire slot {} - dropped", s.char_name,
@@ -19479,9 +18903,7 @@ void TrilogyZoneServer::HandleMemorizeSpell(const std::string& addr, int port, S
 			return;
 		}
 
-		// cursor_from_db is set by HandleMoveItem when the player picks an item up
-		// off a bag/worn slot; for loot/summon the item lives at DB slot 33.
-		const int db_slot = (s.cursor_from_db >= 0) ? s.cursor_from_db : 33;
+		const int db_slot = ResolveCursorDbSlot(s);
 
 		uint32 item_id = 0;
 		{
@@ -19511,7 +18933,7 @@ void TrilogyZoneServer::HandleMemorizeSpell(const std::string& addr, int port, S
 		database.QueryDatabase(fmt::format(
 		    "DELETE FROM `inventory` WHERE `charid`={} AND `slotid`={}",
 		    s.char_id, db_slot));
-		s.cursor_from_db = -1;
+		ResyncMInvForRefund(s, {db_slot});
 
 		// Tell the client to destroy the cursor item visually. The Trilogy client
 		// has no OP_DeleteItem; it expects OP_MoveItem(from=cursor, to=0xFFFFFFFF).
@@ -19521,6 +18943,7 @@ void TrilogyZoneServer::HandleMemorizeSpell(const std::string& addr, int port, S
 		mv.number_in_stack = 0;
 		SendApp(s.source_addr, s.source_port, s, ZN_OP_MoveItem,
 		        reinterpret_cast<const uint8_t*>(&mv), sizeof(mv));
+		OnServerClearedCursor(s.trilogy_client);
 
 		s.trilogy_client->Save();
 		return;

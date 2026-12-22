@@ -17,6 +17,7 @@ SET(tests_headers
 	string_util_test.h
 	skills_util_test.h
 	task_state_test.h
+	trilogy_cursor_test.h
 )
 
 ADD_EXECUTABLE(tests ${tests_sources} ${tests_headers})

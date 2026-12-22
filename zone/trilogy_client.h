@@ -19,6 +19,7 @@
 #pragma once
 
 #include "client.h"
+#include "trilogy_cursor.h"
 #include "../common/eq_stream_intf.h"
 #include "../common/patches/trilogy_structs.h"
 
@@ -314,10 +315,13 @@ public:
 		       ? static_cast<uint32_t>(m_player_spawn_id) : id;
 	}
 
-	// Refresh the client's coin display by a positive per-denomination delta.
+	// Refresh the client's coin display by a signed per-denomination delta.
 	// Called by TrilogyZoneServer::Tick()'s money reconciliation; sends one
 	// OP_TradeMoneyUpdate (0x3d21) per non-zero amount.
-	void SendTrilogyMoneyDelta(uint32 copper, uint32 silver, uint32 gold, uint32 platinum);
+	void SendTrilogyMoneyDelta(int32 copper, int32 silver, int32 gold, int32 platinum);
+
+	// Play the client's own purchase sound (BuyItem.WAV) at this player.
+	void SendTrilogyCoinSound();
 
 	// True while the v29c client is holding its input-block counter
 	// (player object +0xe5c): casting, a loot window, or a trade window.  Any
@@ -374,34 +378,26 @@ public:
 	uint16_t GetMerchantNpcId() const { return m_merchant_npc_id; }
 	void FlushPendingLootEcho();
 
-	// ---- v29c cursor deferred-delivery queue (server-side design) ----
-	// The v29c client only renders ONE item on cursor at a time — sending a
-	// second OP_SummonedItem while the client already holds a cursor item is
-	// silently dropped client-side, so the item vanishes visually even though
-	// the server thinks it was delivered.  CLIENT DISAGREES in part: its 0x7821
-	// handler (0x496743 compare 0x2178 → 0x494884) keeps its own 36-slot
-	// summoned-item list (0x6b67b4) and only rejects an item whose id matches
-	// the cursor item or one already listed (answering with 0x2c21 to=-1); the
-	// code below still holds every item server-side until the cursor clears.
-	//
-	// The model: a per-client deferred queue — if the cursor is occupied, append
-	// the item and return; pop the queue when the client clears the cursor:
-	//   • Every cursor-directed delivery (ItemPacketTrade@slotCursor, ItemPacketLimbo,
-	//     any direct OP_SummonedItem) is routed through EnqueueOrSendSummonedItem.
-	//   • If the client cursor is free (m_client_cursor_busy == false) we send
-	//     the packet and set the flag true.
-	//   • Otherwise we queue the pre-built wire bytes (a full v29c
-	//     ClassicItem_Struct payload) and defer.
-	//   • When the client empties its cursor via OP_MoveItem, TrilogyZoneServer::
-	//     HandleMoveItem calls OnClientCursorCleared() which clears the flag,
-	//     pops the next queued item (if any), sends it and re-arms the flag.
-	//
-	// This is what fixes the "loot 1, close corpse, equip, reopen, loot 1
-	// more" grind on Trilogy: the client can now right-click as fast as it
-	// wants and every item is delivered — the ones past the first arrive as
-	// soon as the cursor clears.  See the PR that added this for context.
+	// ---- v29c cursor ----
+	// The rules are in trilogy_cursor.h.  Every cursor delivery goes through
+	// EnqueueOrSendSummonedItem, which sends one item at a time.  The
+	// OnClientCursor* calls come from TrilogyZoneServer::OnMoveItem and from the
+	// few places where the server empties the cursor itself.
+	void EnqueueOrSendSummonedItem(uint32_t item_id, int16_t charges, const uint8_t* wire, uint32_t size);
+	void OnClientCursorPulled();
+	void OnClientCursorHolding(uint32_t item_id, int16_t charges);
 	void OnClientCursorCleared();
-	void EnqueueOrSendSummonedItem(const uint8_t* wire, uint32_t size);
+	bool OnClientRefusedDuplicate();
+	const TrilogyCursor::DeliveryQueue& GetCursorState() const { return m_cursor_queue; }
+
+	// The `inventory` table is what counts for a Trilogy cursor: an item lifted
+	// from a slot keeps its row there until it is put down.  So a new item gets a
+	// row of its own instead of a SaveCursor, which would rewrite every cursor
+	// row from an m_inv that can be out of date.
+	bool StoreItemOnCursor(const EQ::ItemInstance& inst) override;
+	void RebuildCursorFromDB();
+	// Next free cursor row (33, then 8001-8999), or -1.
+	static int AllocCursorDbSlot(uint32 char_id);
 
 	// ---- v29c corpse loot slot renumbering + retransmit dedup ----
 	// v29c's corpse UI is a fixed 30-entry list (0x496743 compare 0x2052; a slot
@@ -707,11 +703,9 @@ private:
 	// FlushDeferredMana sends the current value once it clears.
 	bool m_deferred_mana = false;
 
-	// v29c cursor deferred-delivery queue — see OnClientCursorCleared /
-	// EnqueueOrSendSummonedItem in the public section for the full rationale.
-	bool                             m_client_cursor_busy = false;
-	std::deque<std::vector<uint8_t>> m_pending_summons;
-	static constexpr size_t          kMaxPendingSummons = 64; // guardrail; a full inventory of bag content is ~30
+	// What is on the client's cursor and what is waiting for it.
+	TrilogyCursor::DeliveryQueue m_cursor_queue;
+	void SendCursorDelivery(const TrilogyCursor::Delivery* d);
 
 	// Corpse loot slot renumbering state — see AssignLootWireSlot / ResetLootSession.
 	// v29c corpse UI is a 30-entry array indexed by 1-based wire slot.
