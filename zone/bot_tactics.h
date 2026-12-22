@@ -293,6 +293,7 @@ struct BotTacticsPlan {
 	size_t              chain_next        = 0;     // index into chain
 	uint32              chain_next_ms     = 0;     // when chain[chain_next] should start
 	bool                chain_active      = false;
+	uint16              chain_opening_id  = 0;     // the boss our tank is running at: the chain starts now
 	uint16              chain_called_id   = 0;     // the player told "Your CH" this turn
 	size_t              chain_skips       = 0;     // turns passed in a row without a cast
 
@@ -331,7 +332,8 @@ public:
 
 	// The resists worth buffing now: the fight's (or the leader's target's)
 	// learned resist, none for a target that casts nothing, else the zone's.
-	std::vector<uint8> ResistsWanted(const BotTacticsPlan& p);
+	// known_only: nothing for the zone when no such mob is in view.
+	std::vector<uint8> ResistsWanted(const BotTacticsPlan& p, bool known_only = false);
 	void ChainSkip(uint32 key, uint16 caster_id, const char* why);
 
 	// False when another caster claimed this add within the last few seconds.

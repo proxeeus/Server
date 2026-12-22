@@ -1025,6 +1025,9 @@ public:
 	void RefreshTactics(Raid* raid, Group* group);
 	bool TacticsReservesCasting() const;   // in a running CH chain: no other casts
 	bool TacticsChainCheck();              // our turn in the chain: cast it
+	float TacticsHealerStandoff() const;   // a raid healer's distance from the mob; 0 = the class's own
+	bool TacticsNoPetNow();                // a raid's area rampager is up: no new pet until it is over
+	bool TacticsRaidHealerBuffOk(uint16 spell_id, Mob* tar) const; // a raid healer's mana for this buff
 	bool TacticsHeal();                    // healer triage over the whole unit
 	bool TryTacticsAssist(Client* leash_owner, float leash_distance);
 	// The tank builds its lead on this mob first: do not go in yet. Asked by
@@ -1346,6 +1349,8 @@ private:
 	uint32    m_owner_rez_retry_ms   = 0;
 	bool      m_aggro_backoff        = false; // holding damage until the tank's lead is back
 	uint32    m_situational_check_ms = 0;
+	uint16    m_no_pet_logged_id     = 0;     // TacticsNoPetNow said so for this mob
+	bool      m_rest_buffs_done      = false; // raid healer: this rest's buff mana is spent (RefreshTactics)
 	uint32    m_era_sit_start_ms     = 0;     // when the current sit began (era regen's 60 s bonus)
 	bool      m_era_was_sitting      = false;
 	BotProgress m_follow_progress;          // walking to the follow point / camp place

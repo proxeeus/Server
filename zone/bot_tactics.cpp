@@ -59,7 +59,12 @@ constexpr uint32 kPlayerFirstMezMs   = 4000; // a player mezzer's head start on 
 constexpr size_t kOutsiderBuffChecks = 6;    // raid members of other groups looked at per buff check
 constexpr uint8  kChainMinLevel    = 39;    // Complete Healing
 constexpr size_t kChainMax         = 6;
-constexpr uint32 kChainSpanMs      = 12000; // one CH (10s) per cleric plus slack
+constexpr uint32 kChainSpanMs      = 13000; // a cleric's own round: CH (10 s), its recovery (2.5 s), a moment
+constexpr uint32 kChainMinSpacingMs = 2000; // two CHs never start closer together than this
+constexpr float  kChainOpenRadius  = 200.0f; // the tank running at a boss this close: the first CH starts
+constexpr float  kChainClericRange   = 70.0f; // the CH chain's clerics stop this far from the mob (CH reaches 100)...
+constexpr float  kRaidHealerRange    = 60.0f; // ...a raid's other healers here: a group heal reaches 70, melee included...
+constexpr float  kRaidHealerSlack    = 10.0f; // ...and on a boss that hits around itself they back out to this much less
 constexpr uint32 kKeyRaid          = 0x40000000;
 constexpr uint32 kKeyGroup         = 0x80000000;
 constexpr uint32 kKeyIdMask        = 0x3FFFFFFF;
@@ -104,6 +109,7 @@ constexpr float  kPullRescueHPRatio   = 80.0f; // ...or the puller is under this
 constexpr float  kPullRescueDamagePct = 1.0f;  // ...or losing over this % of health a second
 constexpr float  kLeaderMeleeRadius   = 30.0f; // a leader swinging at a mob this close is fighting it, not pulling
 constexpr uint32 kTankRepositionMs = 3000;  // tank turns the mob at most this often
+constexpr uint32 kNoRoomRetryMs    = 10000; // nowhere further from the mob to stand: look again after this
 constexpr uint32 kFallenMaxMs      = 30 * 60 * 1000; // a fallen bot not raised by then is left to ^botspawn
 constexpr float  kRezReachDist     = 15.0f; // the rezzer casts from this close to where it fell
 constexpr float  kOomRatio         = 10.0f; // "Out of mana."
@@ -148,7 +154,6 @@ constexpr float  kUpgradeMinGain     = 8.0f;   // an item scoring less over what
 constexpr uint32 kStuckWindowMs      = 5000;   // moved under 3 units in this long, trying to = stuck
 constexpr float  kStuckMinDist       = 20.0f;  // ...unless already this close
 constexpr uint32 kCatchUpSayMs       = 60000;  // "Catching up." at most this often
-constexpr float  kChainFastTtdS      = 10.0f;  // the tank dead in less than this at its rate: chain faster
 constexpr float  kChainQuietPct      = 0.5f;   // the tank losing less than this %/s: chain slower
 constexpr float  kHealLookaheadS     = 3.0f;   // heal on where health will be this soon
 constexpr float  kHealUrgentTtdS     = 6.0f;   // dead in less than this: the fastest heal
@@ -173,7 +178,8 @@ constexpr uint8  kMezResistTries        = 3;     // a mez gets more tries...
 constexpr uint32 kMezBackoffMs          = 10000; // ...and a shorter break
 constexpr float  kHealerBuffManaPct     = 60.0f; // healers buff only above this much mana...
 constexpr float  kCasterBuffManaPct     = 40.0f; // ...other casters above this
-constexpr float  kRaidHealerBuffManaPct = 90.0f; // ...a raid's healers above this: their mana is the fight's CHs
+constexpr float  kRaidHealerBuffManaPct = 90.0f; // ...a raid's healers above this in a fight: their mana is its CHs
+constexpr float  kRaidHealerRestManaPct = 80.0f; // ...and between fights down to this, once (TacticsRaidHealerBuffOk)
 constexpr float  kPullReadyHealerManaPct = 95.0f; // "GO": every healer at this much mana...
 constexpr float  kPullReadyTankHPPct     = 95.0f; // ...the main tank at this much health, nobody fallen
 constexpr float  kPullReadyCasterManaPct = 80.0f; // other casters under this are named, not waited for...
@@ -1858,22 +1864,53 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 		LogInfo("[BotTactics] unit [{:#x}] CH chain moves to the new tank [{}]", p.key, NameOf(p.chain_target_id));
 	}
 
-	const uint32 n = static_cast<uint32>(p.chain.size());
+	// Our tank is on its way to a boss: the first CH starts now, to land as
+	// the hits do. The plan takes a mob up only once the tank is on it, so on
+	// Derakor (Kael 2026-12-22) the first CH began 8 s after ^attack and ended
+	// 14 s after the tank got there, 7 s after it was down to 20%.
+	p.chain_opening_id = 0;
+	if (!p.assist_target_id && !p.chain.empty() && mt->IsBot()) {
+		Mob* t        = mt->GetTarget();
+		Mob* leader   = p.camp_leader_id ? entity_list.GetMob(p.camp_leader_id) : nullptr;
+		Bot* tank_bot = mt->CastToBot();
+		if (
+			t && t->IsNPC() && IsAlive(t) && !t->IsMezzed() &&
+			mt->CheckAggro(t) && !t->CheckAggro(mt) && // going for it, and it has not noticed yet
+			!is_incoming(t) && !out_of_camp(t, mt) &&
+			!tank_bot->GetPullingFlag() && !tank_bot->GetReturningFlag() && !tank_bot->IsFDPulling() &&
+			DistanceSquared(mt->GetPosition(), t->GetPosition()) <= kChainOpenRadius * kChainOpenRadius &&
+			IsBossFight(p, t->CastToNPC(), leader ? leader->GetLevel() : mt->GetLevel())
+		) {
+			p.chain_opening_id = t->GetID();
+		}
+	}
+
+	// A chain cleric with the mana for its next CH. A player's we do not judge.
+	auto has_ch_mana = [&](uint16 id) {
+		Mob* m = alive_member(id);
+		return m && (m->IsClient() || m->GetMana() >= spells[SPELL_COMPLETE_HEAL].mana);
+	};
+	// ...and one still in its last cast, or with the spell bar grey after it.
+	auto ch_busy = [&](uint16 id) {
+		Mob* m = alive_member(id);
+		return m && (m->IsCasting() || (m->IsBot() && m->CastToBot()->InEraSpellRecovery()));
+	};
+
+	// Only those who can cast make the round: with two of six dry the other
+	// four came up again before their last CH was over.
+	const uint32 n = static_cast<uint32>(std::count_if(p.chain.begin(), p.chain.end(), has_ch_mana));
 	if (ov && ov->chain_interval_ms) {
 		p.chain_interval_ms = ov->chain_interval_ms;
 	}
-	else if (n) {
-		// Paced to what the tank is taking: closer together when it is
-		// melting, further apart when it is barely scratched.
-		uint32 spacing = std::clamp<uint32>(kChainSpanMs / n, 2000, 6000);
-		if (Mob* tank = entity_list.GetMob(p.main_tank_id); IsAlive(tank)) {
-			const float rate = p.DamagePct(tank->GetID());
-			if (p.SecondsToDeath(tank->GetID(), tank->GetHPRatio()) < kChainFastTtdS) {
-				spacing = std::max<uint32>(2000, spacing * 6 / 10);
-			}
-			else if (rate < kChainQuietPct) {
-				spacing = std::min<uint32>(8000, spacing * 14 / 10);
-			}
+	else if (!p.chain.empty()) {
+		// As close together as the clerics can keep up, further apart when the
+		// tank is barely scratched. Never closer for a tank that is melting:
+		// six clerics 2.0 s apart had to be back after 12 s, a CH and its
+		// recovery take 12.5, and the turns that came too early were lost as
+		// "cast failed" -- two gaps of 12 s on Derakor (Kael 2026-12-22).
+		uint32 spacing = std::max(kChainMinSpacingMs, kChainSpanMs / std::max<uint32>(n, 1));
+		if (Mob* tank = entity_list.GetMob(p.main_tank_id); IsAlive(tank) && !p.chain_opening_id && p.DamagePct(tank->GetID()) < kChainQuietPct) {
+			spacing = std::max(spacing, std::min<uint32>(8000, spacing * 14 / 10));
 		}
 		p.chain_interval_ms = spacing;
 	}
@@ -1881,7 +1918,7 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 		p.chain_interval_ms = 0;
 	}
 
-	if (p.chain.empty() || !p.assist_target_id) {
+	if (p.chain.empty() || (!p.assist_target_id && !p.chain_opening_id)) {
 		if (p.chain_active) {
 			LogInfo("[BotTactics] unit [{:#x}] CH chain stands down", p.key);
 		}
@@ -1951,8 +1988,21 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 	// chain up: the next one goes. A player gets a little longer to react.
 	const uint32 grace = player_turn ? kChainPlayerGraceMs : kChainSkipGraceMs;
 	if (now > p.chain_next_ms + grace) {
+		// The next one who can cast right now. A bot still at its last CH, with
+		// nobody else free, is the first to be: those after it began later.
+		size_t next = 0;
+		for (size_t k = 1; k < p.chain.size() && !next; ++k) {
+			const uint16 id = p.chain[(p.chain_next + k) % p.chain.size()];
+			if (has_ch_mana(id) && !ch_busy(id)) {
+				next = k;
+			}
+		}
+		if (!next && !player_turn && ch_busy(p.ChainCurrent())) {
+			return;
+		}
+
 		LogInfo("[BotTactics] unit [{:#x}] CH chain skips [{}]: late", p.key, NameOf(p.ChainCurrent()));
-		p.chain_next      = (p.chain_next + 1) % p.chain.size();
+		p.chain_next      = (p.chain_next + std::max<size_t>(next, 1)) % p.chain.size();
 		p.chain_next_ms   = now;
 		p.chain_called_id = 0;
 	}
@@ -3511,7 +3561,10 @@ const std::vector<uint8>& BotTactics::ZoneResists()
 //   anything else (unknown caster)   -> the zone's, as before
 // With no target in view nothing changes, so a raid never goes into an
 // unknown caster's fight with less than it had.
-std::vector<uint8> BotTactics::ResistsWanted(const BotTacticsPlan& p)
+// A raid's healers do not go by the zone's guess with no target in view
+// (known_only): 43 Resist Fires in the rest before Derakor, who casts nothing
+// (Kael 2026-12-22). The other classes' mana covers that.
+std::vector<uint8> BotTactics::ResistsWanted(const BotTacticsPlan& p, bool known_only)
 {
 	Mob* focus = p.assist_target_id ? entity_list.GetMob(p.assist_target_id) : nullptr;
 	if (!focus || !focus->IsNPC()) {
@@ -3527,6 +3580,9 @@ std::vector<uint8> BotTactics::ResistsWanted(const BotTacticsPlan& p)
 		if (focus->CastToNPC()->GetNPCSpellsID() == 0) {
 			return {};
 		}
+	}
+	else if (known_only) {
+		return {};
 	}
 
 	return ZoneResists();
@@ -4108,8 +4164,9 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 	const bool settled = p.formed_ms && now - p.formed_ms >= kPullReadySettleMs;
 	// Buffs still going out no longer hold GO (2026-12-21): a 70-bot raid
 	// always had one going out, and ^ready said WAIT for nine minutes in the
-	// Wakening Lands. The healers' mana is what the fight needs, and a raid's
-	// healers buff only over kRaidHealerBuffManaPct.
+	// Wakening Lands. The healers' mana is what the fight needs, and once a
+	// raid's healer is on its way up to the mark its buffs leave it there
+	// (TacticsRaidHealerBuffOk).
 	(void) buffs_out;
 	ready = healers > 0 && healers_full == healers && (!tank || tank_hp >= kPullReadyTankHPPct) && fallen == 0 &&
 		casters_dry * 4 <= casters && settled;
@@ -4297,6 +4354,15 @@ void Bot::RefreshTactics(Raid* raid, Group* group)
 {
 	const BotTacticsPlan* p = bot_tactics.Refresh(this, raid, group);
 	m_tactics_key = p ? p->key : 0;
+
+	// A new fight, a new rest after it: a raid healer may buff again until it
+	// is under the mark, and from then on it only fills up.
+	if (p && p->assist_target_id) {
+		m_rest_buffs_done = false;
+	}
+	else if (GetManaRatio() < kRaidHealerRestManaPct) {
+		m_rest_buffs_done = true;
+	}
 }
 
 bool Bot::TacticsReservesCasting() const
@@ -4308,7 +4374,41 @@ bool Bot::TacticsReservesCasting() const
 bool Bot::TacticsChainCheck()
 {
 	const BotTacticsPlan* p = GetTacticsPlan();
-	if (!p || !p->chain_active || p->ChainCurrent() != GetID() || Timer::GetCurrentTime() < p->chain_next_ms) {
+	if (!p || !p->chain_active || !p->InChain(GetID())) {
+		return false;
+	}
+
+	// Not in the fight ourselves yet (the tank has its head start): in reach
+	// of the mob before our turn, not only of the tank, who is about to be over
+	// there. Each of us walked in on its own turn, 1-3 s late (Derakor, Kael
+	// 2026-12-22), and a CH begun beside the tank would end out of range.
+	const uint32 now = Timer::GetCurrentTime();
+	if (!IsEngaged() && !GetGuardFlag() && !IsRooted()) {
+		const float reach = GetActSpellRange(SPELL_COMPLETE_HEAL, spells[SPELL_COMPLETE_HEAL].range) * 0.9f;
+		Mob*        mob   = entity_list.GetMob(p->chain_opening_id ? p->chain_opening_id : p->assist_target_id);
+		if (IsAlive(mob) && !IsCasting() && !CastWalkGivenUp(mob->GetID())) {
+			if (DistanceSquared(m_Position, mob->GetPosition()) > reach * reach) {
+				NoteOutOfRangeCast(SPELL_COMPLETE_HEAL, mob); // TryMoveToCast walks us in
+				if (p->chain_opening_id) {
+					return false; // the tank is still running: from here it would be gone
+				}
+			}
+			else {
+				m_cast_position_hold_ms = std::max(m_cast_position_hold_ms, now + 3000); // and stay there
+			}
+		}
+	}
+
+	if (p->ChainCurrent() != GetID() || now < p->chain_next_ms) {
+		return false;
+	}
+
+	// Our own last cast is still finishing (CastSpell refuses while delaytimer
+	// or spellend_timer is up, spells.cpp ~179, though IsCasting() already
+	// reads false), or the spell bar is grey after it (InEraSpellRecovery):
+	// the turn waits a tick rather than being skipped as "cast failed". Before
+	// the spell is looked up: on its recovery it reads as "none ready".
+	if (IsCasting() || delaytimer || spellend_timer.Enabled() || InEraSpellRecovery()) {
 		return false;
 	}
 
@@ -4339,15 +4439,6 @@ bool Bot::TacticsChainCheck()
 		return false;
 	}
 
-	// Our own last cast is still finishing (CastSpell refuses while delaytimer
-	// or spellend_timer is up, spells.cpp ~179, though IsCasting() already
-	// reads false): the turn waits a tick rather than being skipped as "cast
-	// failed". Skips compress the rotation, so a cleric's next turn often
-	// fell exactly as its previous CH finished.
-	if (IsCasting() || delaytimer || spellend_timer.Enabled()) {
-		return false;
-	}
-
 	// The spell list stores -1 for "the spell's own cost" (bot_spells_entries
 	// manacost; AIDoSpellCast resolves it the same way). Compared raw it was
 	// never more than our mana, so an empty cleric took its turn, the cast
@@ -4360,6 +4451,9 @@ bool Bot::TacticsChainCheck()
 	}
 
 	if (AIDoSpellCast(s.SpellIndex, tar, s.ManaCost)) {
+		// Not engaged, a bot drops its cast to walk back to its place
+		// (CheckIfCasting): not this one.
+		m_cast_position_hold_ms = std::max(m_cast_position_hold_ms, now + static_cast<uint32>(spells[s.SpellId].cast_time) + 1500);
 		bot_tactics.ChainCast(m_tactics_key, GetID());
 		return true;
 	}
@@ -4789,6 +4883,25 @@ bool Bot::TacticsBeneficial(uint32 spell_type, uint8 chance)
 		return AICastSpell(m, chance, SpellType_Buff) || AICastSpell(m->GetPet(), chance, SpellType_Buff);
 	};
 
+	// The raid's tanks, before anyone else: if a buffer's mana runs out
+	// partway through the raid, the people being hit already have theirs.
+	auto buff_tanks = [&]() -> bool {
+		std::vector<uint16> tanks;
+		if (p->main_tank_id) {
+			tanks.push_back(p->main_tank_id);
+		}
+		tanks.insert(tanks.end(), p->off_tank_ids.begin(), p->off_tank_ids.end());
+		return std::any_of(tanks.begin(), tanks.end(), [&](uint16 id) { return try_member(entity_list.GetMob(id)); });
+	};
+
+	// A healer's buff mana is short (TacticsRaidHealerBuffOk): the tanks even
+	// before its own group.
+	const uint8 c           = GetClass();
+	const bool  tanks_first = in_raid && !cure && (c == Class::Cleric || c == Class::Druid || c == Class::Shaman);
+	if (tanks_first && buff_tanks()) {
+		return true;
+	}
+
 	// Our own group first, as before...
 	for (uint16 id : p->members) {
 		if (in_raid && p->RaidGroupOf(id) != my_group) {
@@ -4803,20 +4916,9 @@ bool Bot::TacticsBeneficial(uint32 spell_type, uint8 chance)
 		return false;
 	}
 
-	// ...then the tanks of other groups, before anyone else: if a buffer's
-	// mana runs out partway through the raid, the people being hit already
-	// have theirs...
-	if (!cure) {
-		std::vector<uint16> tanks;
-		if (p->main_tank_id) {
-			tanks.push_back(p->main_tank_id);
-		}
-		tanks.insert(tanks.end(), p->off_tank_ids.begin(), p->off_tank_ids.end());
-		for (uint16 id : tanks) {
-			if (p->RaidGroupOf(id) != my_group && try_member(entity_list.GetMob(id))) {
-				return true;
-			}
-		}
+	// ...then the tanks of other groups...
+	if (!cure && !tanks_first && buff_tanks()) {
+		return true;
 	}
 
 	// ...then the rest of the raid: everyone for cures, a few in turn for
@@ -5470,7 +5572,8 @@ bool Bot::TacticsSituationalBuffs()
 	// in twelve minutes and walked into Derakor at 0-20% (Kael 2026-10-23).
 	const bool  healer     = GetClass() == Class::Cleric || GetClass() == Class::Druid || GetClass() == Class::Shaman;
 	const float resist_bar = healer ? kResistBuffHealerManaPct : kResistBuffManaPct;
-	const std::vector<uint8> resists = GetManaRatio() >= resist_bar ? bot_tactics.ResistsWanted(*p) : std::vector<uint8>{};
+	const std::vector<uint8> resists = GetManaRatio() >= resist_bar ?
+		bot_tactics.ResistsWanted(*p, healer && (p->key & kKeyRaid)) : std::vector<uint8>{};
 	for (uint8 resist : resists) {
 		const int    effect   = ResistEffect(resist);
 		const uint16 spell_id = BuffWithEffectFor(effect, GetClass(), GetLevel());
@@ -5840,6 +5943,37 @@ bool Bot::TacticsRemezDue(Mob* add) const
 	return left >= 0 && left <= kRemezTics;
 }
 
+// Whether a raid's healer has the mana for this buff on this target. They used
+// to buff anyone while over 90%, and GO wants all of them at 95%: ^ready said
+// WAIT 56 times out of 56 in Kael (2026-12-22), and the clerics went into
+// Derakor at 80% after 7,000 mana of Symbols, 17 of the 20 on casters and
+// healers. So: the tanks and the players any time, whoever fights in melee from
+// the mana over kRaidHealerRestManaPct, once per rest, and anyone at all only
+// from what is left over the GO mark.
+bool Bot::TacticsRaidHealerBuffOk(uint16 spell_id, Mob* tar) const
+{
+	const BotTacticsPlan* p = GetTacticsPlan();
+	if (!p || !tar || !IsValidSpell(spell_id)) {
+		return true;
+	}
+
+	const float mana    = GetManaRatio();
+	const bool  resting = !p->assist_target_id;
+	if (tar->IsClient() || p->IsMainTank(tar->GetID()) || p->IsOffTank(tar->GetID()) || TankWeight(tar)) {
+		return mana >= (resting ? kHealerBuffManaPct : kRaidHealerBuffManaPct);
+	}
+
+	// Melee and hybrids, and what a healer can only cast on itself.
+	const bool frontline = tar->GetArchetype() != Archetype::Caster ||
+		(tar == this && spells[spell_id].target_type == ST_Self);
+	if (!resting) {
+		return frontline && mana >= kRaidHealerBuffManaPct;
+	}
+
+	const float after = GetMaxMana() > 0 ? (GetMana() - spells[spell_id].mana) * 100.0f / GetMaxMana() : 0.0f;
+	return after >= kPullReadyHealerManaPct || (frontline && !m_rest_buffs_done && mana >= kRaidHealerRestManaPct);
+}
+
 bool Bot::TacticsBuffWanted(uint16 spell_id, Mob* tar) const
 {
 	const BotTacticsPlan* p = GetTacticsPlan();
@@ -5850,7 +5984,12 @@ bool Bot::TacticsBuffWanted(uint16 spell_id, Mob* tar) const
 	// Mana is for heals (healers) and for mez / emergencies (casters).
 	const uint8 c      = GetClass();
 	const bool  healer = c == Class::Cleric || c == Class::Druid || c == Class::Shaman;
-	if (GetManaRatio() < (healer ? ((p->key & kKeyRaid) ? kRaidHealerBuffManaPct : kHealerBuffManaPct) : kCasterBuffManaPct)) {
+	if (healer && (p->key & kKeyRaid)) {
+		if (!TacticsRaidHealerBuffOk(spell_id, tar)) {
+			return false;
+		}
+	}
+	else if (GetManaRatio() < (healer ? kHealerBuffManaPct : kCasterBuffManaPct)) {
 		return false;
 	}
 
@@ -6428,6 +6567,30 @@ bool Bot::TacticsAggroBackoff(Mob* tar)
 // Pets
 // ============================================================
 
+// A pet lost to an area rampage is not replaced until the fight is over. It
+// hits everyone in reach, a level 44 pet has 1,600-3,200 health, and the new
+// one stands there again: fourteen summons in the last two minutes on Derakor
+// (Kael 2026-12-22), 10 s and 400 mana for a magician, 16 s and 650 for a
+// necromancer, who could have nuked.
+bool Bot::TacticsNoPetNow()
+{
+	const BotTacticsPlan* p = GetTacticsPlan();
+	if (!p || !(p->key & kKeyRaid) || !p->assist_target_id) {
+		return false;
+	}
+
+	Mob* boss = entity_list.GetMob(p->assist_target_id);
+	if (!IsAlive(boss) || !boss->IsNPC() || !boss->GetSpecialAbility(SpecialAbility::AreaRampage)) {
+		return false;
+	}
+
+	if (m_no_pet_logged_id != boss->GetID()) {
+		m_no_pet_logged_id = boss->GetID();
+		LogInfo("[BotTactics] [{}] summons no pet while [{}] is up: area rampage", GetCleanName(), boss->GetCleanName());
+	}
+	return true;
+}
+
 void Bot::TacticsPetChecks()
 {
 	const BotTacticsPlan* p   = GetTacticsPlan();
@@ -6845,6 +7008,23 @@ bool Bot::TacticsTankPositioning(Mob* tar, const EQ::ItemInstance* p_item, const
 	return true;
 }
 
+// A raid's healers heal from further back than their class would stand (a
+// cleric's 34): out there no area rampage, breath or splash that follows a
+// dead tank reaches them. Five clerics died on one spot, 9 units from Derakor
+// (Kael 2026-12-22).
+float Bot::TacticsHealerStandoff() const
+{
+	const uint8 c = GetClass();
+	if (c != Class::Cleric && c != Class::Druid && c != Class::Shaman) {
+		return 0.0f;
+	}
+	const BotTacticsPlan* p = GetTacticsPlan();
+	if (!p || !(p->key & kKeyRaid)) {
+		return 0.0f;
+	}
+	return p->InChain(GetID()) ? kChainClericRange : kRaidHealerRange;
+}
+
 bool Bot::TacticsEncounterPositioning(Mob* tar)
 {
 	const BotTacticsPlan* p = GetTacticsPlan();
@@ -6879,8 +7059,12 @@ bool Bot::TacticsEncounterPositioning(Mob* tar)
 	// distance is shorter than the encounter wants (a cleric's 34 against
 	// Derakor's 35-40), the edge of that distance IS the place: wanting the
 	// unreachable sent twelve healers walking every 3 s for the whole fight.
-	float min_range = caster ? p->encounter.caster_min_range : 0.0f;
-	float cap       = 0.0f;
+	float       min_range = caster ? p->encounter.caster_min_range : 0.0f;
+	const float unsafe    = min_range; // closer than this it reaches us
+	float       cap       = 0.0f;
+	if (const float standoff = TacticsHealerStandoff(); min_range > 0.0f && standoff > 0.0f) {
+		min_range = std::max(min_range, standoff - kRaidHealerSlack);
+	}
 	if (caster && min_range > 0.0f) {
 		float melee_distance_max = 0.0f;
 		float melee_distance     = 0.0f;
@@ -6894,7 +7078,10 @@ bool Bot::TacticsEncounterPositioning(Mob* tar)
 		}
 	}
 
-	const bool too_close = min_range > 0.0f && dist < min_range;
+	// Out of its reach already and our CH is up: that first, the walk after.
+	const bool my_ch = p->chain_active && p->ChainCurrent() == GetID() && !InEraSpellRecovery();
+
+	const bool too_close = min_range > 0.0f && dist < min_range && !(my_ch && dist >= unsafe);
 	if (!in_front && !too_close) {
 		return false;
 	}
@@ -6911,13 +7098,40 @@ bool Bot::TacticsEncounterPositioning(Mob* tar)
 	static constexpr float spread[] = {0.0f, -55.0f, 55.0f, -110.0f, 110.0f};
 	const float heading = in_front ? FixHeading(tar->GetHeading() + 256.0f + spread[GetID() % 5]) : to_me;
 
+	// A wall behind us stops the walk short: then the nearest bearing that is
+	// open. On Derakor the clerics backed into the same corner every 3 s and
+	// stayed 9 units from him (Kael 2026-12-22).
+	static constexpr float fan[] = {0.0f, 21.0f, -21.0f, 43.0f, -43.0f, 64.0f, -64.0f, 85.0f, -85.0f, 128.0f, -128.0f};
 	const glm::vec4 start(tar->GetX(), tar->GetY(), tar->GetZ(), heading);
-	glm::vec4       dest = TryMoveAlong(start, want_dist, 0.0f);
+	const float     expected_z = tar->GetPosition().z - tar->GetZOffset() + GetZOffset();
+	glm::vec4       dest(0.0f);
+	float           dest_dist = -1.0f;
+	for (float offset : fan) {
+		if (in_front && offset != 0.0f) {
+			break; // behind it is behind it
+		}
 
-	// Bridges and ledges, as elsewhere (looser: casters stand further out).
-	const float expected_z = tar->GetPosition().z - tar->GetZOffset() + GetZOffset();
-	const float dz         = dest.z - expected_z;
-	if (dz <= -25.0f || dz >= 25.0f) {
+		// Bridges and ledges, as elsewhere (looser: casters stand further out).
+		const glm::vec4 at = TryMoveAlong(start, want_dist, offset);
+		const float     dz = at.z - expected_z;
+		if (dz <= -25.0f || dz >= 25.0f) {
+			continue;
+		}
+
+		const float d = DistanceNoZ(at, tar->GetPosition());
+		if (d > dest_dist) {
+			dest      = at;
+			dest_dist = d;
+		}
+		if (d >= want_dist - 3.0f) {
+			break;
+		}
+	}
+	if (dest_dist < 0.0f) {
+		return false;
+	}
+	if (!in_front && dest_dist < dist + 5.0f) {
+		m_encounter_reposition_ms = now + kNoRoomRetryMs; // walls all round: heal from here
 		return false;
 	}
 
