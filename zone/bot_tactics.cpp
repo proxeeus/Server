@@ -192,7 +192,8 @@ constexpr float  kHealerBuffManaPct     = 60.0f; // healers buff only above this
 constexpr float  kCasterBuffManaPct     = 40.0f; // ...other casters above this
 constexpr float  kRaidHealerBuffManaPct = 90.0f; // ...a raid's healers above this in a fight: their mana is its CHs
 constexpr float  kRaidHealerRestManaPct = 80.0f; // ...and between fights down to this, once (TacticsRaidHealerBuffOk)
-constexpr float  kPullReadyHealerManaPct = 95.0f; // "GO": every healer at this much mana...
+constexpr float  kPullReadyHealerManaPct = 95.0f; // "GO": every healer at this much mana (a raid: the CH chain's clerics)...
+constexpr float  kPullReadyRaidAverageMana = 90.0f; // ...and a raid's healers at this much on average
 constexpr float  kPullReadyTankHPPct     = 95.0f; // ...the main tank at this much health, nobody fallen
 constexpr float  kPullReadyCasterManaPct = 80.0f; // other casters under this are named, not waited for...
 constexpr float  kPullReadyCasterFloorPct = 40.0f; // ...but more than a quarter of them under this is a WAIT
@@ -238,6 +239,10 @@ constexpr float  kLichStartHPPct         = 80.0f; // ...and put up again only ov
 constexpr float  kLichFullManaPct        = 95.0f; // ...when there is mana to gain
 constexpr float  kResistBuffHealerManaPct = 70.0f; // a healer puts up the zone's resist buffs only above this mana...
 constexpr float  kResistBuffManaPct       = 40.0f; // ...anyone else above this
+constexpr float  kManaBuffKeepPct         = 20.0f; // an enchanter hands out Clarity down to this mana
+constexpr float  kClarityReservePct       = 40.0f; // ...and in a raid nukes and weakens only above this
+constexpr uint32 kShortBuffCastMs         = 2000;  // a buff cast this fast goes out on the move too
+constexpr size_t kChainPerBard            = 4;     // ^createraid: at most this many chain clerics in a bard's group
 
 bool IsAlive(Mob* m)
 {
@@ -534,23 +539,48 @@ uint16 EvacuateSpellFor(uint8 class_id, uint8 level)
 }
 
 // A lasting buff (single target or group) a class can cast at a level that
-// carries the given effect: resists, water breathing.
-uint16 BuffWithEffectFor(int effect, uint8 class_id, uint8 level)
+// carries the given effect: resists, water breathing. `min_tics` leaves out
+// what is shorter than that even from a level 60 caster.
+uint16 BuffWithEffectFor(int effect, uint8 class_id, uint8 level, int min_tics = 0)
 {
-	static std::unordered_map<int, SpellLadder> ladders;
+	static std::map<std::pair<int, int>, SpellLadder> ladders;
 
-	auto it = ladders.find(effect);
+	const auto key = std::make_pair(effect, min_tics);
+	auto       it  = ladders.find(key);
 	if (it == ladders.end()) {
-		it = ladders.emplace(effect, SpellLadder{}).first;
-		BuildLadder(it->second, [effect](uint16 id) {
+		it = ladders.emplace(key, SpellLadder{}).first;
+		BuildLadder(it->second, [effect, min_tics](uint16 id) {
 			const auto t = spells[id].target_type;
 			return IsEffectInSpell(id, effect) &&
 				IsBeneficialSpell(id) &&
 				spells[id].buff_duration > 0 &&
+				(!min_tics || CalcBuffDuration_formula(60, spells[id].buff_duration_formula, spells[id].buff_duration) >= min_tics) &&
 				(t == ST_Target || t == ST_Group || t == ST_GroupTeleport);
 		});
 	}
 	return BestOnLadder(it->second, class_id, level);
+}
+
+// The mana regeneration an enchanter gives one target at a level: Breeze,
+// Clarity, Clarity II. Not the group ones (Boon of the Clear Mind, Gift of
+// Pure Thought: the same regeneration, for the caster's group only), nor the
+// Gifts, which are a bigger mana pool first (Gift of Brilliance: 450 mana for
+// +150 and 2 a tick; Clarity II: 115 for 11 a tick) and stack with it.
+uint16 ManaRegenBuffFor(uint8 class_id, uint8 level)
+{
+	static SpellLadder ladder;
+	static bool        built = false;
+	if (!built) {
+		built = true;
+		BuildLadder(ladder, [](uint16 id) {
+			return spells[id].target_type == ST_Target &&
+				IsBeneficialSpell(id) &&
+				spells[id].buff_duration > 0 &&
+				IsEffectInSpell(id, SE_CurrentMana) &&
+				!IsEffectInSpell(id, SE_ManaPool);
+		});
+	}
+	return BestOnLadder(ladder, class_id, level);
 }
 
 int ResistEffect(uint8 resist_type)
@@ -637,9 +667,24 @@ uint16 ResistKey(uint16 spell_id)
 	return IsMesmerizeSpell(spell_id) ? kAnyMezKey : spell_id;
 }
 
+// How many of a raid's clerics make the CH chain: one in four stays off it,
+// six at most.
+size_t ChainSize(size_t clerics)
+{
+	return std::min(kChainMax, clerics - clerics / 4);
+}
+
 bool UsesMana(Mob* m)
 {
 	return m->GetMaxMana() > 0 && m->GetClass() != Class::Bard;
+}
+
+// A necromancer lives on its Lich line (Call of Bones at 34: 8 a tick, Lich
+// 20, Demi Lich 31). Clarity sits in the same slot, and a bot does not cast
+// over a buff: with Clarity on, it would never put its Lich up again.
+bool LichInsteadOfClarity(Mob* m)
+{
+	return m->GetClass() == Class::Necromancer && m->GetLevel() >= 34;
 }
 
 } // namespace
@@ -1245,6 +1290,10 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 		}
 	}
 	p.camp_leader_id = leader ? leader->GetID() : 0;
+	if (leader && (!p.leader_still_from_ms || DistanceSquaredNoZ(glm::vec3(leader->GetPosition()), p.leader_still_at) > kOwnerStillDist * kOwnerStillDist)) {
+		p.leader_still_at      = glm::vec3(leader->GetPosition());
+		p.leader_still_from_ms = now;
+	}
 
 	if (leader && IsAlive(leader)) {
 		const glm::vec3 lpos(leader->GetPosition());
@@ -1879,16 +1928,34 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 		}
 	}
 
-	const uint32 mt_group = p.RaidGroupOf(p.main_tank_id);
-	std::stable_sort(
-		fresh.begin(), fresh.end(), [&](uint16 a, uint16 b) {
-			return (p.RaidGroupOf(a) == mt_group) > (p.RaidGroupOf(b) == mt_group);
+	// ...and before those, in a raid, the ones LayoutRaid put with a bard: the
+	// chain is who the mana song is for.
+	const uint32               mt_group = p.RaidGroupOf(p.main_tank_id);
+	std::unordered_set<uint32> bard_groups;
+	for (Mob* m : mobs) {
+		const uint32 g = m->GetClass() == Class::Bard ? p.RaidGroupOf(m->GetID()) : RAID_GROUPLESS;
+		if (g != RAID_GROUPLESS) {
+			bard_groups.insert(g);
 		}
-	);
+	}
+	auto rank_of = [&](uint16 id) {
+		const uint32 g = p.RaidGroupOf(id);
+		return bard_groups.count(g) ? 0 : g == mt_group ? 1 : 2;
+	};
+
+	// Between fights the chain is made up again when the groups have changed
+	// under it (^tactics layout): one with a bard waits while one without is on.
+	if (!p.assist_target_id && !p.chain_opening_id && !fresh.empty() &&
+		std::any_of(fresh.begin(), fresh.end(), [&](uint16 id) { return rank_of(id) == 0; }) &&
+		std::any_of(chain.begin(), chain.end(), [&](uint16 id) { return rank_of(id) != 0; })) {
+		chain.clear();
+		fresh = eligible;
+	}
+	std::stable_sort(fresh.begin(), fresh.end(), [&](uint16 a, uint16 b) { return rank_of(a) < rank_of(b); });
 
 	// From four clerics up, one in four stays off the chain to keep the
 	// groups up: 2, 3 -> all; 4 -> 3; 5 -> 4; 6 -> 5; 7+ -> 6.
-	const size_t chain_size = std::min(kChainMax, eligible.size() - eligible.size() / 4);
+	const size_t chain_size = ChainSize(eligible.size());
 	while (chain.size() > chain_size) {
 		chain.pop_back();
 	}
@@ -3689,14 +3756,49 @@ const std::vector<uint8>& BotTactics::ZoneResists()
 // bots before Derakor too, who casts nothing (~190 casts, ~10k healer
 // mana in one rest). Narrowed to the fight you are in, or about to start --
 // the mob the leader has targeted -- when that mob is known:
-//   a learned row with a resist      -> that resist
-//   no spell list at all (melee mob) -> none
+//   a row written by hand            -> its resist
+//   hostile spells in its own list   -> theirs, met before or not: Telkorenar
+//                                       breathes fire, and the raid came with
+//                                       the zone's guess up, cold (Temple of
+//                                       Veeshan 2026-12-22)
+//   a learned row with a resist      -> that resist (spells cast by a script)
+//   no spell list at all (melee mob), or nothing in it can be resisted -> none
 //   anything else (unknown caster)   -> the zone's, as before
-// With no target in view nothing changes, so a raid never goes into an
-// unknown caster's fight with less than it had.
-// A raid's healers do not go by the zone's guess with no target in view
-// (known_only): 43 Resist Fires in the rest before Derakor, who casts nothing
-// (Kael 2026-12-22). The other classes' mana covers that.
+// A raid does not go by the zone's guess at all (known_only; the user,
+// 2026-12-22): 43 Resist Fires in the rest before Derakor, who casts nothing,
+// and some 190 Resist Colds in the Temple of Veeshan, where Telkorenar breathes
+// fire. The player targets what comes next. A group still guesses.
+std::vector<uint8> BotTactics::ResistsFromSpells(NPC* n, bool& casts)
+{
+	casts = false;
+	std::vector<uint8> area;
+	std::vector<uint8> single;
+	if (!n) {
+		return area;
+	}
+
+	for (const auto& a : n->GetAISpells()) {
+		if (!a.type || !IsValidSpell(a.spellid) || !IsDetrimentalSpell(a.spellid)) {
+			continue;
+		}
+		casts = true;
+
+		const auto& s = spells[a.spellid];
+		if (s.resist_type < RESIST_MAGIC || s.resist_type > RESIST_DISEASE) {
+			continue; // cannot be resisted
+		}
+		auto&       to = s.aoe_range > 0.0f ? area : single;
+		const uint8 r  = static_cast<uint8>(s.resist_type);
+		if (std::find(to.begin(), to.end(), r) == to.end()) {
+			to.push_back(r);
+		}
+	}
+
+	// What hits everyone. A single-target spell is mostly the tank's business,
+	// and every resist takes a buff slot on seventy bots.
+	return area.empty() ? single : area;
+}
+
 std::vector<uint8> BotTactics::ResistsWanted(const BotTacticsPlan& p, bool known_only)
 {
 	Mob* focus = p.assist_target_id ? entity_list.GetMob(p.assist_target_id) : nullptr;
@@ -3707,18 +3809,23 @@ std::vector<uint8> BotTactics::ResistsWanted(const BotTacticsPlan& p, bool known
 	}
 
 	if (focus) {
-		if (const BotRaidEncounter* e = EncounterFor(focus->GetNPCTypeID()); e && e->resist_type) {
+		const BotRaidEncounter* e = EncounterFor(focus->GetNPCTypeID());
+		if (e && e->resist_type && !e->learned) {
 			return {e->resist_type};
 		}
-		if (focus->CastToNPC()->GetNPCSpellsID() == 0) {
+		bool casts = false;
+		if (const auto own = ResistsFromSpells(focus->CastToNPC(), casts); !own.empty()) {
+			return own;
+		}
+		if (e && e->resist_type) {
+			return {e->resist_type};
+		}
+		if (casts || focus->CastToNPC()->GetNPCSpellsID() == 0) {
 			return {};
 		}
 	}
-	else if (known_only) {
-		return {};
-	}
 
-	return ZoneResists();
+	return known_only ? std::vector<uint8>{} : ZoneResists();
 }
 
 void BotTactics::NoteBuffCast(uint32 key)
@@ -3804,14 +3911,66 @@ std::vector<std::vector<Bot*>> BotTactics::LayoutRaid(const std::vector<Bot*>& b
 
 	std::vector<std::vector<Bot*>>             groups(group_count);
 	std::vector<std::array<size_t, RoleCount>> counts(group_count, std::array<size_t, RoleCount>{});
+	std::vector<bool>                          bard_group(group_count, false);
+
+	// The clerics who will make the CH chain (the first of the healers) go in
+	// with the bards, in the last groups: a mana song reaches the bard's own
+	// group only, and spread out each covered one chain cleric (Veeshan's Peak
+	// 2026-12-22). Not at the price of the other groups' healers: three in
+	// four of those keep one, or the raid is laid out without this.
+	std::vector<Bot*> bards;
+	for (Bot* b : by_role[Control]) {
+		if (b->GetClass() == Class::Bard) {
+			bards.push_back(b);
+		}
+	}
+	const size_t healers = by_role[Healer].size();
+	const size_t clerics = std::count_if(
+		by_role[Healer].begin(), by_role[Healer].end(), [](Bot* b) {
+			return b->GetClass() == Class::Cleric && b->GetLevel() >= kChainMinLevel;
+		}
+	);
+	size_t with_bards = std::min(ChainSize(clerics), bards.size() * kChainPerBard);
+	size_t bard_n     = 0;
+	for (; with_bards >= 2; --with_bards) {
+		bard_n = std::min(bards.size(), with_bards / 2); // two clerics a bard at least
+		if (bard_n < group_count && with_bards <= bard_n * kChainPerBard &&
+			(healers - with_bards) * 4 >= (group_count - bard_n) * 3) {
+			break;
+		}
+	}
+	if (with_bards >= 2) {
+		for (size_t i = 0; i < with_bards; ++i) {
+			const size_t g = group_count - 1 - i % bard_n;
+			groups[g].push_back(by_role[Healer][i]);
+			++counts[g][Healer];
+			bard_group[g] = true;
+		}
+		by_role[Healer].erase(by_role[Healer].begin(), by_role[Healer].begin() + with_bards);
+		for (size_t i = 0; i < bard_n; ++i) {
+			const size_t g = group_count - 1 - i;
+			groups[g].push_back(bards[i]);
+			++counts[g][Control];
+			by_role[Control].erase(std::find(by_role[Control].begin(), by_role[Control].end(), bards[i]));
+		}
+	}
 
 	// Each bot goes to the group with the fewest of its role, then the
 	// fewest members, then the lowest number.
+	// Healers, tanks and melee take a chain clerics' group only when no other
+	// has room: what is left there is for whoever has use for the mana song.
 	for (size_t role = 0; role < RoleCount; ++role) {
+		const bool elsewhere = role == Healer || role == Tank || role == Melee;
 		for (Bot* b : by_role[role]) {
 			size_t best = group_count;
 			for (size_t g = 0; g < group_count; ++g) {
 				if (groups[g].size() >= kGroupSize) {
+					continue;
+				}
+				if (elsewhere && best != group_count && bard_group[g] != bard_group[best]) {
+					if (!bard_group[g]) {
+						best = g;
+					}
 					continue;
 				}
 				if (
@@ -4224,6 +4383,13 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 	float  lowest_pct   = 101.0f;
 	uint32 eta_s        = 0;
 	int    healers_flat = 0; // under the bar and not gaining
+
+	// A raid: the CH chain's clerics full and the healers well up on average.
+	// All fifteen at 95% was a WAIT 135 times out of 135, at an average of 99%
+	// too, for one druid (Temple of Veeshan 2026-12-22).
+	const bool by_average = (p.key & kKeyRaid) && !p.chain.empty();
+	int        chain_low  = 0;    // the chain's clerics under the bar
+	float      gain_pct   = 0.0f; // all healers together, % a tick
 	int    casters      = 0;
 	int    casters_low  = 0;
 	int    casters_dry  = 0;
@@ -4264,12 +4430,22 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 		// Temple of Veeshan while the healers spent 35,525 mana on buffs and
 		// barely gained (2026-12-22). Until a trend is in, the seated rate
 		// (a bot meds as a player with the book open).
-		const int64 want = static_cast<int64>(m->GetMaxMana() * kPullReadyHealerManaPct / 100.0f) - m->GetMana();
+		const int64 want    = static_cast<int64>(m->GetMaxMana() * kPullReadyHealerManaPct / 100.0f) - m->GetMana();
+		const bool  awaited = !by_average || p.InChain(id);
+		if (by_average && awaited && pct < kPullReadyHealerManaPct) {
+			++chain_low;
+		}
 		if (want > 0) {
 			Bot*  b        = m->CastToBot();
 			float per_tick = b->HasManaTrend() ? b->ManaTrendPerTick() : static_cast<float>(era_regen ?
 				m->CalcEraManaRegen(true, true, m->GetSkill(EQ::skills::SkillMeditate), true) :
 				b->CalcManaRegen());
+			if (m->GetMaxMana() > 0) {
+				gain_pct += per_tick * 100.0f / m->GetMaxMana();
+			}
+			if (!awaited) {
+				continue; // only the average waits for it
+			}
 			if (per_tick >= 1.0f) {
 				eta_s = std::max<uint32>(eta_s, static_cast<uint32>(std::ceil(static_cast<float>(want) / per_tick)) * 6);
 			}
@@ -4301,7 +4477,18 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 	// raid's healer is on its way up to the mark its buffs leave it there
 	// (TacticsRaidHealerBuffOk).
 	(void) buffs_out;
-	ready = healers > 0 && healers_full == healers && (!tank || tank_hp >= kPullReadyTankHPPct) && fallen == 0 &&
+	const float average    = healers ? mana_sum / healers : 0.0f;
+	const bool  healers_up = by_average ? chain_low == 0 && average >= kPullReadyRaidAverageMana : healers_full == healers;
+	if (by_average && average < kPullReadyRaidAverageMana) {
+		const float want_pct = (kPullReadyRaidAverageMana - average) * healers;
+		if (gain_pct > 0.1f) {
+			eta_s = std::max<uint32>(eta_s, static_cast<uint32>(std::ceil(want_pct / gain_pct)) * 6);
+		}
+		else if (!healers_flat) {
+			healers_flat = healers - healers_full;
+		}
+	}
+	ready = healers > 0 && healers_up && (!tank || tank_hp >= kPullReadyTankHPPct) && fallen == 0 &&
 		casters_dry * 4 <= casters && settled;
 
 	if (lowest_healer) {
@@ -4314,12 +4501,17 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 	}
 	line += fmt::format(
 		"healers {}/{} at {:.0f}%+ mana (average {:.0f}%",
-		healers_full, healers, kPullReadyHealerManaPct, healers ? mana_sum / healers : 0.0f
+		healers_full, healers, kPullReadyHealerManaPct, average
 	);
 	if (lowest && lowest_pct < kPullReadyHealerManaPct) {
 		line += fmt::format(", lowest {} {:.0f}%", lowest->GetCleanName(), lowest_pct);
 	}
 	line += ")";
+	if (!ready && by_average && !healers_up) {
+		line += chain_low ?
+			fmt::format(", waiting for {} of {} chain clerics", chain_low, p.chain.size()) :
+			fmt::format(", waiting for an average of {:.0f}%", kPullReadyRaidAverageMana);
+	}
 	if (!ready && healers_flat > 0) {
 		line += fmt::format(", {} of them not gaining: spending it as fast as it comes back", healers_flat);
 	}
@@ -5627,7 +5819,79 @@ void Bot::OwnerHoldAI()
 // Situational buffs
 // ============================================================
 
-bool Bot::TacticsSituationalBuffs()
+// Clarity on everyone in the unit who uses mana, healers first, then casters,
+// then hybrids: before any other buff between fights. In Veeshan's Peak and
+// Icewell Keep (2026-12-22) nobody ever had one, and with the era's ~20 mana
+// a tick sitting the healers never got past 49%. 115 mana gives 11 a tick for
+// 35 minutes.
+bool Bot::TacticsManaBuffs()
+{
+	const BotTacticsPlan* p = GetTacticsPlan();
+	if (!p || p->assist_target_id || GetClass() != Class::Enchanter) {
+		return false;
+	}
+
+	const uint16 spell_id = ManaRegenBuffFor(GetClass(), GetLevel());
+	if (!IsValidSpell(spell_id) || GetMaxMana() <= 0 ||
+		(GetMana() - spells[spell_id].mana) * 100.0f / GetMaxMana() < kManaBuffKeepPct) {
+		return false;
+	}
+
+	auto rank_of = [](Mob* m) {
+		switch (m->GetClass()) {
+			case Class::Cleric:
+			case Class::Druid:
+			case Class::Shaman:
+				return 0;
+			default:
+				return m->GetArchetype() == Archetype::Caster ? 1 : 2;
+		}
+	};
+
+	// Has it with time left, or something better, or no room for it: no.
+	auto needs_it = [&](Mob* m) {
+		Buffs_Struct* buffs = m->GetBuffs();
+		for (int i = 0; buffs && i < m->GetMaxTotalSlots(); ++i) {
+			if (buffs[i].spellid == spell_id) {
+				return buffs[i].ticsremaining <= kRefreshTics && buffs[i].casterlevel <= GetLevel();
+			}
+		}
+		return m->GetActiveBuffCount() < m->GetMaxBuffSlots() && m->CanBuffStack(spell_id, GetLevel(), true) >= 0;
+	};
+
+	for (int rank = 0; rank <= 2; ++rank) {
+		for (uint16 id : p->members) {
+			Mob* m = entity_list.GetMob(id);
+			if (!IsAlive(m) || m->IsPet() || !UsesMana(m) || LichInsteadOfClarity(m) || rank_of(m) != rank || !needs_it(m)) {
+				continue;
+			}
+			if (m->IsBot() && m != this) {
+				Bot* b = m->CastToBot();
+				if (b->IsFDPulling() || b->GetPullingFlag() || b->GetReturningFlag()) {
+					continue;
+				}
+			}
+			// Whoever is out of reach waits; the enchanter does not walk after them.
+			if (m != this && (!IsValidSpellRange(spell_id, m, false) || !CheckLosFN(m))) {
+				continue;
+			}
+			// One enchanter per target.
+			if (!bot_tactics.ClaimCast(m_tactics_key, id, spell_id, GetID(), spells[spell_id].cast_time + 3000)) {
+				continue;
+			}
+			if (CastSpell(spell_id, id, EQ::spells::CastingSlot::Gem2)) {
+				LogInfo("[BotTactics] [{}] casts [{}] on [{}]", GetCleanName(), spells[spell_id].name, m->GetCleanName());
+				bot_tactics.NoteBuffCast(m_tactics_key);
+				return true;
+			}
+			bot_tactics.ReleaseCast(m_tactics_key, id, spell_id, GetID());
+			return false; // fizzled, or cannot cast now: try again next time
+		}
+	}
+	return false;
+}
+
+bool Bot::TacticsSituationalBuffs(bool in_place)
 {
 	// Not on the move either: walking to the camp slot interrupted the cast,
 	// and 2 s later the same buff started again. After Derakor that was 401
@@ -5635,6 +5899,19 @@ bool Bot::TacticsSituationalBuffs()
 	// times, and a sit/stand per try.
 	const BotTacticsPlan* p = GetTacticsPlan();
 	if (!p || IsCasting() || IsMoving() || TacticsReservesCasting() || GetPullingFlag() || GetReturningFlag() || IsFDPulling()) {
+		return false;
+	}
+
+	// Nor away from our place between fights: CheckIfCasting cancels a cast
+	// there on the next tick. In Veeshan's Peak (2026-12-22) 468 of the 821
+	// casts started here ended that way, the same resist every 2-3 s.
+	if (!in_place && !IsEngaged()) {
+		return false;
+	}
+
+	// The spell bar is still recovering from the last cast. Not counted as a
+	// look, so that we go again before the ordinary buffs do.
+	if (InEraSpellRecovery()) {
 		return false;
 	}
 
@@ -5697,6 +5974,16 @@ bool Bot::TacticsSituationalBuffs()
 		return false;
 	}
 
+	// Not while the raid is on its way somewhere (TacticsLeaderMoving).
+	if (TacticsLeaderMoving(SPELL_UNKNOWN)) {
+		return false;
+	}
+
+	// Mana first: everything else waits on it.
+	if (TacticsManaBuffs()) {
+		return true;
+	}
+
 	const bool   in_raid  = !p->raid_group.empty();
 	const uint32 my_group = p->RaidGroupOf(GetID());
 
@@ -5706,10 +5993,13 @@ bool Bot::TacticsSituationalBuffs()
 	const bool  healer     = GetClass() == Class::Cleric || GetClass() == Class::Druid || GetClass() == Class::Shaman;
 	const float resist_bar = healer ? kResistBuffHealerManaPct : kResistBuffManaPct;
 	const std::vector<uint8> resists = GetManaRatio() >= resist_bar ?
-		bot_tactics.ResistsWanted(*p, healer && (p->key & kKeyRaid)) : std::vector<uint8>{};
+		bot_tactics.ResistsWanted(*p, (p->key & kKeyRaid) != 0) : std::vector<uint8>{};
 	for (uint8 resist : resists) {
 		const int    effect   = ResistEffect(resist);
-		const uint16 spell_id = BuffWithEffectFor(effect, GetClass(), GetLevel());
+		// Lasting ones only: the fire "resists" of a magician and a wizard are
+		// their damage shields, Aegis of Ro (450 mana, 7 min) and O'Keils
+		// Flickering Flame (5 min), gone before the next fight.
+		const uint16 spell_id = BuffWithEffectFor(effect, GetClass(), GetLevel(), kRaidRestMinTics);
 		if (!effect || !IsValidSpell(spell_id)) {
 			continue;
 		}
@@ -5747,6 +6037,7 @@ bool Bot::TacticsSituationalBuffs()
 				spells[sid].buff_duration < kRefreshMinTics || // a short buff is just recast when it drops
 				spells[sid].classes[GetClass() - 1] > GetLevel() ||
 				GetMana() < spells[sid].mana ||
+				TacticsLeaderMoving(sid) ||
 				!TacticsBuffWanted(sid, m) // a buff no longer wanted is let go
 			) {
 				continue;
@@ -5895,7 +6186,12 @@ bool Bot::TacticsInMyGroup(Mob* tar)
 		return false;
 	}
 
-	Mob* who = tar->GetOwner() ? tar->GetOwner() : tar; // a pet rides with its owner
+	// A pet rides with its owner. A bot is nobody's pet, though GetOwner() on it
+	// is its player: asked that way every bot, this one included, counted as
+	// being in the PLAYER's raid group, so no group buff was ever cast again
+	// (no Gift of Pure Thought in any raid from 2026-10-23 to 2026-12-22).
+	Mob* owner = (tar->IsBot() || tar->IsClient()) ? nullptr : tar->GetOwner();
+	Mob* who   = owner ? owner : tar;
 	if (who == this) {
 		return true;
 	}
@@ -6133,6 +6429,11 @@ bool Bot::TacticsBuffWanted(uint16 spell_id, Mob* tar) const
 	// pets, a ranger and a monk: 10 DI and 19 Death Pact in one rest
 	// (~6.9k cleric mana, Kael 2026-10-23).
 	if (has(SE_DeathSave)) {
+		return false;
+	}
+
+	// Clarity on a necromancer keeps its Lich off.
+	if (c == Class::Enchanter && has(SE_CurrentMana) && !has(SE_ManaPool) && LichInsteadOfClarity(tar)) {
 		return false;
 	}
 
@@ -6694,6 +6995,81 @@ bool Bot::TacticsAggroBackoff(Mob* tar)
 	}
 
 	return m_aggro_backoff;
+}
+
+// A raid's debuffs (Tashanian, Cripple, Malosini) wait until a tank of ours
+// has the mob with a lead they will not eat up, as the nukes do. In Veeshan's
+// Peak (2026-12-22) 13 enchanters died, most of them 9-18 s into the fight
+// with a Tashanian or a Cripple as their last spell.
+bool Bot::TacticsDebuffTooSoon(uint16 spell_id, Mob* tar)
+{
+	const BotTacticsPlan* p = GetTacticsPlan();
+	if (!p || !(p->key & kKeyRaid) || !tar || !tar->IsNPC() || !p->main_tank_id) {
+		return false;
+	}
+
+	Mob* top = tar->GetHateTop();
+	if (!top || top == this || !(p->IsMainTank(top->GetID()) || p->IsOffTank(top->GetID()))) {
+		return true;
+	}
+
+	const int64 after = tar->GetHateAmount(this) + CheckAggroAmount(spell_id, tar);
+	return after * 100 >= tar->GetHateAmount(top) * kAggroResumePct;
+}
+
+// In a raid a wizard's stun is for a mob that is casting (BotCastNuke picks it
+// on its own): as a nuke, Markar's Discord does 750 for 300 mana against Ice
+// Spear's 1,200, and its stun adds hate on top. It was the last spell of 12
+// of the 19 wizards lost in Veeshan's Peak (2026-12-22).
+bool Bot::TacticsNoStunNukes() const
+{
+	const BotTacticsPlan* p = GetTacticsPlan();
+	return p && (p->key & kKeyRaid) && GetClass() == Class::Wizard;
+}
+
+// A raid's enchanters spent themselves dry on Cripple, Asphyxiate and Weakness
+// from pull to pull, and had nothing left when the healers' Clarity ran out:
+// handing it out again took six minutes, one every 30 s each (Temple of
+// Veeshan 2026-12-22). What controls the fight (mez, slow, Tashanian, stun,
+// root, charm, dispel) still goes down to the last mana.
+bool Bot::TacticsSavesForClarity(uint16 spell_id) const
+{
+	const BotTacticsPlan* p = GetTacticsPlan();
+	if (!p || !(p->key & kKeyRaid) || GetClass() != Class::Enchanter || GetMaxMana() <= 0 ||
+		!IsValidSpell(spell_id) || !IsDetrimentalSpell(spell_id) || !IsValidSpell(ManaRegenBuffFor(GetClass(), GetLevel()))) {
+		return false;
+	}
+
+	if (
+		IsMesmerizeSpell(spell_id) || IsSlowSpell(spell_id) || IsResistDebuffSpell(spell_id) || IsStunSpell(spell_id) ||
+		IsCharmSpell(spell_id) || IsFearSpell(spell_id) || IsHarmonySpell(spell_id) ||
+		IsEffectInSpell(spell_id, SE_Root) || IsEffectInSpell(spell_id, SE_CancelMagic) || IsEffectInSpell(spell_id, SE_WipeHateList)
+	) {
+		return false;
+	}
+
+	return (GetMana() - spells[spell_id].mana) * 100.0f / GetMaxMana() < kClarityReservePct;
+}
+
+// Between fights with no camp set we follow the player, and CheckIfCasting
+// drops a cast as soon as our place moves off: in the Temple of Veeshan
+// (2026-12-22) 28% of the buffs begun while the raid went from pull to pull
+// were cut, 2% of those begun with the raid standing, and Focus of Spirit
+// (13 s) landed 11 times in 76. So a buff waits until the player has stood a
+// moment, a long one until half its own cast time.
+bool Bot::TacticsLeaderMoving(uint16 spell_id)
+{
+	const BotTacticsPlan* p = GetTacticsPlan();
+	if (!p || !p->leader_still_from_ms || p->camp_set || IsEngaged() || GetGuardFlag() || IsHoldingCastPosition() || GetClass() == Class::Bard) {
+		return false;
+	}
+
+	const uint32 cast_ms = IsValidSpell(spell_id) ? static_cast<uint32>(spells[spell_id].cast_time) : 0;
+	if (IsValidSpell(spell_id) && cast_ms <= kShortBuffCastMs) {
+		return false;
+	}
+
+	return Timer::GetCurrentTime() - p->leader_still_from_ms < std::max(kOwnerStillMs, cast_ms / 2);
 }
 
 // ============================================================

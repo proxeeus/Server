@@ -151,6 +151,7 @@ public:
 	bool			AI_AddNPCSpellsEffects(uint32 iDBSpellsEffectsID);
 	virtual bool	AI_EngagedCastCheck();
 	bool			AI_HasSpells() { return HasAISpell; }
+	const std::vector<AISpells_Struct>& GetAISpells() const { return AIspells; }
 	bool			AI_HasSpellsEffects() { return HasAISpellEffects; }
 	void			ApplyAISpellEffects(StatBonuses* newbon);
 

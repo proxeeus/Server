@@ -153,6 +153,8 @@ struct BotTacticsPlan {
 	glm::vec3           loot_spot          = glm::vec3(0.0f);
 	uint32              loot_spot_until_ms = 0;
 	uint16              camp_leader_id = 0;      // the player the camp follows
+	glm::vec3           leader_still_at      = glm::vec3(0.0f); // where that player last stopped...
+	uint32              leader_still_from_ms = 0;               // ...since then (Bot::TacticsLeaderMoving)
 	bool                pull_active    = false;  // leader fighting out there, mob not here yet
 	uint32              pull_start_ms  = 0;
 	std::vector<uint16> camp_slots;              // bot ids, in ring order
@@ -339,8 +341,12 @@ public:
 
 	// The resists worth buffing now: the fight's (or the leader's target's)
 	// learned resist, none for a target that casts nothing, else the zone's.
-	// known_only: nothing for the zone when no such mob is in view.
+	// known_only (a raid): never the zone's guess.
 	std::vector<uint8> ResistsWanted(const BotTacticsPlan& p, bool known_only = false);
+
+	// The resists the mob's own spell list asks for: its area spells', else its
+	// single-target ones'. `casts` says whether it has any hostile spell at all.
+	static std::vector<uint8> ResistsFromSpells(NPC* n, bool& casts);
 	void ChainSkip(uint32 key, uint16 caster_id, const char* why);
 
 	// False when another caster claimed this add within the last few seconds.

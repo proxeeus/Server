@@ -1145,10 +1145,21 @@ public:
 
 	// Aggro (phase 13): close to the tank's hate on this mob, hold the damage
 	bool TacticsAggroBackoff(Mob* tar);
+	// ...and a raid's debuffs until a tank has it with a lead
+	bool TacticsDebuffTooSoon(uint16 spell_id, Mob* tar);
+	// A raid's wizards do not nuke with a stun (Markar's Discord)
+	bool TacticsNoStunNukes() const;
+	// An enchanter's last mana is Clarity's, not a nuke's or a Cripple's.
+	bool TacticsSavesForClarity(uint16 spell_id) const;
+	// The player we follow has not stood still long enough to begin this buff.
+	bool TacticsLeaderMoving(uint16 spell_id);
 
 	// Situational buffs (phase 14): water breathing for whoever is under
 	// water, the zone's raid resist between fights
-	bool TacticsSituationalBuffs();
+	// (in_place: at our camp or formation place, where a cast is not cancelled)
+	bool TacticsSituationalBuffs(bool in_place);
+	// Clarity for the unit's mana users, healers first (enchanters)
+	bool TacticsManaBuffs();
 
 	// Incoming damage (phase 19): taking almost none (no CH on a scratch)
 	bool TacticsTargetQuiet(Mob* tar) const;
