@@ -281,6 +281,7 @@ SET(zone_headers
     tasks.h
     titles.h
     trap.h
+    trilogy_cursor.h
     trilogy_zone.h
     water_map.h
     water_map_v1.h

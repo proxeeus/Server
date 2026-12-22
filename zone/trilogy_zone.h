@@ -33,6 +33,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "trilogy_cursor.h"
+
 class TrilogyClient;
 class Client;
 class Corpse;
@@ -160,17 +162,20 @@ public:
 	// the source DB slot and m_inv.cursor is empty. Without these helpers the
 	// trade silently no-ops with no feedback.
 	//
-	// MaterializeCursorForBotTrade: copy the item from the source DB slot
-	//   (cursor_from_db, or DB slot 33 / 8000-8010) into m_inv.cursor so the
-	//   shared bot trade code can find it. Returns the source DB slot for
-	//   FinalizeCursorAfterBotTrade to clean up, or -1 if cursor is empty.
+	// MaterializeCursorForBotTrade: make the held item the front cursor item, in
+	//   the DB and in m_inv.  Returns the slot its row was in, for
+	//   FinalizeCursorAfterBotTrade, or -1 if the cursor is empty.
 	//
-	// FinalizeCursorAfterBotTrade: DELETEs the source DB row (when it wasn't
-	//   already DB slot 33) and runs RefreshWornSlotsAfterMove for worn-slot
-	//   side-effects (CalcBonuses / equip events / attack timer) if the source
-	//   was 1-20 / ammo. Safe to call with src_db < 0 (no-op).
+	// FinalizeCursorAfterBotTrade: if the bot took the item, empty the client's
+	//   cursor and finish the worn-slot side-effects; if not, put the item back
+	//   where it was lifted from.  Safe to call with src_db < 0 (no-op).
 	int  MaterializeCursorForBotTrade(TrilogyClient* tc);
 	void FinalizeCursorAfterBotTrade(TrilogyClient* tc, int src_db);
+
+	// The server told the client to empty its cursor (0x2c21 {0, -1}).
+	void OnServerClearedCursor(TrilogyClient* tc);
+	// DB slot of the item on this client's cursor, or -1.
+	int  HeldCursorDbSlot(TrilogyClient* tc);
 
 	// Encode an EQEmu integer speed value (e.g. mob->GetWalkspeed() = 28,
 	// mob->GetRunspeed() = 50, or the PlayerPositionUpdateServer_Struct::
@@ -589,9 +594,12 @@ private:
 		// first, which is what actually persists the character.
 		uint64_t    force_logout_ms = 0;
 
-		// Cursor slot tracking for two-step move (unequip/equip via wire slot 0).
-		// Set to the DB slot of the item picked up; cleared after it lands.
+		// DB slot of the item on the client's cursor, -1 when it is empty.  An item
+		// lifted from a slot keeps its row there until it is put down, so this is
+		// often a normal inventory slot.  Read it through ResolveCursorDbSlot.
 		int cursor_from_db = -1;
+		// Cursor items m_inv held before a bot ^invgive (Materialize/Finalize).
+		int bot_trade_cursor_size = 0;
 
 		// Last 0xff21 Options-panel filter payload, so HandleServerFilter can
 		// report only what CHANGED between two packets.  The client sends one
@@ -599,16 +607,6 @@ private:
 		// into reading a single line per option instead of eyeballing 15 numbers.
 		int32_t filters[15]   = {};
 		bool    filters_seen  = false;
-
-		// When HandleMoveItem materialises a partial-stack pickup as a real
-		// cursor row (DB slot 33 or 8000-8010), this records the player's
-		// ORIGINAL inventory slot so trade cancel / non-quest NPC give can
-		// merge the cursor row back into the source.  Cleared on any drop
-		// (cursor → inventory slot, cursor → destroy, cursor → trade slot
-		// after the origin is copied into the TradeStageItem).  -1 means
-		// "no partial pickup pending" (whole-stack pickup uses cursor_from_db
-		// to point at the source row directly).
-		int cursor_partial_origin_db = -1;
 
 		// Bank-bag-content per-item packets, deferred from SendInventoryItems
 		// (CONNECTING3 zone-in burst) to OnClientReady (first ClientUpdate after
@@ -624,17 +622,14 @@ private:
 		// ── NPC trade window state ───────────────────────────────────────────
 		// trade_npc_id : entity id of the NPC the player is trading with (0 = none).
 		// trade_items  : items staged into the 8 client trade slots (wire 3000-3007).
-		//                Each item is removed from the inventory DB when staged, then
+		//                Each row moves to a stage slot (DB 9100-9107) when staged, then is
 		//                either consumed by the NPC's EVENT_TRADE handler (give) or
-		//                returned to the player's cursor (give-to-non-quest / cancel).
+		//                returned to the player (give-to-non-quest / cancel).
 		// trade_*p     : coins staged into the window (deducted from the player when
 		//                placed; spent on a quest give, refunded otherwise).
-		// original_source_db_slot: when the staged item came from a partial-stack
-		// pickup, from_db_slot is the materialised cursor row (33 or 8000-8010)
-		// and original_source_db_slot is the player's original inventory slot we
-		// pulled the partial from.  Used to refund the cursor row back to the
-		// source on cancel / non-quest-NPC give.  -1 means "no partial origin"
-		// (whole-stack pickup, or item was already on cursor before pickup).
+		// original_source_db_slot: the inventory slot the item was lifted from, where
+		// it goes back to if the trade ends without it changing hands and the slot
+		// is still free.  -1 for part of a stack or an item that came by the cursor.
 		struct TradeStageItem {
 			uint32_t item_id                 = 0;
 			int16_t  charges                 = 0;
@@ -647,24 +642,15 @@ private:
 
 		// ── PC-to-PC trade window state ──────────────────────────────────────
 		// Mutually exclusive with trade_npc_id.  Tracks the in-progress trade with
-		// another Trilogy client in the same zone.  Items are NOT removed from the
-		// inventory DB at stage time — only at commit (both players clicked Give and
-		// the precheck for lore + free slots passed).  This matches the existing NPC
-		// trade pattern (a server-side choice), so an abandoned trade cannot lose items.
-		// Same partial-pickup origin tracking as TradeStageItem — see comment there.
-		struct PcTradeStageItem {
-			uint32_t item_id                 = 0;
-			int16_t  charges                 = 0;
-			int      from_db_slot            = -1;
-			int      original_source_db_slot = -1;
-		};
-		struct PcTradeBagSlot   { uint32_t item_id = 0; int16_t charges = 0; int from_db_slot = -1; };
+		// another Trilogy client in the same zone.  Staged rows stay the owner's, in
+		// the stage slots, until both players clicked Give and the precheck passed.
+		// An abandoned trade returns them, and SendInventoryItems recovers any that a
+		// crash left there.
 		bool             pc_trade_active     = false;
 		uint16_t         pc_trade_partner_id = 0;   // entity id of the other Trilogy client
 		uint32_t         pc_trade_partner_ch = 0;   // partner char_id (sanity / log)
 		bool             pc_trade_gave       = false;
-		PcTradeStageItem pc_trade_main[8]    = {};         // wire slots 3000-3007
-		PcTradeBagSlot   pc_trade_bag[8][10] = {};         // bag contents per main slot
+		TradeStageItem   pc_trade_main[8]    = {};  // wire slots 3000-3007
 		uint32_t         pc_trade_offer_cp = 0, pc_trade_offer_sp = 0;
 		uint32_t         pc_trade_offer_gp = 0, pc_trade_offer_pp = 0;
 		// A PC-trade request this session made that has been relayed to the
@@ -733,8 +719,8 @@ private:
 		// ── Money-display reconciliation ─────────────────────────────────────
 		// The client's coin counter only refreshes from the PlayerProfile at zone-in.
 		// Tick() compares these last-pushed counts to the live PlayerProfile and relays
-		// any INCREASE via OP_TradeMoneyUpdate so quest coin (givecash / QuestReward /
-		// direct AddMoneyToPP) shows live without a relog.  money_synced is set on the
+		// any change via OP_TradeMoneyUpdate so quest coin and charges (AddMoneyToPP /
+		// TakeMoneyFromPP) show live without a relog.  money_synced is set on the
 		// first tick (baseline = current PP) so the initial money isn't re-sent.
 		bool    money_synced  = false;
 		int32_t last_copper   = 0;
@@ -794,7 +780,7 @@ private:
 	// Companion of RefreshWornSlotsAfterMove for the deferred-DB pickup path.
 	void ApplyWornSlotPickupSideEffects(Session& s, int from_db);
 	// NPC + PC-to-PC trade window handlers.  HandleTradeRequest, HandleTradeCoins,
-	// HandleTradeGive, HandleTradeCancel, and HandleTradeMoveItem each fork
+	// HandleTradeGive, HandleTradeCancel, and SyncTradeSlot each fork
 	// internally on whether the session is in an NPC trade (trade_npc_id set) or
 	// a PC trade (pc_trade_active set) — both states are mutually exclusive.
 	// HandleTradeAccepted is the inbound 0xe620 from a recipient client accepting
@@ -814,9 +800,7 @@ private:
 	                      const uint8_t* payload, uint32_t plen);
 	void HandleTradeGive(const std::string& addr, int port, Session& s);
 	void HandleTradeCancel(const std::string& addr, int port, Session& s);
-	void HandleTradeMoveItem(Session& s, uint32_t from_wire, uint32_t to_wire,
-	                         uint32_t number_in_stack);
-	// Reload the given DB slots into m_inv after the trade-return path moved rows.
+	// Reload the given DB slots (cursor rows and bag contents included) into m_inv.
 	void ResyncMInvForRefund(Session& s, const std::vector<int>& slots_to_sync);
 	// PC-trade internals (split out of the above for readability).
 	void PcTradeAbortBoth(Session& s, Session* partner,
@@ -832,9 +816,10 @@ private:
 	// Give a trade-window item back to its owner when the trade ends without it
 	// changing hands — v29c destroys its own copy.  free_slots is consumed as
 	// items are placed; every DB slot touched is appended to resync.
-	void ReturnStagedTradeItem(Session& s, uint32_t item_id, int from_db_slot,
+	void ReturnStagedTradeItem(Session& s, uint32_t item_id, int from_db_slot, int origin_db_slot,
 	                           std::vector<int>& free_slots, std::vector<int>& resync,
 	                           const char* why);
+	void DeliverBagContents(Session& s, int dest_db);
 	// Return every staged NPC-trade item and refund the offered coin.
 	void ReturnNpcTradeToPlayer(Session& s, const char* why);
 	// Return every item one side staged in a PC trade (coin: PcTradeRefundOfferedCoins).
@@ -844,11 +829,39 @@ private:
 	// The session whose unanswered PC-trade request targets this entity, or
 	// nullptr.  The most recent one wins if there are several.
 	Session* FindPendingTradeRequester(uint16_t recipient_entity);
-	// Wire → DB slot (inventory positions only; mirrors HandleMoveItem's lambda).
-	static int  TradeWireToDb(const Session& s, uint32_t w);
-	// DB content-slot base for a bag at the given top slot (general + bank), -1 if
-	// the slot can't hold a container's contents.
-	static int  TradeContBaseFor(int db_slot);
+	// Wire → DB slot (inventory and bank positions only).
+	static int  WireToDbSlot(uint32_t w);
+	// DB slot of the item on the client's cursor, or -1.  Checked against the
+	// item the client is known to hold, so a wrong row is never moved or deleted.
+	int  ResolveCursorDbSlot(const Session& s);
+	// Run one client move on the inventory rows (trilogy_cursor.h), then bring
+	// m_inv and the worn slots in line.
+	TrilogyCursor::MoveResult ExecuteDbMove(Session& s, int from_db, int to_db,
+	                                        uint32_t client_count, bool from_cursor);
+	// 0x2c21 entry point: HandleMoveItem plus the cursor bookkeeping around it.
+	void OnMoveItem(const std::string& addr, int port, Session& s,
+	                const uint8_t* payload, uint32_t plen);
+	// Show an item (kind 0 item, 1 container, 2 book) or an empty slot (item_id 0)
+	// on the partner's side of a PC trade window.
+	void PcTradeShowItem(Session& partner, int slot, uint32_t item_id, int16_t charges);
+	// Tell the partner about coin put in (amount > 0) or taken out (< 0).
+	void PcTradeShowCoin(Session& partner, uint8_t denom, int32_t amount);
+	// The offer changed: both sides have to accept again.
+	void PcTradeOfferChanged(Session& s);
+	// Trade slot idx changed.  emptied: its item was lifted (the row is still in
+	// the stage slot).  added: units merged into the stack already there, or 0.
+	void SyncTradeSlot(Session& s, int idx, bool emptied, int added, int origin_db);
+	// Moves in and out of a tradeskill station (wire 4000-4009).
+	void HandleStationMove(Session& s, uint32_t from_wire, uint32_t to_wire, uint32_t count);
+	// Tell the delivery queue what cursor_from_db now stands for.
+	void SyncCursorState(Session& s);
+	// Make the held item the front cursor row (33), the one m_inv addresses as
+	// slotCursor.  Returns the slot its row was in, or -1.
+	int  HeldToCursorFront(Session& s);
+	// Wire slot -> the slot m_inv holds the item in, or -1.
+	int  WireToInvSlot(Session& s, uint32_t wire);
+	// An engine handler just used up one unit of the item at this wire slot.
+	void AfterCursorUnitUsed(Session& s, uint32_t wire, int charges_before);
 	// Find the OTHER Trilogy session by entity id (partner's player_spawn_id).
 	// Returns nullptr if no Trilogy session in this zone matches.
 	Session* FindSessionByEntityId(uint16_t entity_id);

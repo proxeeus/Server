@@ -1118,6 +1118,10 @@ public:
 	bool PutItemInInventoryWithStacking(EQ::ItemInstance* inst);
 	bool FindNumberOfFreeInventorySlotsWithSizeCheck(std::vector<BuyerLineTradeItems_Struct> items);
 	bool PushItemOnCursor(const EQ::ItemInstance& inst, bool client_update = false);
+	// Saves an item that is going on the cursor and updates m_inv.  False: not
+	// handled, the caller pushes to m_inv and calls SaveCursor (every client but
+	// Trilogy, see TrilogyClient::StoreItemOnCursor).
+	virtual bool StoreItemOnCursor(const EQ::ItemInstance& inst) { return false; }
 	void SendCursorBuffer();
 	void DeleteItemInInventory(int16 slot_id, int16 quantity = 0, bool client_update = false, bool update_db = true);
 	int CountItem(uint32 item_id);

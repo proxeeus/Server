@@ -1143,10 +1143,17 @@ void Client::DeleteItemInInventory(int16 slot_id, int16 quantity, bool client_up
 bool Client::PushItemOnCursor(const EQ::ItemInstance& inst, bool client_update)
 {
 	LogInventory("Putting item [{}] ([{}]) on the cursor", inst.GetItem()->Name, inst.GetItem()->ID);
-	m_inv.PushCursor(inst);
+	const bool stored = StoreItemOnCursor(inst);
+	if (!stored) {
+		m_inv.PushCursor(inst);
+	}
 
 	if (client_update) {
 		SendItemPacket(EQ::invslot::slotCursor, &inst, ItemPacketLimbo);
+	}
+
+	if (stored) {
+		return true;
 	}
 
 	auto s = m_inv.cursor_cbegin(), e = m_inv.cursor_cend();
@@ -1192,9 +1199,11 @@ void Client::PutLootInInventory(int16 slot_id, const EQ::ItemInstance &inst, Loo
 	bool cursor_empty = m_inv.CursorEmpty();
 
 	if (slot_id == EQ::invslot::slotCursor) {
-		m_inv.PushCursor(inst);
-		auto s = m_inv.cursor_cbegin(), e = m_inv.cursor_cend();
-		database.SaveCursor(CharacterID(), s, e);
+		if (!StoreItemOnCursor(inst)) {
+			m_inv.PushCursor(inst);
+			auto s = m_inv.cursor_cbegin(), e = m_inv.cursor_cend();
+			database.SaveCursor(CharacterID(), s, e);
+		}
 	}
 	else {
 		m_inv.PutItem(slot_id, inst);
