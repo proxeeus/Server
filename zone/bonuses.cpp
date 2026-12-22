@@ -406,17 +406,16 @@ void Mob::AddItemBonuses(const EQ::ItemInstance* inst, StatBonuses* b, bool is_a
 			b->EnduranceRegen += item->EnduranceRegen;
 		}
 
+		// item->Attack is already in b->ATK (added above, scaled below the
+		// recommended level), so this only caps it. Adding it here as well
+		// counted every item's ATK twice. The cap is signed so a negative
+		// ATK total is not read as a huge unsigned value and raised to the cap.
 		if (item->Attack != 0) {
-			unsigned int cap = RuleI(Character, ItemATKCap);
+			int cap = RuleI(Character, ItemATKCap);
 			cap += itembonuses.ItemATKCap + spellbonuses.ItemATKCap + aabonuses.ItemATKCap;
 
-			if (
-				IsOfClientBotMerc() &&
-				(b->ATK + item->Attack) > cap
-			) {
+			if (IsOfClientBotMerc() && b->ATK > cap) {
 				b->ATK = RuleI(Character, ItemATKCap);
-			} else {
-				b->ATK += item->Attack;
 			}
 		}
 
