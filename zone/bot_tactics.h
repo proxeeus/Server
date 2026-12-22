@@ -104,6 +104,7 @@ struct BotEncounterObservation {
 	uint32               npc_type_id = 0;
 	std::string          name;
 	float                max_aoe     = 0.0f;  // largest area radius it hit us with
+	float                max_outrange = 0.0f; // ...and the largest one casters can stand outside of
 	bool                 cone        = false; // a directional (frontal) spell
 	std::array<uint32, 6> resists    {};      // hits per resist type, 1..5
 	bool                 dirty       = false; // not saved yet
@@ -296,6 +297,12 @@ struct BotTacticsPlan {
 	uint16              chain_opening_id  = 0;     // the boss our tank is running at: the chain starts now
 	uint16              chain_called_id   = 0;     // the player told "Your CH" this turn
 	size_t              chain_skips       = 0;     // turns passed in a row without a cast
+	size_t              chain_able        = 0;     // how many of it have the mana for a CH
+	bool                chain_dry_said    = false; // "Only 1 of 6..." said; again once all are back
+
+	// Bosses the raid was warned of coming near (BotTactics::BossWarning)
+	uint32                             boss_watch_ms = 0;
+	std::unordered_map<uint16, uint32> boss_warned; // mob id -> said then
 
 	// Fitting around the player (phase 6): a player who slows, or mezzes,
 	// gets the first go at it; bots cover when they have not.
@@ -351,6 +358,7 @@ public:
 	static constexpr uint32 kClaimEmergencyHeal = 0x10006; // one chain cleric per dying groupmate
 	static constexpr uint32 kClaimRescue        = 0x10007; // one tank pulls a mob off a groupmate
 	static constexpr uint32 kClaimDeathSave     = 0x10008; // one death save cast on the main tank
+	static constexpr uint32 kClaimGroupHeal     = 0x10009; // one group heal per group (target = raid group + 1)
 
 	// Bot::Death, before the bot leaves the zone.
 	void NoteFallen(uint32 key, Bot* bot);
@@ -478,6 +486,7 @@ private:
 
 	void Rebuild(BotTacticsPlan& plan, Raid* raid, Group* group);
 	void Announce(Raid* raid, Group* group, Mob* speaker, const std::string& msg);
+	void BossWarning(BotTacticsPlan& p, Raid* raid, Group* group, Mob* leader, Mob* speaker);
 	void Sweep(uint32 now);
 
 	std::unordered_map<uint32, BotTacticsPlan>   m_plans;

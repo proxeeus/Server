@@ -65,6 +65,18 @@ constexpr float  kChainOpenRadius  = 200.0f; // the tank running at a boss this 
 constexpr float  kChainClericRange   = 70.0f; // the CH chain's clerics stop this far from the mob (CH reaches 100)...
 constexpr float  kRaidHealerRange    = 60.0f; // ...a raid's other healers here: a group heal reaches 70, melee included...
 constexpr float  kRaidHealerSlack    = 10.0f; // ...and on a boss that hits around itself they back out to this much less
+constexpr float  kOutrangeMax      = 66.0f;  // an area spell wider than this reaches the chain's clerics too: nobody backs off from it
+constexpr float  kBellyReachShare  = 0.9f;   // a mob that spells only reach up close: casters stand this share of its melee range away
+constexpr uint8  kGroupHealMinHurt     = 3;     // a group heal is for this many of the group...
+constexpr float  kGroupHealHPPct       = 75.0f; // ...each under this much health...
+constexpr float  kGroupHealUseShare    = 0.8f;  // ...and missing this share of what it gives
+constexpr uint32 kGroupHealCheckMs     = 500;
+constexpr float  kGroupHealTankHPPct   = 60.0f; // a chain cleric leaves its turn for one only with the tank over this...
+constexpr size_t kGroupHealChainKeep   = 2;     // ...this many others left who have the mana for a CH...
+constexpr size_t kGroupHealChainShare  = 3;     // ...and at most one in this many of the chain at it
+constexpr uint32 kBossWarnCheckMs      = 2000;  // bosses about to notice the raid looked for this often
+constexpr float  kBossWarnMargin       = 150.0f; // said this far outside a boss's aggro range
+constexpr uint32 kBossWarnAgainMs      = 600000; // the same boss again after this
 constexpr uint32 kKeyRaid          = 0x40000000;
 constexpr uint32 kKeyGroup         = 0x80000000;
 constexpr uint32 kKeyIdMask        = 0x3FFFFFFF;
@@ -257,6 +269,39 @@ float RampageReach(Mob* m)
 	const float ae_pct = RuleR(Combat, AERampageMaxDistance);
 	reach_sq *= ae_pct > 0.0f ? ae_pct / 100.0f : 0.90f;
 	return sqrtf(reach_sq);
+}
+
+// How far `m`'s melee range is for `other`: Mob::CombatRange (aggro.cpp) with
+// `m` as the target, not fleeing.
+float MeleeReach(Mob* m, Mob* other)
+{
+	auto fixed_size = [](Mob* x) {
+		return x->GetRace() == Race::LavaDragon || x->GetRace() == Race::Wurm || x->GetRace() == Race::GhostDragon;
+	};
+	auto size_of = [&](Mob* x) {
+		return fixed_size(x) ? 60.0f : x->GetSize() < 6.0f ? 8.0f : x->GetSize();
+	};
+
+	const float size = std::max(size_of(m), size_of(other));
+	float reach_sq   = size > 29.0f ? size * size : size > 19.0f ? size * size * 2.0f : size * size * 4.0f;
+	if (m->GetRace() == Race::VeliousDragon) {
+		reach_sq *= 1.75f;
+	}
+	else if (m->GetRace() == Race::DragonSkeleton) {
+		reach_sq *= 2.25f;
+	}
+	reach_sq *= RuleR(Combat, HitBoxMod);
+	if (reach_sq > 10000.0f) {
+		reach_sq /= 7.0f;
+	}
+	return sqrtf(reach_sq);
+}
+
+// A "belly caster" mob: it resists every spell from outside its melee range
+// (Mob::ResistSpell). Nagafen, Vox, Trakanon, the dragons of Veeshan's Peak...
+bool SpellsOnlyUpClose(Mob* m)
+{
+	return m && m->IsNPC() && m->GetSpecialAbility(SpecialAbility::CastingFromRangeImmunity);
 }
 
 int TankWeight(Mob* m)
@@ -1155,8 +1200,14 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 
 			// Say what changes, so the player knows the bots know the fight.
 			std::string what;
-			if (enc->caster_min_range > 0.0f) {
+			if (enc->learned && enc->caster_min_range > kOutrangeMax) {
+				what += ", its area spell reaches everyone: nobody backs off";
+			}
+			else if (enc->caster_min_range > 0.0f) {
 				what += fmt::format(", casters and healers {:.0f} back", enc->caster_min_range);
+			}
+			if (SpellsOnlyUpClose(assist)) {
+				what += ", spells only land up close: casters move in";
 			}
 			if (enc->avoid_front) {
 				what += ", stay out of its front";
@@ -1541,6 +1592,10 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 		p.pull_ready_announced = false;
 	}
 
+	if (!assist && raid) {
+		BossWarning(p, raid, group, leader, first_bot);
+	}
+
 	// ---- adds, and who holds them ----
 
 	// Scanned around the tank, or around a bot when the unit has no tank.
@@ -1899,6 +1954,22 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 	// Only those who can cast make the round: with two of six dry the other
 	// four came up again before their last CH was over.
 	const uint32 n = static_cast<uint32>(std::count_if(p.chain.begin(), p.chain.end(), has_ch_mana));
+
+	// Said once, while there is still time not to pull: Hoshkar came with one
+	// of six able to cast (Veeshan's Peak 2026-12-22).
+	p.chain_able = n;
+	if (!p.chain.empty() && n * 2 < p.chain.size()) {
+		if (!p.chain_dry_said) {
+			p.chain_dry_said = true;
+			const std::string msg = fmt::format("Only {} of {} chain clerics have mana for a Complete Heal.", n, p.chain.size());
+			LogInfo("[BotTactics] unit [{:#x}] {}", p.key, msg);
+			Announce(raid, group, entity_list.GetMob(p.chain.front()), msg);
+		}
+	}
+	else if (n == p.chain.size()) {
+		p.chain_dry_said = false;
+	}
+
 	if (ov && ov->chain_interval_ms) {
 		p.chain_interval_ms = ov->chain_interval_ms;
 	}
@@ -1986,7 +2057,9 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 
 	// A cleric that is stunned, walking, or simply late does not hold the
 	// chain up: the next one goes. A player gets a little longer to react.
-	const uint32 grace = player_turn ? kChainPlayerGraceMs : kChainSkipGraceMs;
+	// One at a group heal (TacticsGroupHeal) gave its turn away: no wait.
+	const bool   group_heal = current && current->IsBot() && current->IsCasting() && IsGroupSpell(current->CastingSpellID());
+	const uint32 grace      = player_turn ? kChainPlayerGraceMs : group_heal ? 0 : kChainSkipGraceMs;
 	if (now > p.chain_next_ms + grace) {
 		// The next one who can cast right now. A bot still at its last CH, with
 		// nobody else free, is the first to be: those after it began later.
@@ -2001,7 +2074,7 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 			return;
 		}
 
-		LogInfo("[BotTactics] unit [{:#x}] CH chain skips [{}]: late", p.key, NameOf(p.ChainCurrent()));
+		LogInfo("[BotTactics] unit [{:#x}] CH chain skips [{}]: {}", p.key, NameOf(p.ChainCurrent()), group_heal ? "group heal" : "late");
 		p.chain_next      = (p.chain_next + std::max<size_t>(next, 1)) % p.chain.size();
 		p.chain_next_ms   = now;
 		p.chain_called_id = 0;
@@ -3394,13 +3467,67 @@ bool BotTactics::IsBossFight(const BotTacticsPlan& p, NPC* n, uint8 leader_level
 	return p.hp_per_s > 0.0f ? n->GetMaxHP() / p.hp_per_s >= kBossFightS : n->GetMaxHP() >= kBossHealth;
 }
 
+// A boss about to notice the raid, said while there is time to stop. Hoshkar
+// (aggro range 600) came for a raid resting 560 from him with its clerics out
+// of mana (Veeshan's Peak 2026-12-22).
+void BotTactics::BossWarning(BotTacticsPlan& p, Raid* raid, Group* group, Mob* leader, Mob* speaker)
+{
+	const uint32 now = Timer::GetCurrentTime();
+	if (!IsAlive(leader) || !speaker || now - p.boss_watch_ms < kBossWarnCheckMs) {
+		return;
+	}
+	p.boss_watch_ms = now;
+
+	NPC*  boss      = nullptr;
+	float boss_dist = 0.0f;
+	for (const auto& e : entity_list.GetNPCList()) {
+		NPC* n = e.second;
+		if (!IsAlive(n) || n->GetOwnerID() || n->GetSpecialAbility(SpecialAbility::AggroImmunity)) {
+			continue;
+		}
+
+		const float aggro = n->GetAggroRange();
+		const float dist  = Distance(leader->GetPosition(), n->GetPosition());
+		if (aggro <= 0.0f || dist > aggro + kBossWarnMargin || (boss && dist - aggro >= boss_dist - boss->GetAggroRange())) {
+			continue;
+		}
+		if (const auto it = p.boss_warned.find(n->GetID()); it != p.boss_warned.end() && now - it->second < kBossWarnAgainMs) {
+			continue;
+		}
+		if (
+			!IsBossFight(p, n, leader->GetLevel()) ||
+			Mob::GetLevelCon(leader->GetLevel(), n->GetLevel()) == ConsiderColor::Gray ||
+			n->GetReverseFactionCon(leader) < FACTION_THREATENINGLY
+		) {
+			continue;
+		}
+		boss      = n;
+		boss_dist = dist;
+	}
+	if (!boss) {
+		return;
+	}
+	p.boss_warned[boss->GetID()] = now;
+
+	std::string msg = fmt::format(
+		"Careful: {} notices us from {:.0f} away, we are at {:.0f}.", boss->GetCleanName(), boss->GetAggroRange(), boss_dist
+	);
+	if (!p.chain.empty()) {
+		msg += fmt::format(" {} of {} chain clerics have mana for a Complete Heal.", p.chain_able, p.chain.size());
+	}
+	LogInfo("[BotTactics] unit [{:#x}] {}", p.key, msg);
+	Announce(raid, group, speaker, msg);
+}
+
 BotRaidEncounter BotTactics::LearnedRow(const BotEncounterObservation& o) const
 {
 	BotRaidEncounter e;
 	e.npc_type_id      = o.npc_type_id;
 	e.name             = o.name;
 	e.zone             = zone ? Strings::ToLower(zone->GetShortName()) : "";
-	e.caster_min_range = std::min(o.max_aoe, kLearnMaxRange);
+	// The widest area casters can stand outside of; none: the widest it has,
+	// which TacticsEncounterPositioning does not back off from.
+	e.caster_min_range = o.max_outrange > 0.0f ? o.max_outrange : std::min(o.max_aoe, kLearnMaxRange);
 	e.avoid_front      = o.cone;
 	e.learned          = true;
 
@@ -3436,6 +3563,9 @@ void BotTactics::ObserveHostileSpell(uint32 key, Mob* caster, uint16 spell_id)
 		// What an earlier session learned is the starting point.
 		if (const BotRaidEncounter* e = EncounterFor(npc_type)) {
 			o.max_aoe = e->caster_min_range;
+			if (e->caster_min_range <= kOutrangeMax) {
+				o.max_outrange = e->caster_min_range;
+			}
 			o.cone    = e->avoid_front;
 			if (e->resist_type) {
 				o.resists[e->resist_type] = 1;
@@ -3460,6 +3590,9 @@ void BotTactics::ObserveHostileSpell(uint32 key, Mob* caster, uint16 spell_id)
 		case ST_AreaNPCOnly:
 		case ST_AEBard:
 			o.max_aoe = std::max(o.max_aoe, s.aoe_range);
+			if (s.aoe_range <= kOutrangeMax) {
+				o.max_outrange = std::max(o.max_outrange, s.aoe_range);
+			}
 			break;
 		case ST_Directional:
 		case ST_Beam:
@@ -5438,7 +5571,7 @@ void Bot::OwnerHoldAI()
 
 		const float tar_distance = DistanceSquared(m_Position, tar->GetPosition());
 		const bool  melee        = GetLevel() < GetStopMeleeLevel() && !IsBotArcher();
-		const float reach        = melee ? melee_distance : GetBotCasterMaxRange(melee_distance_max);
+		const float reach        = melee ? melee_distance : GetBotCasterMaxRange(melee_distance_max, tar);
 
 		if (reach > 0.0f && tar_distance > reach) {
 			if (AI_movement_timer->Check() && !IsRooted()) {
@@ -7025,6 +7158,32 @@ float Bot::TacticsHealerStandoff() const
 	return p->InChain(GetID()) ? kChainClericRange : kRaidHealerRange;
 }
 
+float Bot::TacticsBellyReach(Mob* tar) const
+{
+	// Clerics cast at the tank, not the mob: they keep their distance.
+	if (!SpellsOnlyUpClose(tar) || GetClass() == Class::Cleric) {
+		return 0.0f;
+	}
+	return MeleeReach(tar, const_cast<Bot*>(this)) * kBellyReachShare;
+}
+
+bool Bot::TacticsSpellTooFar(uint16 spell_id, Mob* tar)
+{
+	if (!IsValidSpell(spell_id) || !IsDetrimentalSpell(spell_id) || !IsResistableSpell(spell_id) ||
+		!SpellsOnlyUpClose(tar) || CombatRange(tar)) {
+		return false;
+	}
+
+	if (m_too_far_logged_id != tar->GetID()) {
+		m_too_far_logged_id = tar->GetID();
+		LogInfo(
+			"[BotTactics] [{}] holds spells on [{}]: they only land within [{:.0f}], at [{:.0f}]", GetCleanName(),
+			tar->GetCleanName(), MeleeReach(tar, this), DistanceNoZ(m_Position, tar->GetPosition())
+		);
+	}
+	return true;
+}
+
 bool Bot::TacticsEncounterPositioning(Mob* tar)
 {
 	const BotTacticsPlan* p = GetTacticsPlan();
@@ -7072,8 +7231,15 @@ bool Bot::TacticsEncounterPositioning(Mob* tar)
 			tar, GetBotItem(EQ::invslot::slotPrimary), GetBotItem(EQ::invslot::slotSecondary),
 			false, false, melee_distance_max, melee_distance
 		);
-		cap = sqrtf(GetBotCasterMaxRange(melee_distance_max)) * 0.95f;
-		if (cap > 0.0f && min_range + 5.0f > cap) {
+		cap = sqrtf(GetBotCasterMaxRange(melee_distance_max, tar)) * 0.95f;
+		if (cap > 0.0f && unsafe > cap && p->encounter.learned) {
+			// An area spell we cannot get out of and still cast: stay and heal
+			// through it. Hoshkar's cloud reaches 200; walking out from it every
+			// 3 s cost casts and saved nobody (Veeshan's Peak 2026-12-22). An
+			// area rampage (never a learned row) still wants the edge below.
+			min_range = 0.0f;
+		}
+		else if (cap > 0.0f && min_range + 5.0f > cap) {
 			min_range = std::max(0.0f, cap - 5.0f); // stand at the edge; arrive within 5 of it
 		}
 	}
@@ -7752,6 +7918,106 @@ bool Bot::TacticsChainEmergency()
 		"[BotTactics] [{}] steps off the chain: [{}] on [{}] at [{:.0f}%], turn in [{}] ms",
 		GetCleanName(), spells[fast.SpellId].name, worst->GetCleanName(), worst->GetHPRatio(), turn_ms - now
 	);
+	return true;
+}
+
+// Several of our group hurt at once -- an area spell: a group heal. The triage
+// (TacticsHeal) goes one by one, and a burst makes everyone "dead in seconds",
+// which picks the fastest single heal: between Hoshkar's first two clouds, 15 s
+// apart, no group heal went out and the second killed thirty (Veeshan's Peak
+// 2026-12-22). In the era only clerics have one that heals at once.
+bool Bot::TacticsGroupHeal()
+{
+	if (GetClass() != Class::Cleric) {
+		return false;
+	}
+
+	const BotTacticsPlan* p   = GetTacticsPlan();
+	const uint32          now = Timer::GetCurrentTime();
+	if (!p || !p->assist_target_id || now < m_group_heal_check_ms) {
+		return false;
+	}
+	m_group_heal_check_ms = now + kGroupHealCheckMs;
+
+	if (IsCasting() || delaytimer || spellend_timer.Enabled() || InEraSpellRecovery() || IsMoving()) {
+		return false;
+	}
+
+	const BotSpell heal = GetBestBotSpellForGroupHeal(this);
+	if (!IsValidSpell(heal.SpellId)) {
+		return false;
+	}
+	const auto& s = spells[heal.SpellId];
+
+	// A chain cleric gives up its turn for it: the tank must be able to spare
+	// it, others must be left for the tank, and a CH's mana stays with us.
+	const bool chainer = p->chain_active && p->InChain(GetID());
+	int64      cost    = s.mana;
+	if (chainer) {
+		const int64 ch_mana = spells[SPELL_COMPLETE_HEAL].mana;
+		cost += ch_mana;
+
+		Mob* tank = entity_list.GetMob(p->chain_target_id);
+		if (IsAlive(tank) && tank->GetHPRatio() < kGroupHealTankHPPct) {
+			return false;
+		}
+
+		size_t able = 0;
+		size_t busy = 0;
+		for (uint16 id : p->chain) {
+			Mob* m = id == GetID() ? nullptr : entity_list.GetMob(id);
+			if (!IsAlive(m)) {
+				continue;
+			}
+			if (m->IsCasting() && IsGroupSpell(m->CastingSpellID())) {
+				++busy;
+			}
+			else if (m->IsClient() || m->GetMana() >= ch_mana) {
+				++able;
+			}
+		}
+		if (able < kGroupHealChainKeep || (busy + 1) * kGroupHealChainShare > p->chain.size()) {
+			return false;
+		}
+	}
+	if (GetMana() < cost) {
+		return false;
+	}
+
+	// Our own group only, and only those it reaches from here.
+	const bool   in_raid  = !p->raid_group.empty();
+	const uint32 my_group = p->RaidGroupOf(GetID());
+	if (in_raid && my_group == RAID_GROUPLESS) {
+		return false;
+	}
+	const float reach = GetAOERange(heal.SpellId);
+	uint8       hurt  = 0;
+	for (uint16 id : p->members) {
+		Mob* m = entity_list.GetMob(id);
+		if (!IsAlive(m) || (in_raid && p->RaidGroupOf(id) != my_group) ||
+			DistanceSquared(m_Position, m->GetPosition()) > reach * reach) {
+			continue;
+		}
+		const float hp = m->GetHPRatio() + p->IncomingHealPct(id, GetID());
+		if (hp < kGroupHealHPPct && 100.0f - hp >= HealPct(this, heal.SpellId, m) * kGroupHealUseShare) {
+			++hurt;
+		}
+	}
+	if (hurt < kGroupHealMinHurt) {
+		return false;
+	}
+
+	// One at a time per group.
+	const uint16 group_tag = static_cast<uint16>(in_raid ? my_group + 1 : 1);
+	if (!bot_tactics.ClaimCast(m_tactics_key, group_tag, BotTactics::kClaimGroupHeal, GetID(), s.cast_time + 500)) {
+		return false;
+	}
+	if (!AIDoSpellCast(heal.SpellIndex, this, heal.ManaCost)) {
+		bot_tactics.ReleaseCast(m_tactics_key, group_tag, BotTactics::kClaimGroupHeal, GetID());
+		return false;
+	}
+
+	LogInfo("[BotTactics] [{}] casts [{}]: [{}] of its group hurt{}", GetCleanName(), s.name, hurt, chainer ? ", off the chain" : "");
 	return true;
 }
 
@@ -8630,6 +8896,7 @@ bool Bot::TacticsRescue()
 
 	// A taunt from where we stand: instant.
 	if (
+		!loose->GetSpecialAbility(SpecialAbility::TauntImmunity) && // Mob::Taunt always fails on it
 		GetSkill(EQ::skills::SkillTaunt) > 0 && CombatRange(loose) && taunt_timer.Check(false) &&
 		bot_tactics.ClaimCast(m_tactics_key, loose->GetID(), BotTactics::kClaimRescue, GetID(), kRescueClaimMs)
 	) {

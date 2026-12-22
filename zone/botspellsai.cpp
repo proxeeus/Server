@@ -1518,6 +1518,12 @@ bool Bot::AIDoSpellCast(int32 i, Mob* tar, int32 mana_cost, uint32* oDontDoAgain
 		return false;
 	}
 
+	// A mob that resists everything cast from outside its melee range: not from
+	// here (TacticsSpellTooFar).
+	if (tar && i >= 0 && i < static_cast<int32>(AIBot_spells.size()) && TacticsSpellTooFar(AIBot_spells[i].spellid, tar)) {
+		return false;
+	}
+
 	// An area spell that would catch the tank's mob (a mez) or wake a mezzed
 	// add (anything else): not now (TacticsAoeUnsafe).
 	if (tar && i >= 0 && i < static_cast<int32>(AIBot_spells.size()) && TacticsAoeUnsafe(AIBot_spells[i].spellid, tar)) {
