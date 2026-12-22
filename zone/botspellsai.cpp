@@ -343,6 +343,17 @@ bool Bot::BotCastDebuff(Mob* tar, uint8 botLevel, BotSpell& botSpell, bool check
 			return casted_spell;
 		}
 
+		// Not before the tank has it (TacticsDebuffTooSoon).
+		if (TacticsDebuffTooSoon(botSpell.SpellId, tar)) {
+			return casted_spell;
+		}
+
+		// Checked here too: a claim taken for a cast that is then refused
+		// would keep the enchanters who have the mana off it.
+		if (TacticsSavesForClarity(botSpell.SpellId)) {
+			return casted_spell;
+		}
+
 		// One of each debuff in the air per mob: two Tashes never, Tash + Malo yes.
 		if (IsValidSpellRange(botSpell.SpellId, tar) && TacticsClaimCast(tar, botSpell.SpellId, botSpell.SpellId)) {
 			casted_spell = AIDoSpellCast(botSpell.SpellIndex, tar, botSpell.ManaCost);
@@ -993,6 +1004,11 @@ bool Bot::BotCastBuff(Mob* tar, uint8 botLevel, uint8 botClass) {
 				continue;
 			}
 
+			// Nor one the player's next steps would cut off.
+			if (TacticsLeaderMoving(s.SpellId)) {
+				continue;
+			}
+
 			// Validate target
 			// TODO: Add ST_TargetsTarget support for Buffing.
 			if (
@@ -1067,9 +1083,10 @@ bool Bot::BotCastBuff(Mob* tar, uint8 botLevel, uint8 botClass) {
 					break;
 				}
 
-				//If we're at specified mana % or below, don't rune as enchanter
+				// At this mana or below, no rune; the buffs after it still go out
+				// (leaving here kept every one of them from whoever had no rune).
 				if (GetManaRatio() <= manaRatioToCast) {
-					return casted_spell;
+					continue;
 				}
 			}
 
@@ -1088,6 +1105,12 @@ bool Bot::BotCastBuff(Mob* tar, uint8 botLevel, uint8 botClass) {
 				// not: a raid always renews something, and ^ready never said GO.
 				if (casted_spell && fresh) {
 					TacticsNoteBuffCast();
+				}
+
+				// One cast at a time: the next would only be refused, and turn
+				// this one's result into "nothing cast".
+				if (casted_spell && IsCasting()) {
+					return true;
 				}
 			}
 		}
@@ -1521,6 +1544,11 @@ bool Bot::AIDoSpellCast(int32 i, Mob* tar, int32 mana_cost, uint32* oDontDoAgain
 	// A mob that resists everything cast from outside its melee range: not from
 	// here (TacticsSpellTooFar).
 	if (tar && i >= 0 && i < static_cast<int32>(AIBot_spells.size()) && TacticsSpellTooFar(AIBot_spells[i].spellid, tar)) {
+		return false;
+	}
+
+	// A raid enchanter low on mana: the rest is for Clarity (TacticsSavesForClarity).
+	if (i >= 0 && i < static_cast<int32>(AIBot_spells.size()) && TacticsSavesForClarity(AIBot_spells[i].spellid)) {
 		return false;
 	}
 
@@ -2951,6 +2979,10 @@ BotSpell Bot::GetBestBotSpellForNukeByTargetType(Bot* botCaster, SpellTargetType
 			}
 
 			// Assuming all the spells have been loaded into this list by level and in descending order
+			if (botCaster->TacticsNoStunNukes() && IsStunSpell(botSpellListItr->SpellId)) {
+				continue;
+			}
+
 			if ((IsPureNukeSpell(botSpellListItr->SpellId) || IsDamageSpell(botSpellListItr->SpellId)) && botCaster->CheckSpellRecastTimer(botSpellListItr->SpellId)) {
 				result.SpellId = botSpellListItr->SpellId;
 				result.SpellIndex = botSpellListItr->SpellIndex;
@@ -3019,6 +3051,10 @@ BotSpell Bot::GetBestBotWizardNukeSpellByTargetResists(Bot* botCaster, Mob* targ
 		firstWizardMagicNukeSpellFound.ManaCost = 0;
 
 		for (std::list<BotSpell>::iterator botSpellListItr = botSpellList.begin(); botSpellListItr != botSpellList.end(); ++botSpellListItr) {
+			if (botCaster->TacticsNoStunNukes() && IsStunSpell(botSpellListItr->SpellId)) {
+				continue;
+			}
+
 			// Assuming all the spells have been loaded into this list by level and in descending order
 			bool spellSelected = false;
 
@@ -3992,6 +4028,15 @@ bool Bot::IsValidSpellRange(uint16 spell_id, Mob const* tar, bool note_out_of_ra
 	}
 
 	if (tar) {
+		// Centred on the caster, it has no range, only a radius: read as "range
+		// 0" a shadow knight walked at every mob for Wave of Enfeeblement, 67
+		// times, and never cast it (Temple of Veeshan 2026-12-22). Cast when
+		// the mob is in it; nobody walks into melee for one.
+		if (spells[spell_id].target_type == ST_AECaster && spells[spell_id].range <= 0.0f) {
+			const float radius = spells[spell_id].aoe_range;
+			return DistanceSquared(m_Position, tar->GetPosition()) <= radius * radius;
+		}
+
 		int spellrange = (GetActSpellRange(spell_id, spells[spell_id].range) * GetActSpellRange(spell_id, spells[spell_id].range));
 		if (spellrange >= DistanceSquared(m_Position, tar->GetPosition())) {
 			return true;

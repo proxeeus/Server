@@ -2501,7 +2501,10 @@ void Bot::AI_Process()
 
 // SITUATIONAL BUFFS (water breathing, the zone's raid resist)
 
-	if (TacticsSituationalBuffs()) {
+	const bool in_place = IsHoldingCastPosition() ||
+		(NOT_GUARDING && fm_distance <= GetFollowDistance()) ||
+		(GUARDING && DistanceSquared(GetPosition(), GetGuardPoint()) <= GetFollowDistance());
+	if (TacticsSituationalBuffs(in_place)) {
 		return;
 	}
 
