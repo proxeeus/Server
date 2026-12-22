@@ -1072,6 +1072,7 @@ bool Bot::BotCastBuff(Mob* tar, uint8 botLevel, uint8 botClass) {
 			if (CheckSpellRecastTimer(s.SpellId))
 			{
 				uint32 TempDontBuffMeBefore = tar->DontBuffMeBefore();
+				const bool fresh = !tar->FindBuff(s.SpellId);
 
 				casted_spell = AIDoSpellCast(s.SpellIndex, tar, s.ManaCost, &TempDontBuffMeBefore);
 
@@ -1079,8 +1080,10 @@ bool Bot::BotCastBuff(Mob* tar, uint8 botLevel, uint8 botClass) {
 					tar->SetDontBuffMeBefore(TempDontBuffMeBefore);
 				}
 
-				if (casted_spell) {
-					TacticsNoteBuffCast(); // ^ready: "buffing" while buffs are still going out
+				// ^ready: "buffing" while buffs are still going out. A renewal is
+				// not: a raid always renews something, and ^ready never said GO.
+				if (casted_spell && fresh) {
+					TacticsNoteBuffCast();
 				}
 			}
 		}

@@ -158,6 +158,8 @@ constexpr uint32 kRefreshMinTics     = 50;     // ...if it is a long one (5 minu
 constexpr int32  kPullBuffTics       = 5;      // the auto-puller waits on a bot buff with 30s or less left
 constexpr float  kCorpseNearDist     = 40.0f;  // a corpse farther than this from its owner gets summoned first
 constexpr uint32 kSummonClaimMs      = 30000;  // one summoner per corpse
+constexpr float  kOwnerStillDist     = 3.0f;   // the owner moved less than this...
+constexpr uint32 kOwnerStillMs       = 3000;   // ...for this long: stopped (the corpse summon waits for it)
 constexpr uint8  kRezMaxTries        = 3;      // resurrect offers per corpse before taking no for an answer
 constexpr uint32 kBardSongCheckMs    = 3000;   // a bard looks at what to sing this often
 constexpr float  kRaidManaReservePct = 30.0f;  // casters stop nuking a raid target under this much mana
@@ -180,6 +182,9 @@ constexpr uint32 kPullReadyBuffQuietMs   = 15000; // and no GO until the last bu
 constexpr uint32 kPullReadySettleMs      = 20000; // nor within this long of the unit forming
 constexpr uint32 kReadinessReportMs      = 60000; // resting: the readiness line this often
 constexpr uint32 kBuffingWindowMs        = 60000; // buffs cast in this window = "still buffing"
+constexpr float  kHPRateSmoothS          = 8.0f;  // a mob's health loss rate is smoothed over about this long
+constexpr float  kWorthCheckHPPct        = 25.0f; // nukes and DoTs are held for a dying mob only under this health
+constexpr int    kRaidRestMinTics        = 200;   // between a raid's fights, no buff shorter than this (20 min)
 constexpr int    kBuffSlotsKeptFree     = 3;     // with this few free slots left, only core buffs go on
 constexpr uint16 kAnyMezKey             = 0xFFFF; // resist notes: every mez spell counts as one
 constexpr uint32 kLosCheckMs            = 1000;   // line of sight to the target checked this often
@@ -210,6 +215,9 @@ constexpr float  kMezzedLeftRadius      = 200.0f; // mezzed adds this close to c
 constexpr uint32 kPullFailedMs          = 60000;  // a pull that fell through: leave that mob this long
 constexpr float  kRampageReachMargin    = 10.0f;  // casters stand this far past a rampager's reach
 constexpr float  kCanniMinHPPct         = 60.0f;  // a shaman cannibalizes down to this much health, no lower
+constexpr float  kLichDropHPPct          = 45.0f; // a Lich is dropped under this much health...
+constexpr float  kLichStartHPPct         = 80.0f; // ...and put up again only over this much...
+constexpr float  kLichFullManaPct        = 95.0f; // ...when there is mana to gain
 constexpr float  kResistBuffHealerManaPct = 70.0f; // a healer puts up the zone's resist buffs only above this mana...
 constexpr float  kResistBuffManaPct       = 40.0f; // ...anyone else above this
 
@@ -1636,7 +1644,13 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 			float       r  = 0.0f;
 			if (const auto it = p.mob_hp_last.find(id); it != p.mob_hp_last.end() && dt > 0.2f) {
 				const auto old = p.mob_hp_rate.find(id);
-				r = (old != p.mob_hp_rate.end() ? old->second : 0.0f) * 0.5f + std::max(0.0f, (it->second - hp) / dt) * 0.5f;
+				// Smoothed over ~8 s, not halved each rebuild: a raid's nukes
+				// land together, and on a 0.5 blend one volley read as Wuoshi
+				// "dying in ~4 s" with 50 s to go; every nuker held, then all
+				// of them cast again at once and it read the same again.
+				const float prev  = old != p.mob_hp_rate.end() ? old->second : 0.0f;
+				const float alpha = dt / (kHPRateSmoothS + dt);
+				r = prev + (std::max(0.0f, (it->second - hp) / dt) - prev) * alpha;
 			}
 			last[id] = hp;
 			rate[id] = r;
@@ -4020,6 +4034,7 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 	Mob*   lowest       = nullptr;
 	float  lowest_pct   = 101.0f;
 	uint32 eta_s        = 0;
+	int    healers_flat = 0; // under the bar and not gaining
 	int    casters      = 0;
 	int    casters_low  = 0;
 	int    casters_dry  = 0;
@@ -4055,14 +4070,22 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 			lowest_pct = pct;
 		}
 
-		// Seated, book open (a bot meds as a player with the book open).
+		// From how fast its mana really climbs (Bot::NoteManaTrend), not the
+		// seated rate: that said "about 3 min seated" for 7 minutes in the
+		// Temple of Veeshan while the healers spent 35,525 mana on buffs and
+		// barely gained (2026-12-22). Until a trend is in, the seated rate
+		// (a bot meds as a player with the book open).
 		const int64 want = static_cast<int64>(m->GetMaxMana() * kPullReadyHealerManaPct / 100.0f) - m->GetMana();
 		if (want > 0) {
-			const int64 per_tick = era_regen ?
+			Bot*  b        = m->CastToBot();
+			float per_tick = b->HasManaTrend() ? b->ManaTrendPerTick() : static_cast<float>(era_regen ?
 				m->CalcEraManaRegen(true, true, m->GetSkill(EQ::skills::SkillMeditate), true) :
-				m->CastToBot()->CalcManaRegen();
-			if (per_tick > 0) {
-				eta_s = std::max<uint32>(eta_s, static_cast<uint32>((want + per_tick - 1) / per_tick) * 6);
+				b->CalcManaRegen());
+			if (per_tick >= 1.0f) {
+				eta_s = std::max<uint32>(eta_s, static_cast<uint32>(std::ceil(static_cast<float>(want) / per_tick)) * 6);
+			}
+			else {
+				++healers_flat; // spending as fast as it comes back
 			}
 		}
 	}
@@ -4083,8 +4106,13 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 	// ...nor in the first moments of a new unit, before the first buff has
 	// gone out (Kael 2026-10-24: GO in the same second as ^createraid).
 	const bool settled = p.formed_ms && now - p.formed_ms >= kPullReadySettleMs;
+	// Buffs still going out no longer hold GO (2026-12-21): a 70-bot raid
+	// always had one going out, and ^ready said WAIT for nine minutes in the
+	// Wakening Lands. The healers' mana is what the fight needs, and a raid's
+	// healers buff only over kRaidHealerBuffManaPct.
+	(void) buffs_out;
 	ready = healers > 0 && healers_full == healers && (!tank || tank_hp >= kPullReadyTankHPPct) && fallen == 0 &&
-		!buffs_out && casters_dry * 4 <= casters && settled;
+		casters_dry * 4 <= casters && settled;
 
 	if (lowest_healer) {
 		*lowest_healer = lowest;
@@ -4102,8 +4130,11 @@ std::string BotTactics::Readiness(const BotTacticsPlan& p, bool& ready, Mob** lo
 		line += fmt::format(", lowest {} {:.0f}%", lowest->GetCleanName(), lowest_pct);
 	}
 	line += ")";
-	if (!ready && eta_s > 0) {
-		line += eta_s >= 120 ? fmt::format(", about {} min seated", (eta_s + 59) / 60) : fmt::format(", about {} s seated", eta_s);
+	if (!ready && healers_flat > 0) {
+		line += fmt::format(", {} of them not gaining: spending it as fast as it comes back", healers_flat);
+	}
+	else if (!ready && eta_s > 0) {
+		line += eta_s >= 120 ? fmt::format(", about {} min at this rate", (eta_s + 59) / 60) : fmt::format(", about {} s at this rate", eta_s);
 	}
 	if (tank) {
 		line += fmt::format("; tank {} {:.0f}%", tank->GetCleanName(), tank_hp);
@@ -4508,12 +4539,16 @@ bool Bot::TacticsHoldForTank(Mob* t, bool ordered)
 	// How long we have been holding for this one.
 	const uint32 now = Timer::GetCurrentTime();
 	if (m_lead_mob_id != id || now - m_lead_seen_ms > 5000) {
+		if (ordered && m_lead_mob_id == id) {
+			LogInfo("[BotTactics] [{}] ^attack on [{}]: lead clock restarted, not asked for [{}] ms", GetCleanName(), t->GetCleanName(), now - m_lead_seen_ms);
+		}
 		m_lead_mob_id  = id;
 		m_lead_from_ms = now;
 	}
 	m_lead_seen_ms = now;
 
 	if (p->has_encounter && p->encounter_mob_id == id && p->encounter.assist_hp) {
+		m_lead_why = "the encounter's health mark";
 		return t->GetHPRatio() > p->encounter.assist_hp;
 	}
 
@@ -4522,10 +4557,12 @@ bool Bot::TacticsHoldForTank(Mob* t, bool ordered)
 			// On its way in. A player tanks at their own pace, a tanking pet
 			// goes when its owner does, and with a camp the plan never takes
 			// up a mob out there: no lead to wait for.
+			m_lead_why = "not the raid's target yet (15 s at most)";
 			return tank->IsBot() && !TacticsOutOfCamp(t) && now - m_lead_from_ms < kOrderedLeadMaxMs;
 		}
 		// Another fight is on: an add, not the tank's lead. None yet: the plan
 		// sees a new one at its next rebuild, a second at most.
+		m_lead_why = "a new fight";
 		return !p->assist_target_id && now - m_lead_from_ms < kNewFightMs;
 	}
 
@@ -4535,9 +4572,11 @@ bool Bot::TacticsHoldForTank(Mob* t, bool ordered)
 		// has held the mob that long, or the mob is already hurt, or --
 		// never stall a raid on a tank that cannot get it -- twice that.
 		const bool holds = t->GetHateTop() == tank;
+		m_lead_why = "the tank's lead (8 s on top, 95% health or 16 s)";
 		return !((holds && since >= kRaidAssistDelayMs) || t->GetHPRatio() <= kRaidAssistHPRatio || since >= 2 * kRaidAssistDelayMs);
 	}
 
+	m_lead_why = "the tank's lead";
 	return t->GetHPRatio() > kAssistHPRatio && since < kAssistDelayMs;
 }
 
@@ -5050,6 +5089,124 @@ bool Bot::TryRezOwnerCorpse()
 	return false;
 }
 
+void Bot::StartCorpseSummon(Corpse* corpse, uint16 spell_id, Client* to)
+{
+	// The cast is played, Corpse::Summon does the move when it is done
+	// (TryOwnerCorpseCare): SE_SummonCorpse reads the *target's* target and
+	// casts the caster to a Client, neither safe for a bot.
+	if (IsMoving()) {
+		StopMoving();
+	}
+	if (IsSitting()) {
+		Stand();
+	}
+
+	const uint32 cast_ms = std::clamp<uint32>(spells[spell_id].cast_time, 2000, 15000);
+	SetMana(GetMana() - spells[spell_id].mana);
+	SendBeginCast(spell_id, cast_ms);
+	m_corpse_summon_done_ms = Timer::GetCurrentTime() + cast_ms;
+	m_corpse_summon_id      = corpse->GetID();
+	m_corpse_summon_to_id   = to ? to->GetID() : 0;
+	BotGroupSay(this, "Summoning %s.", to && to != GetBotOwner() ? fmt::format("{}'s corpse", to->GetCleanName()).c_str() : "your corpse");
+	LogInfo("[BotTactics] [{}] summoning [{}] with [{}]", GetCleanName(), corpse->GetName(), spells[spell_id].name);
+}
+
+void Bot::CommandSummonCorpse(Client* owner, const std::list<Bot*>& sbl, Client* to)
+{
+	if (!owner || !to) {
+		return;
+	}
+
+	// Every summoner of the player's (SummonCorpseSpellFor: a necromancer or
+	// shadowknight high enough for a Summon Corpse line).
+	std::vector<Bot*> summoners;
+	for (Bot* b : sbl) {
+		if (b && b->GetBotOwner() == owner && IsValidSpell(SummonCorpseSpellFor(b->GetClass(), b->GetLevel()))) {
+			summoners.push_back(b);
+		}
+	}
+	if (summoners.empty()) {
+		owner->Message(Chat::White, "None of your bots can summon a corpse.");
+		return;
+	}
+
+	// The bots answer for themselves (BotGroupSay: a tell in a raid, a group
+	// say in a group), the way a player would.  This used to be server text in
+	// red, "Rukil is casting.", which no 2001 client ever showed.
+	const std::string whose = to == owner ? "your corpse" : fmt::format("{}'s corpse", to->GetCleanName());
+
+	// One of them on it already (its own corpse care, or an earlier order).
+	for (Bot* b : summoners) {
+		if (b->m_corpse_summon_done_ms && b->m_corpse_summon_to_id == to->GetID()) {
+			BotGroupSay(b, "I am already summoning %s.", whose.c_str());
+			return;
+		}
+	}
+
+	// Any corpse of theirs not already at their feet, resurrected or not: a
+	// resurrected corpse still holds the gear. (TryOwnerCorpseCare's own
+	// summon takes only one that still wants a resurrection.)
+	Corpse* corpse = nullptr;
+	for (const auto& e : entity_list.GetCorpseList()) {
+		Corpse* c = e.second;
+		if (c && c->IsPlayerCorpse() && c->GetCharID() == to->CharacterID() &&
+			DistanceSquaredNoZ(glm::vec3(c->GetPosition()), glm::vec3(to->GetPosition())) > 10.0f * 10.0f) {
+			corpse = c;
+			break;
+		}
+	}
+	if (!corpse) {
+		BotGroupSay(summoners.front(), "I see no corpse of %s to summon.", to == owner ? "yours" : fmt::format("{}'s", to->GetCleanName()).c_str());
+		return;
+	}
+
+	// The first one free with the mana, else the first one with the mana, its
+	// cast cut short: a player's order beats a buff, as in every other bot
+	// command (helper_cast_standard_spell).  Refusing a summoner that was
+	// casting meant the order never went through in a raid rest, where the
+	// summoners are always casting a resist or a levitate (2026-12-22).
+	Bot* pick     = nullptr;
+	bool all_busy = true;
+	for (Bot* b : summoners) {
+		if (b->m_corpse_summon_done_ms) {
+			continue; // bringing another corpse
+		}
+		all_busy = false;
+		if (b->GetMana() < spells[SummonCorpseSpellFor(b->GetClass(), b->GetLevel())].mana) {
+			continue;
+		}
+		if (!b->IsCasting()) {
+			pick = b;
+			break;
+		}
+		if (!pick) {
+			pick = b;
+		}
+	}
+	if (!pick) {
+		if (all_busy) {
+			BotGroupSay(summoners.front(), "I am summoning another corpse.");
+		}
+		else {
+			BotGroupSay(summoners.front(), "I don't have the mana to summon %s.", whose.c_str());
+		}
+		return;
+	}
+
+	if (pick->IsCasting()) {
+		LogInfo("[BotTactics] [{}] stops casting [{}] to summon [{}]", pick->GetCleanName(),
+			IsValidSpell(pick->CastingSpellID()) ? spells[pick->CastingSpellID()].name : "?", corpse->GetName());
+		pick->InterruptSpell();
+	}
+
+	// Keeps the other summoners' own corpse care off it.
+	if (pick->m_tactics_key) {
+		bot_tactics.ClaimCast(pick->m_tactics_key, corpse->GetID(), BotTactics::kClaimSummonCorpse, pick->GetID(), kSummonClaimMs);
+	}
+
+	pick->StartCorpseSummon(corpse, SummonCorpseSpellFor(pick->GetClass(), pick->GetLevel()), to);
+}
+
 bool Bot::TryOwnerCorpseCare(Client* owner)
 {
 	const uint32 now = Timer::GetCurrentTime();
@@ -5061,10 +5218,14 @@ bool Bot::TryOwnerCorpseCare(Client* owner)
 		}
 		m_corpse_summon_done_ms = 0;
 
+		// To whoever it was cast for (^summoncorpse can name another player),
+		// else the owner.
+		Client* to = m_corpse_summon_to_id ? entity_list.GetClientByID(m_corpse_summon_to_id) : owner;
+		m_corpse_summon_to_id = 0;
 		Corpse* corpse = entity_list.GetCorpseByID(m_corpse_summon_id);
-		if (corpse && owner && corpse->IsPlayerCorpse() && corpse->GetCharID() == owner->CharacterID()) {
-			corpse->Summon(owner, true, false);
-			LogInfo("[BotTactics] [{}] summoned [{}] to [{}]", GetCleanName(), corpse->GetName(), owner->GetCleanName());
+		if (corpse && to && corpse->IsPlayerCorpse() && corpse->GetCharID() == to->CharacterID()) {
+			corpse->Summon(to, true, false);
+			LogInfo("[BotTactics] [{}] summoned [{}] to [{}]", GetCleanName(), corpse->GetName(), to->GetCleanName());
 		}
 		return true;
 	}
@@ -5092,25 +5253,26 @@ bool Bot::TryOwnerCorpseCare(Client* owner)
 	// played, Corpse::Summon does the move.)
 	const bool far_off = DistanceSquaredNoZ(glm::vec3(corpse->GetPosition()), glm::vec3(owner->GetPosition())) > kCorpseNearDist * kCorpseNearDist;
 	const uint16 summon = SummonCorpseSpellFor(GetClass(), GetLevel());
+
+	// Only to an owner who has stopped: summoned to a player on the move, the
+	// corpse is far again by the time the cast lands, and the next summoner
+	// brings it again -- corpse 427 five times in 99 s as its player ran about
+	// (Temple of Veeshan 2026-12-22). ^summoncorpse does not wait.
+	if (DistanceSquaredNoZ(glm::vec3(owner->GetPosition()), m_owner_still_at) > kOwnerStillDist * kOwnerStillDist) {
+		m_owner_still_at      = glm::vec3(owner->GetPosition());
+		m_owner_still_from_ms = now;
+	}
+	const bool owner_still = now - m_owner_still_from_ms >= kOwnerStillMs;
+
+	if (far_off && !owner_still && IsValidSpell(summon)) {
+		return false; // wait for them to stop
+	}
 	if (far_off && IsValidSpell(summon) && GetMana() >= spells[summon].mana) {
 		if (m_tactics_key && !bot_tactics.ClaimCast(m_tactics_key, corpse->GetID(), BotTactics::kClaimSummonCorpse, GetID(), kSummonClaimMs)) {
 			return false;
 		}
 
-		if (IsMoving()) {
-			StopMoving();
-		}
-		if (IsSitting()) {
-			Stand();
-		}
-
-		const uint32 cast_ms = std::clamp<uint32>(spells[summon].cast_time, 2000, 15000);
-		SetMana(GetMana() - spells[summon].mana);
-		SendBeginCast(summon, cast_ms);
-		m_corpse_summon_done_ms = now + cast_ms;
-		m_corpse_summon_id      = corpse->GetID();
-		BotGroupSay(this, "Summoning your corpse.");
-		LogInfo("[BotTactics] [{}] summoning [{}] with [{}]", GetCleanName(), corpse->GetName(), spells[summon].name);
+		StartCorpseSummon(corpse, summon, owner);
 		return true;
 	}
 
@@ -5702,6 +5864,43 @@ bool Bot::TacticsBuffWanted(uint16 spell_id, Mob* tar) const
 		return false;
 	}
 
+	// Seeing in the dark is for a player's screen: a bot's AI does not look.
+	// Ultravision went on 49 bots in one rest (2,695 shaman mana, Temple of
+	// Veeshan 2026-12-22). Only a buff that is all vision: anything else in
+	// it still counts.
+	if (!tar->IsClient() && (has(SE_InfraVision) || has(SE_UltraVision))) {
+		bool vision_only = true;
+		for (int i = 0; i < EFFECT_COUNT && vision_only; ++i) {
+			const int e = spells[spell_id].effect_id[i];
+			vision_only = e == SE_InfraVision || e == SE_UltraVision || e == SE_Blank || e == SE_CHA;
+		}
+		if (vision_only) {
+			return false;
+		}
+	}
+
+	// Between a raid's fights, nothing that runs out before the next one:
+	// damage shields (5-7 min), Regrowth and Chloroplast (19 min) ran out in
+	// the wait for GO and went out again, and the raid kept buffing. The bard
+	// keeps its songs.
+	if ((p->key & kKeyRaid) && !p->assist_target_id && GetClass() != Class::Bard) {
+		const int tics = CalcBuffDuration_formula(GetLevel(), spells[spell_id].buff_duration_formula, spells[spell_id].buff_duration);
+		if (tics > 0 && tics < kRaidRestMinTics) {
+			return false;
+		}
+	}
+
+	// Pets: their owner's business, and only in a group. In a Wakening Lands
+	// rest 46 buffs went on other bots' pets (Symbol of Marzin, Cadeau of
+	// Flame, Natureskin, Rune V, Girdle of Karana: ~12k mana) while ^ready
+	// waited on the healers' mana. A pet holding an add as off-tank keeps
+	// its buffs; a pet-only spell (Burnout) is always the owner's to cast.
+	if (tar->IsPet() && !p->IsOffTank(tar->GetID()) && GetSpellTargetType(spell_id) != ST_Pet) {
+		if (tar->GetOwner() != this || (p->key & kKeyRaid)) {
+			return false;
+		}
+	}
+
 	// What it does. (SE_CHA is a spacer in old spells: it means nothing.)
 	const bool core     = has(SE_TotalHP) || has(SE_ArmorClass) || has(SE_Rune) || has(SE_ATK) ||
 	                      has(SE_AttackSpeed) || has(SE_CurrentMana) || has(SE_CurrentHP);
@@ -5750,6 +5949,28 @@ bool Bot::TacticsBuffWanted(uint16 spell_id, Mob* tar) const
 
 	// A damage shield only matters on whoever is being hit.
 	if (shield && !core && !p->IsMainTank(tar->GetID()) && !p->IsOffTank(tar->GetID()) && !TankWeight(tar)) {
+		return false;
+	}
+
+	// Only one damage shield works on anyone: one at least as strong already
+	// there (not ours being renewed) is enough. A wizard's O'Keils (5) and a
+	// magician's Cadeau of Flame (33) took it from each other some 50 times in
+	// one Kael evening, each class seeing its own missing.
+	if (shield && !tar->FindBuff(spell_id)) {
+		int ours = 0;
+		for (int i = 0; i < EFFECT_COUNT; ++i) {
+			if (spells[spell_id].effect_id[i] == SE_DamageShield) {
+				ours = std::abs(spells[spell_id].base_value[i]); // formula 100: flat, as every shield of the era
+			}
+		}
+		if (ours <= std::abs(tar->GetSpellBonusesPtr()->DamageShield)) {
+			return false;
+		}
+	}
+
+	// Lich and the like: health for mana, as long as there is health to spare
+	// (TacticsLichCheck drops it under kLichDropHPPct).
+	if (tar == this && IsSelfConversionSpell(spell_id) && (GetHPRatio() < kLichStartHPPct || GetManaRatio() >= kLichFullManaPct)) {
 		return false;
 	}
 
@@ -7320,8 +7541,29 @@ bool Bot::TacticsChainEmergency()
 	return true;
 }
 
+void Bot::TacticsLichCheck()
+{
+	// The Lich line costs health every tick. Left running, a necromancer bled
+	// to 40% between fights and the clerics spent Complete Healing on it: 33 in
+	// eleven minutes of a Kael rest, and the raid never got its mana back.
+	if (GetHPRatio() >= kLichDropHPPct) {
+		return;
+	}
+
+	const int slots = GetMaxTotalSlots();
+	for (int i = 0; i < slots; ++i) {
+		const uint16 sid = buffs[i].spellid;
+		if (IsValidSpell(sid) && buffs[i].casterid == GetID() && IsSelfConversionSpell(sid)) {
+			BuffFadeBySlot(i);
+			LogInfo("[BotTactics] [{}] drops [{}] at [{:.0f}%] health", GetCleanName(), spells[sid].name, GetHPRatio());
+		}
+	}
+}
+
 bool Bot::TacticsCannibalize()
 {
+	TacticsLichCheck();
+
 	const BotTacticsPlan* p = GetTacticsPlan();
 	if (!p || IsCasting() || IsMoving() || GetManaRatio() >= kCanniManaPct) {
 		return false;
@@ -7588,13 +7830,40 @@ bool Bot::TacticsFormationSlot(const Mob* leader, glm::vec3& out)
 		return false;
 	}
 
-	// Rows behind the leader, turning with it. Only re-placed once it has
-	// moved or turned a little: TryMoveAlong traces the zone map.
-	const glm::vec4& here = leader->GetPosition();
-	float            dh   = std::fabs(here.w - m_formation_anchor.w);
-	dh = std::min(dh, 512.0f - dh);
+	// Rows behind the leader, facing the way it travels. Not its heading:
+	// a player steers in small corrections, and with the rows turned by each
+	// one (every 8 degrees, 2 units) a bot five rows back was sent 4 units to
+	// one side and back again -- the zigzag behind a running player
+	// (2026-12-21). The facing is the direction of the last 10 units moved;
+	// standing, the formation turns only with a real turn (45 degrees).
+	glm::vec4 here = leader->GetPosition();
+	auto turn = [](float a, float b) { const float d = std::fabs(a - b); return std::min(d, 512.0f - d); };
+	const uint32 now_ms = Timer::GetCurrentTime();
+	if (m_formation_track == glm::vec3(0.0f)) {
+		m_formation_track    = glm::vec3(here);
+		m_formation_track_ms = now_ms;
+		m_formation_facing   = here.w;
+	}
+	else if (DistanceSquared(glm::vec3(here), m_formation_track) >= 100.0f) {
+		const float  moved = Distance(glm::vec3(here), m_formation_track);
+		const uint32 dt    = now_ms - m_formation_track_ms;
+		m_leader_ups         = dt > 0 && dt < 3000 ? moved * 1000.0f / dt : 0.0f; // from a standstill: unknown
+		m_formation_facing   = CalculateHeadingAngleBetweenPositions(m_formation_track.x, m_formation_track.y, here.x, here.y);
+		m_formation_track    = glm::vec3(here);
+		m_formation_track_ms = now_ms;
+	}
+	if (!leader->IsMoving()) {
+		m_leader_ups = 0.0f;
+	}
+	else if (!leader->IsMoving() && turn(here.w, m_formation_facing) > 64.0f) {
+		m_formation_facing = here.w;
+	}
+	here.w = m_formation_facing;
+
+	// Only re-placed once the leader has moved a little or the facing
+	// changed: TryMoveAlong traces the zone map.
 	if (m_formation_anchor != glm::vec4(0.0f) &&
-		DistanceSquared(glm::vec3(here), glm::vec3(m_formation_anchor)) < 4.0f && dh < 12.0f) {
+		DistanceSquared(glm::vec3(here), glm::vec3(m_formation_anchor)) < 4.0f && turn(here.w, m_formation_anchor.w) < 1.0f) {
 		out = m_formation_slot;
 		return m_formation_ok;
 	}
@@ -7870,6 +8139,12 @@ bool Bot::TacticsNotWorthIt(uint16 spell_id, Mob* tar)
 		IsMesmerizeSpell(spell_id) || IsStunSpell(spell_id) || IsCharmSpell(spell_id) || IsFearSpell(spell_id) ||
 		IsEffectInSpell(spell_id, SE_Root) || IsEffectInSpell(spell_id, SE_MovementSpeed)
 	) {
+		return false;
+	}
+
+	// Not on anything with a quarter of its health left: no estimate is good
+	// enough to stop casting at a raid on it.
+	if (tar->GetHPRatio() > kWorthCheckHPPct) {
 		return false;
 	}
 

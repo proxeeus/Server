@@ -1,0 +1,12 @@
+-- Shaman bots (spell list 3010): Talisman of Kragg stops at 59, where Focus of
+-- Spirit takes over.
+--
+-- Both carry their hit points in slot 1 (SE 69 / 79), so they do not stack and
+-- Focus (225) overwrites Kragg (200). With Kragg open from 55 to 255, every
+-- level-60 shaman cast both: 18 Talismans in one Temple of Veeshan rest, 6,750
+-- mana lost under Focus (2026-12-22). Every other Talisman row already stops
+-- where the next starts (Tnarg 34-43, Altuna 44-54).
+--
+-- Bots read their spell lists when they spawn: respawn them (or restart the
+-- zone) after running this.
+UPDATE bot_spells_entries SET maxlevel = 59 WHERE npc_spells_id = 3010 AND spell_id = 1585;

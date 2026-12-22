@@ -236,4 +236,5 @@ void bot_command_ready(Client* c, const Seperator* sep)
 	bool ready = false;
 	const std::string line = bot_tactics.Readiness(*p, ready);
 	c->Message(ready ? Chat::Green : Chat::Yellow, "%s", line.c_str());
+	LogInfo("[BotTactics] unit [{:#x}] ^ready for [{}]: {}", key, c->GetCleanName(), line);
 }

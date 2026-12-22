@@ -1881,6 +1881,10 @@ bool Bot::Process()
 			SetMana(GetMana() + CalcManaRegen() + (era_regen ? 0 : RestRegenMana));
 		}
 
+		// How fast our mana really moves, tick to tick: regen less whatever
+		// went out (^ready's estimate, BotTactics::Readiness).
+		NoteManaTrend();
+
 		CalcATK();
 
 		if (GetEndurance() < GetMaxEndurance()) {
@@ -2500,14 +2504,24 @@ void Bot::AI_Process()
 
 	// ^attack: the mob that was targeted when it was given. The tank goes at
 	// once, the rest when it has its lead (TacticsHoldForTank).
+	// Held and acted-on orders go to the log: in the Temple of Veeshan
+	// (2026-12-22) 65 bots still held 25 s after the order, past the 15 s
+	// kOrderedLeadMaxMs, and nothing said why.
 	if (m_attack_order_id) {
 		Mob* ordered = entity_list.GetMob(m_attack_order_id);
+		const uint32 held_ms = Timer::GetCurrentTime() - m_attack_order_ms;
 		if (!ordered || ordered->IsCorpse() || ordered->GetHP() <= 0) {
+			LogInfo("[BotTactics] [{}] ^attack order ends: its mob is gone after [{}] ms", GetCleanName(), held_ms);
 			ClearAttackOrder();
 		}
 		else if (m_attack_order_now || !TacticsHoldForTank(ordered, true)) {
+			LogInfo("[BotTactics] [{}] acts on ^attack: [{}] after [{}] ms", GetCleanName(), ordered->GetCleanName(), held_ms);
 			ClearAttackOrder();
 			SetOwnerTarget(bot_owner, ordered);
+		}
+		else if (m_attack_order_why != m_lead_why) {
+			m_attack_order_why = m_lead_why;
+			LogInfo("[BotTactics] [{}] holds ^attack on [{}] at [{}] ms: {}", GetCleanName(), ordered->GetCleanName(), held_ms, m_lead_why);
 		}
 	}
 	else if (GetAttackFlag()) { // Push owner's target onto our hate list
@@ -3012,8 +3026,39 @@ bool Bot::TryNonCombatMovementChecks(Client* bot_owner, const Mob* follow_mob, g
 		// idle checks sitting it anywhere within follow range that bobbed
 		// bots up and down several times a second (FoB/Kurn logs, 2026-10-22)
 		const bool  settled         = IsSitting() && (at_camp || in_formation);
+		// A slot behind a leader on the move is not reached: stopping 4 units
+		// short of it and setting off again as it moved on made a following
+		// bot stop and start several times a second.
+		const bool  slot_moving     = in_formation && follow_mob->IsMoving();
 		const float arrive_distance = on_loot_spot ? 1.0f : settled ? static_cast<float>(GetFollowDistance()) :
-			at_camp ? 9.0f : in_formation ? 16.0f : static_cast<float>(GetFollowDistance());
+			at_camp ? 9.0f : slot_moving ? 1.0f : in_formation ? 16.0f : static_cast<float>(GetFollowDistance());
+
+		// Near its slot, a bot keeps its leader's pace instead of running at
+		// full speed into it, stopping and running again: a player walking
+		// backwards (~17 u/s) against bots running at ~27 had every follower
+		// switching between run and stand several times a second. The pace is
+		// the leader's speed plus a pull toward the slot; 0.58 u/s per speed
+		// unit (MoveToCommand::Process).
+		//
+		// The pace is held until it is two steps (4 units, ~2.3 u/s) off,
+		// not re-set to the nearest step every tick (2026-12-22): the gap
+		// moves a little each tick, and every new speed is a new movement
+		// packet to every player in range (MoveToCommand::Process, "When speed
+		// changes") -- with 72 bots behind a running player, part of the ~25
+		// rows a second each bot was sent.
+		if (slot_moving && m_leader_ups > 0.0f) {
+			const float gap = std::sqrt(destination_distance);
+			if (gap <= 12.0f) {
+				const float  ups    = m_leader_ups + gap * 0.8f;
+				const int    pace   = std::max(2, static_cast<int>(std::lround(ups / 0.58f / 2.0f)) * 2);
+				const uint32 now    = Timer::GetCurrentTime();
+				const bool   lapsed = m_follow_pace <= 0 || now - m_follow_pace_ms >= 500;
+				if (lapsed || std::abs(pace - m_follow_pace) >= 4) {
+					m_follow_pace = pace;
+				}
+				m_follow_pace_ms = now;
+			}
+		}
 
 		if ((!bot_owner->GetBotPulling() || PULLING_BOT) && (destination_distance > arrive_distance)) {
 
@@ -4147,6 +4192,46 @@ void Bot::FDPullReset(Client* bot_owner) {
 	// (Aanina, 4 s apart: Kael 2026-10-25).
 }
 
+// The pull is over and the mob is the camp's fight: at camp (FDPullerProcess),
+// or the player said so (^attack). We keep its aggro -- the tank takes it from
+// here -- and fight like anyone else. Lying feigned we have none to keep: just
+// get up.
+void Bot::FDPullHandOver(Client* bot_owner, Mob* pull_target)
+{
+	if (!pull_target || GetFeigned()) {
+		FDPullReset(bot_owner);
+		return;
+	}
+	if (bot_owner) {
+		bot_owner->SetBotPulling(false);
+	}
+	if (HasPet()) {
+		GetPet()->SetPetOrder(m_previous_pet_order);
+	}
+	AddToHateList(pull_target, 1);
+	SetTarget(pull_target);
+	m_fd_pull_state      = FDPullState::None;
+	m_fd_pull_target_id  = 0;
+	m_fd_manual          = false;
+	m_fd_pull_started_ms = 0;
+	m_fd_split_cycles    = 0;
+	m_fd_bring_all       = false;
+	m_fd_incoming_said   = false;
+	m_fd_partner_id      = 0;
+	m_fd_tag_id          = 0;
+	m_fd_tagged          = false;
+	m_fd_bring_id        = 0;
+	m_fd_escape_set      = false;
+	m_fd_escape_runs     = 0;
+	m_fd_catch_spot_set  = false;
+	m_fd_drain_ms        = 0;
+	m_fd_drain_set       = false;
+	m_fd_room_said       = false;
+	m_fd_pull_add_ids.clear();
+	m_fd_tag_timer.Disable();
+	m_fd_feign_check_timer.Disable();
+}
+
 // ^fdpull: tag the target and bring whatever comes; the player feigns us on
 // ^fd and re-orders us with ^fdpull. A monk down on a pull of ours gets up
 // for the new one.
@@ -4937,14 +5022,22 @@ void Bot::FDPullerProcess(Client* bot_owner, Raid* raid) {
 	// (Kael 2026-10-24, second session). On the other monk: that is the split
 	// under way, not the raid's fight.
 	auto in_the_fight = [&]() {
+		if (m_fd_pull_state == FDPullState::FeignWait ||
+			DistanceSquared(glm::vec3(pull_target->GetPosition()), camp) > FD_ALONE_RADIUS_SQ) {
+			return false;
+		}
 		Mob* top = pull_target->GetHateTop();
-		if (!top || top == this || m_fd_pull_state == FDPullState::FeignWait) {
-			return false;
+		if (top && top != this && !(top->IsBot() && top->CastToBot()->IsFDPulling())) {
+			return true;
 		}
-		if (top->IsBot() && top->CastToBot()->IsFDPulling()) {
-			return false;
-		}
-		return DistanceSquared(glm::vec3(pull_target->GetPosition()), camp) <= FD_ALONE_RADIUS_SQ;
+		// ...or the main tank on it already, whoever still has the most hate.
+		// Our tag kept the top of the guardian wurm's list for 33 s while the
+		// tank fought it 64 out (camp radius 50): the raid held all that time
+		// and only the tank fought (Temple of Veeshan 2026-12-22).
+		const BotTacticsPlan* p    = GetTacticsPlan();
+		Mob*                  tank = p && p->main_tank_id ? entity_list.GetMob(p->main_tank_id) : nullptr;
+		return tank && tank != this && tank->GetHP() > 0 && tank->GetTarget() == pull_target &&
+			pull_target->CastToNPC()->IsOnHatelist(tank);
 	};
 
 	// At camp: the pull is over, the mob is the camp's fight. We keep its
@@ -4958,34 +5051,7 @@ void Bot::FDPullerProcess(Client* bot_owner, Raid* raid) {
 	auto at_camp = [&]() {
 		LogInfo("[FDPull] [{}] [{}] is at camp: {} s, {} feigns", GetCleanName(), pull_target->GetCleanName(),
 			(now - m_fd_pull_started_ms) / 1000, m_fd_split_cycles);
-		if (bot_owner) {
-			bot_owner->SetBotPulling(false);
-		}
-		if (HasPet()) {
-			GetPet()->SetPetOrder(m_previous_pet_order);
-		}
-		AddToHateList(pull_target, 1);
-		SetTarget(pull_target);
-		m_fd_pull_state      = FDPullState::None;
-		m_fd_pull_target_id  = 0;
-		m_fd_manual          = false;
-		m_fd_pull_started_ms = 0;
-		m_fd_split_cycles    = 0;
-		m_fd_bring_all       = false;
-		m_fd_incoming_said   = false;
-		m_fd_partner_id      = 0;
-		m_fd_tag_id          = 0;
-		m_fd_tagged          = false;
-		m_fd_bring_id        = 0;
-		m_fd_escape_set      = false;
-		m_fd_escape_runs     = 0;
-		m_fd_catch_spot_set  = false;
-		m_fd_drain_ms        = 0;
-		m_fd_drain_set       = false;
-		m_fd_room_said       = false;
-		m_fd_pull_add_ids.clear();
-		m_fd_tag_timer.Disable();
-		m_fd_feign_check_timer.Disable();
+		FDPullHandOver(bot_owner, pull_target);
 	};
 
 	// ^fdpull: the player splits (the user, 2026-10-25, after the drain loop
@@ -9164,6 +9230,22 @@ int64 Bot::CalcHPRegen() {
 
 	regen = ((regen * RuleI(Character, HPRegenMultiplier)) / 100);
 	return regen;
+}
+
+void Bot::NoteManaTrend()
+{
+	// Smoothed over about half a minute (5 ticks): steady enough to read, quick
+	// enough that a raid rest's buffing shows while it goes on.
+	constexpr float kTrendAlpha = 0.2f;
+	const int64     mana        = GetMana();
+	if (m_mana_trend_ticks > 0) {
+		const float delta = static_cast<float>(mana - m_mana_trend_last);
+		m_mana_trend = m_mana_trend_ticks == 1 ? delta : m_mana_trend + (delta - m_mana_trend) * kTrendAlpha;
+	}
+	if (m_mana_trend_ticks < 255) {
+		++m_mana_trend_ticks;
+	}
+	m_mana_trend_last = mana;
 }
 
 int64 Bot::CalcManaRegen() {

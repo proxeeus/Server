@@ -647,6 +647,13 @@ void TrilogyClient::FastQueuePacket(EQApplicationPacket** app,
 
 static const char* TrilogySystemStringTemplate(uint32_t string_id);
 
+// Another caster's fizzle or missed note: never shown to a v29c player, see
+// HandleOutgoingFormattedMessage.
+static bool IsTrilogyFizzleOtherString(uint32_t string_id)
+{
+	return string_id == SPELL_FIZZLE_OTHER || string_id == MISSED_NOTE_OTHER;
+}
+
 // ============================================================
 // Trilogy ZoneChange_Struct tail (zc_unknown1[20], struct offsets 48..67)
 //
@@ -679,21 +686,22 @@ static constexpr int kTrilogyZoneChangeSuccessIdx = 16; // struct offset 64
 // ============================================================
 // Combat-event token bucket (see m_pending_combat_q in trilogy_client.h)
 //
-// Rate: 60 tokens/sec sustained, 120 burst.  Applies to OP_SpecialMesg
-// (0x8021), OP_Attack (0x9F20), and OP_Action (0x5820).  Sized to
-// accommodate ~all 70 bots in a raid swinging simultaneously.
+// Rate: 450 tokens/sec sustained, 800 burst (kCombatBucketRefill /
+// kCombatBucketCapacity; was 60/120, then 160/240).  Applies to OP_SpecialMesg
+// (0x8021), OP_Attack (0x9F20), and OP_Action (0x5820).  Sized at about three
+// times the busiest second measured in a raid (145/s, Temple of Veeshan
+// 2026-12-22), so no swing waits long enough to go stale.
 //
 // Callers use QueueTextPacket(opcode, data, size) for any combat opcode.
 // Fast path: queue empty AND token available → send immediately (no latency).
 // Slow path: enqueue; DrainPendingText() flushes as tokens refill.
 //
 // Two overload defenses (both added 2026-08-07 after the 70-bot raid case):
-//   1. Per-source dedup on OP_Attack + zero-damage OP_Action at enqueue —
-//      a bot's newer swing replaces its older queued swing rather than
-//      piling up.  Damage packets (OP_Action with damage != 0) are unique
-//      event data and are NEVER deduped.
+//   1. (Removed 2026-12-22: per-source dedup, a bot's newer swing replacing
+//      its older queued one. It dropped animations; the budget now covers
+//      every swing.)
 //   2. Stale-drop at drain — packets older than kMaxCombatQueueAgeMs are
-//      discarded silently.  Under raid overload, wire traffic carries the
+//      discarded and counted (stale= on the BW line); a backstop now.  Under raid overload, wire traffic carries the
 //      newest events instead of a 25-second stale backlog.  Directly fixes
 //      the "combat text keeps arriving after the target is dead" symptom.
 //
@@ -759,17 +767,10 @@ void TrilogyClient::EnqueueCombatPacket(uint16_t opcode, const uint8_t* data, ui
 
 	const bool reliable = CombatPacketReliable(opcode, data, size);
 
-	if (supersedes && source_id != 0) {
-		for (auto& p : m_pending_combat_q) {
-			if (p.opcode == opcode && p.source_id == source_id) {
-				p.payload.assign(data, data + size);
-				p.enqueued_ms = now_ms;
-				p.reliable    = reliable;
-				++m_combat_superseded;
-				return;
-			}
-		}
-	}
+	// 2026-12-22: a bot's newer swing no longer replaces its older queued one
+	// (15 swings lost that way in a Temple of Veeshan raid): every swing is an
+	// animation of its own, and the budget (kCombatBucketRefill) is sized to
+	// send them all. superseded= on the BW line stays 0.
 
 	if (m_pending_combat_q.size() >= kMaxPendingCombat) {
 		// Soft cap: drop oldest.  Hitting this means we're far over rate
@@ -1121,6 +1122,10 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 	{
 		if (app->size < sizeof(InterruptCast_Struct)) break;
 		auto* ic = (InterruptCast_Struct*)app->pBuffer;
+		// Others' interrupts and song ends go on (the client itself sends
+		// those as 0x21d3 and prints others' in 0x108), others' fizzles and
+		// missed notes do not: see HandleOutgoingFormattedMessage.
+		if (IsTrilogyFizzleOtherString(ic->messageid)) break;
 		const char* tmpl = TrilogySystemStringTemplate(ic->messageid);
 		if (!tmpl) break;
 
@@ -2193,10 +2198,10 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 		sp.walkspeed = 0.7f;
 		sp.runspeed  = 1.4f;
 	}
-	sp.heading   = static_cast<int8_t>(static_cast<uint8_t>(mob->GetHeading() / 2.0f));
-	sp.y_pos     = static_cast<int16_t>(mob->GetY());
-	sp.x_pos     = static_cast<int16_t>(mob->GetX());
-	sp.z_pos     = static_cast<int16_t>(mob->GetZ() * 10.0f);
+	sp.heading   = TrilogyZoneServer::ToWireHeading(mob->GetHeading());
+	sp.y_pos     = TrilogyZoneServer::ToWireCoord(mob->GetY());
+	sp.x_pos     = TrilogyZoneServer::ToWireCoord(mob->GetX());
+	sp.z_pos     = TrilogyZoneServer::ToWireCoord(mob->GetZ() * 10.0f);
 	sp.spawn_id  = static_cast<int16_t>(spawn_id);
 	sp.body_type = static_cast<int16_t>(mob->GetBodyType());
 	// Spawn_Struct::pet_owner_id (offset 66).  This is the path a freshly
@@ -2538,6 +2543,41 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	Mob* m = entity_list.GetMob(spawn_id);
 	if (!m) return;
 
+	// GetMob answers from mob_list before the corpse list, so a live entity
+	// under a corpse's id hides the corpse's move.  The dead body that kept
+	// its corpse's id is gone (TrilogyZoneServer::ClientEntityKey); anything
+	// still showing here is another collision.
+	if (!m->IsCorpse()) {
+		if (Corpse* same_id = entity_list.GetCorpseByID(spawn_id)) {
+			static uint32 s_said_ms = 0;
+			const uint32  now_ms   = Timer::GetCurrentTime();
+			if (now_ms - s_said_ms >= 1000) {
+				s_said_ms = now_ms;
+				LogInfo("[TrilogyCorpse] char=[{}] id={} is [{}] ({}) at ({:.0f}, {:.0f}) and corpse [{}] at ({:.0f}, {:.0f}): the move goes to the first",
+				        GetCleanName(), spawn_id, m->GetName(), m->IsClient() ? "client" : "npc", m->GetX(), m->GetY(),
+				        same_id->GetName(), same_id->GetX(), same_id->GetY());
+			}
+		}
+	}
+
+	// A corpse only moves when something moves it (Corpse::Summon -> GMMove:
+	// a bot's summon, ^summoncorpse, /corpse). As a row it never showed: in the
+	// Temple of Veeshan (2026-12-22) Ralban's corpse was summoned to him twice
+	// and he saw it nowhere until a relog put it where the server had it. So
+	// send it again, the way a relog does: delete the spawn, spawn it there.
+	if (m->IsCorpse()) {
+		Trilogy::structs::DeleteSpawn_Struct ds{};
+		ds.spawn_id = static_cast<int16_t>(spawn_id);
+		m_tzs->SendToSession(m_session_key, 0x2b20, reinterpret_cast<const uint8_t*>(&ds),
+		                     static_cast<uint32_t>(sizeof(ds)));
+		m_tzs->ForgetKnownSpawn(m_session_key, spawn_id);
+		m_mob_update_last.erase(spawn_id);
+		m_tzs->SendCorpseSpawnPermanent(m_session_key, m->CastToCorpse());
+		LogInfo("[TrilogyCorpse] char=[{}] corpse=[{}] id={} moved to ({:.0f}, {:.0f}, {:.0f}): spawned again",
+		        GetCleanName(), m->GetName(), spawn_id, m->GetX(), m->GetY(), m->GetZ());
+		return;
+	}
+
 	// Self-echo: normally the v29c client tracks its own position locally
 	// from F320 input; a server echo would rubber-band.  BUT when the server
 	// takes movement authority the client has no local input to advance its
@@ -2648,8 +2688,11 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	upd.z_pos    = TrilogyZoneServer::ToWireCoord(m->GetZ() * 10.0f);
 
 	if (m->IsMoving() || p->animation != 0) {
-		upd.anim_type = TrilogyZoneServer::EncodeTrilogyAnim(
-			m, static_cast<int>(p->animation));
+		// A bot's animation field was divided by 1.785714 for the newer
+		// clients (MobMovementManager::FillCommandStruct); EncodeTrilogyAnim
+		// works from the speed the server really moves it at.
+		const int speed = m->IsBot() ? static_cast<int>(std::lround(p->animation * 1.785714f)) : static_cast<int>(p->animation);
+		upd.anim_type = TrilogyZoneServer::EncodeTrilogyAnim(m, speed);
 	}
 
 	// Velocity hint, computed here rather than at the encode site below so a
@@ -2678,17 +2721,43 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	// the old line and was snapped sideways onto the new one later.  Two
 	// wire units (~2.8°) keeps a chase's tiny re-paths inside the throttle;
 	// the heartbeat's dead-reckoning gate catches what that leaves.
+	//
+	// Bots need a wider margin (2026-12-22).  A bot following its player is
+	// handed a new MoveTo every 2 units the player moves (formation re-place)
+	// and has its speed set every tick (Bot::FollowPace), so the exact tests
+	// counted almost every tick as a transition: 72 bots behind a running
+	// player each went out ~25 times a second, 1,200 rows/s and ~18 KB/s of
+	// the ~24 KB/s the client's net meter showed (eqgame.exe 0x4e0af0's last
+	// number, bytes received per second).  The client walks a spawn along
+	// its heading at its anim speed between rows (0x4a3717), so for a bot
+	// only a start, a stop, a speed change of 25% or more, or a turn of ~10°
+	// (7 wire units) skips the 250 ms cap.  Smaller changes are compared
+	// against the last row SENT (the cache is only written below), so they
+	// add up and go out once they cross the margin or the interval ends.
+	const bool bot_row     = m->IsBot();
+	const int  turn_margin = bot_row ? 7 : 2;
 	auto cache_it = m_movement_anim_cache.find(static_cast<uint16_t>(spawn_id));
 	auto heading_turned = [&](int8_t prev) {
 		int d = static_cast<int>(static_cast<uint8_t>(upd.heading)) -
 		        static_cast<int>(static_cast<uint8_t>(prev));
 		if (d >  128) d -= 256;
 		if (d < -128) d += 256;
-		return std::abs(d) >= 2;
+		return std::abs(d) >= turn_margin;
+	};
+	auto anim_changed = [&](int8_t prev) {
+		if (!bot_row) {
+			return prev != upd.anim_type;
+		}
+		const int a = prev;
+		const int b = upd.anim_type;
+		if ((a == 0) != (b == 0) || (a < 0) != (b < 0)) {
+			return true; // started, stopped or reversed
+		}
+		return std::abs(b - a) * 4 >= std::max(std::abs(a), std::abs(b));
 	};
 	const bool state_changed =
 		(cache_it == m_movement_anim_cache.end()) ||
-		(cache_it->second.anim != upd.anim_type) ||
+		anim_changed(cache_it->second.anim) ||
 		(cache_it->second.dx   != rel_dx) ||
 		(cache_it->second.dy   != rel_dy) ||
 		(cache_it->second.dz   != rel_dz) ||
@@ -4034,9 +4103,14 @@ void TrilogyClient::HandleOutgoingSpawnAppearance(const EQApplicationPacket* app
 //   - 21-255: undefined.  Fall through to the out-of-range rule below.
 static uint32_t ChatTypeToTrilogyMsgType(uint32_t chat_type)
 {
+	// Chat::SpellFailure (289) passes through: it is 0x121, user colour 33, the
+	// type the client prints its own spell failures in ("Your spell fizzles!",
+	// "You miss a note, bringing your song to a close!" at 0x41f0e7, "Your
+	// casting is interrupted!", "You must be standing to cast a spell").  It
+	// used to go out as raw palette red 13, which ignores the player's
+	// [TextColors] User_34 and is not what the client does.
 	switch (chat_type) {
 		case 334: return 15;  // Chat::Experience  → YELLOW (palette 15, server-side choice)
-		case 289: return 13;  // Chat::SpellFailure → RED
 		// Chat::PetResponse (337) is a modern-only channel: v29c has no pet
 		// user colour, and a pet answering an order is simply a mob talking.
 		// Render it as NPC speech, which is also what the client itself does
@@ -4472,6 +4546,13 @@ void TrilogyClient::HandleOutgoingFormattedMessage(const EQApplicationPacket* ap
 
 	const auto* fm = reinterpret_cast<const FormattedMessage_Struct*>(app->pBuffer);
 
+	// Nobody else's fizzle or missed note.  The client rolls its own fizzle
+	// (0x41f0e7), prints it to its player in 0x121 and returns before anything
+	// is sent, so in 2001 no one ever saw another caster fizzle or miss a note.
+	// Mob::DoCastSpell's SPELL_FIZZLE_OTHER / MISSED_NOTE_OTHER is later-era
+	// text: every bot's fizzle and missed note came out red here (2026-12-22).
+	if (IsTrilogyFizzleOtherString(fm->string_id)) return;
+
 	const char* base      = fm->message;
 	uint32_t    remaining = app->size - static_cast<uint32_t>(sizeof(FormattedMessage_Struct));
 	if (remaining < 2) return;
@@ -4637,8 +4718,8 @@ void TrilogyClient::HandleOutgoingFormattedMessage(const EQApplicationPacket* ap
 
 		// Honor the modern Chat::* channel the server picked (fm->type) instead
 		// of hardcoding white.  ChatTypeToTrilogyMsgType handles the special
-		// modern-only types we care about (Chat::Experience → YELLOW,
-		// Chat::SpellFailure → RED) and passes the v29c user colors through.
+		// modern-only types we care about (Chat::Experience → YELLOW) and
+		// passes the v29c user colors through (Chat::SpellFailure is one).
 		uint32_t out_color = ChatTypeToTrilogyMsgType(fm->type);
 
 		// A mob talking is a mob talking.  GENERIC_STRINGID_SAY (554) is

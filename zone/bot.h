@@ -296,8 +296,14 @@ public:
 	bool GetAttackFlag() const { return m_attack_flag; }
 	void SetAttackFlag(bool flag = true) { m_attack_flag = flag; }
 	// ^attack: go for this mob, after the tank's lead unless `now`.
-	void SetAttackOrder(uint16 mob_id, bool now) { m_attack_order_id = mob_id; m_attack_order_now = now; }
-	void ClearAttackOrder() { m_attack_order_id = 0; m_attack_order_now = false; }
+	void SetAttackOrder(uint16 mob_id, bool now) {
+		if (m_attack_order_id != mob_id) { // a repeat of the same order keeps its clock
+			m_attack_order_ms  = Timer::GetCurrentTime();
+			m_attack_order_why = nullptr;
+		}
+		m_attack_order_id = mob_id; m_attack_order_now = now;
+	}
+	void ClearAttackOrder() { m_attack_order_id = 0; m_attack_order_now = false; m_attack_order_why = nullptr; }
 	bool GetAttackingFlag() const { return m_attacking_flag; }
 	bool GetPullFlag() const { return m_pull_flag; }
 	void SetPullFlag(bool flag = true) { m_pull_flag = flag; }
@@ -357,6 +363,10 @@ public:
 	int32	LevelRegen();
 	int64	CalcHPRegen();
 	int64	CalcManaRegen();
+	// Net mana per 6 s tick, smoothed: regen less what went out (^ready)
+	void	NoteManaTrend();
+	bool	HasManaTrend() const { return m_mana_trend_ticks >= 3; }
+	float	ManaTrendPerTick() const { return m_mana_trend; }
 	uint32	CalcCurrentWeight();
 	int		GroupLeadershipAAHealthEnhancement();
 	int		GroupLeadershipAAManaEnhancement();
@@ -942,6 +952,7 @@ public:
 	bool IsBeingChasedByAdds(const Mob* ignore_target) const;
 	void ForgetOwnerTaggedOnly(NPC* npc); // feigned: the owner our tag put on its list goes too
 	void FDPullReset(Client* bot_owner);
+	void FDPullHandOver(Client* bot_owner, Mob* pull_target); // pull over, the camp's fight: keep its aggro
 	// Two monks on one pull (DispatchPulls, raids): one tags, the other is
 	// free -- it waits off the pack and, once the first lies feigned, tags
 	// whichever of the pack is closest to it. Then they swap.
@@ -1053,6 +1064,10 @@ public:
 	// Wipe recovery (phase 24): the owner alive, its corpse here: summon it
 	// over (necro / SK), then resurrect it for the experience
 	bool TryOwnerCorpseCare(Client* owner);
+	void StartCorpseSummon(Corpse* corpse, uint16 spell_id, Client* to);
+	// ^summoncorpse: a summoner of the player's (spawned bots in sbl) brings
+	// to's corpse, the bot answering for itself
+	static void CommandSummonCorpse(Client* owner, const std::list<Bot*>& sbl, Client* to);
 
 	// Raid mana (phase 26): no nukes on a raid target for healers, nor for
 	// casters under a reserve
@@ -1167,10 +1182,15 @@ public:
 	bool TacticsSafeToSit();
 	bool TacticsChainEmergency();
 	bool TacticsCannibalize();
+	void TacticsLichCheck();
 	// - body language: a loose formation behind the player instead of a
 	//   clump on top of them, glances and look-arounds when idle, facing
 	//   whoever talks to us, a wave / cheer / bow when it fits
 	bool TacticsFormationSlot(const Mob* leader, glm::vec3& out);
+	// MoveToCommand: a following bot near its slot moves at its leader's pace.
+	int FollowPace(int speed) const {
+		return m_follow_pace > 0 && Timer::GetCurrentTime() - m_follow_pace_ms < 500 ? std::min(speed, m_follow_pace) : speed;
+	}
 	bool TacticsIdleFidget(Mob* leader);
 	void TacticsSpokenTo(Client* who, const char* message);
 	void TacticsQueueGesture(uint8 anim, uint32 delay_ms, uint16 face_id);
@@ -1252,9 +1272,12 @@ private:
 	bool m_attack_flag;
 	uint16 m_attack_order_id  = 0;     // ^attack: the mob ordered, until we are sent in
 	bool   m_attack_order_now = false; // ...^attack now: no waiting for the tank
+	uint32 m_attack_order_ms  = 0;     // ...given then (the log: how long it was held)
+	const char* m_attack_order_why = nullptr; // ...the hold last logged (once per reason)
 	uint16 m_lead_mob_id  = 0;         // TacticsHoldForTank: the mob we hold for...
 	uint32 m_lead_from_ms = 0;         // ...since then...
 	uint32 m_lead_seen_ms = 0;         // ...and last asked about
+	const char* m_lead_why = "";       // ...why it held last (the ^attack log)
 	bool m_attacking_flag;
 	bool m_pull_flag;
 	bool m_pulling_flag;
@@ -1331,6 +1354,12 @@ private:
 	uint16    m_heal_urgent_id       = 0;   // set by TacticsHeal around one AICastSpell
 	uint32    m_corpse_summon_done_ms = 0;  // summoning the owner's corpse: done then
 	uint16    m_corpse_summon_id     = 0;
+	glm::vec3 m_owner_still_at       = glm::vec3(0.0f); // TryOwnerCorpseCare: where the owner last stopped...
+	uint32    m_owner_still_from_ms  = 0;                // ...since then
+	int64     m_mana_trend_last      = 0;                // NoteManaTrend: mana at the last tick...
+	float     m_mana_trend           = 0.0f;             // ...its smoothed change per tick...
+	uint8     m_mana_trend_ticks     = 0;                // ...over this many ticks
+	uint16    m_corpse_summon_to_id  = 0;  // ...to this client (0: the owner)
 	uint16    m_owner_rez_corpse_id  = 0;   // the corpse the offers below are for
 	uint8     m_owner_rez_tries      = 0;
 	uint32    m_bard_song_ms         = 0;
@@ -1346,6 +1375,12 @@ private:
 	uint32    m_formation_rank       = 0;   // our place in the rows, and how many there are
 	uint32    m_formation_count      = 0;
 	bool      m_formation_ok         = false;
+	glm::vec3 m_formation_track      = glm::vec3(0.0f); // where the leader was when the facing was last taken...
+	float     m_formation_facing     = 0.0f;            // ...and the way the formation faces: its direction of travel
+	uint32    m_formation_track_ms   = 0;               // ...when the leader was there...
+	float     m_leader_ups           = 0.0f;            // ...and how fast it went since (units a second)
+	int       m_follow_pace          = 0;               // a following bot's speed cap, to keep pace with its leader...
+	uint32    m_follow_pace_ms       = 0;               // ...set this recently (it lapses on its own)
 	uint32    m_fidget_ms            = 0;   // next idle glance
 	uint32    m_worth_log_ms         = 0;   // TacticsNotWorthIt logs at most this often
 	uint32    m_feign_spell_ms       = 0;   // a feign spell of ours lands then (necro / SK)...

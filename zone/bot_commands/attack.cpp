@@ -41,6 +41,27 @@ void bot_command_attack(Client *c, const Seperator *sep)
 		return;
 	}
 
+	// Ordered at a mob one of ours is still pulling: the pull is over, it is the
+	// camp's fight now. Until then it was "incoming" and the raid never took it
+	// up: eleven ^attack orders on the guardian wurm, 33 s with only the tank on
+	// it while the monk's ^fdpull still held it 64 out (Temple of Veeshan
+	// 2026-12-22). The puller keeps its aggro, the tank takes it from there.
+	{
+		std::list<Bot*> mine;
+		MyBots::PopulateSBL_BySpawnedBots(c, mine);
+		const uint16 id = target_mob->GetID();
+		for (Bot* b : mine) {
+			if (b->IsFDPulling() && b->GetFDPullTargetID() == id) {
+				LogInfo("[BotTactics] [{}] ^attack on [{}]: the feign pull is over", b->GetCleanName(), target_mob->GetCleanName());
+				b->FDPullHandOver(c, target_mob);
+			}
+			else if ((b->GetPullingFlag() || b->GetReturningFlag()) && ((b->GetTarget() && b->GetTarget()->GetID() == id) || b->GetBringingInID() == id)) {
+				LogInfo("[BotTactics] [{}] ^attack on [{}]: the pull is over", b->GetCleanName(), target_mob->GetCleanName());
+				b->SetOwnerTarget(c, target_mob);
+			}
+		}
+	}
+
 	size_t attacker_count = 0;
 	Bot *first_attacker = nullptr;
 	sbl.remove(nullptr);

@@ -388,6 +388,19 @@ private:
 		std::unordered_set<uint16_t> known_spawns;
 		uint64_t                     last_ghost_reconcile_ms = 0;
 
+		// [Trilogy bot-move] trace: per nearby bot, what its rows did on
+		// this client over the last few seconds (TraceBotRow).
+		struct BotMoveTrace {
+			uint32_t rows     = 0;  // rows sent
+			uint32_t stands   = 0;  // rows that switched it to standing...
+			uint32_t starts   = 0;  // ...and back to moving
+			float    snap_sum = 0;  // how far each row moved it from where the client drew it
+			float    snap_max = 0;
+			float    side_sum = 0;  // ...of that, sideways to the way it was walking
+		};
+		std::unordered_map<uint16_t, BotMoveTrace> bot_move_trace;
+		uint64_t                                   bot_move_trace_ms = 0;
+
 		// Per-spawn rate limiter for the position-stale diagnostic
 		// (see SendMobHeartbeat tail).  A mob that stays desynced for minutes
 		// would otherwise emit a LogInfo every 2 s per ghost-reconcile pass;
@@ -527,6 +540,16 @@ private:
 		uint64_t    bw_window_start_ms = 0;
 		uint64_t    bw_bytes_sent      = 0;
 		uint32_t    bw_packets_sent    = 0;
+		// The same window by opcode (NoteBwSent): bytes and datagrams, so the
+		// BW line names what fills it.  Key 0 is the bare ack (SendAck) and
+		// the close; resends count under their own opcode and in bw_resend_*.
+		struct BwOp {
+			uint64_t bytes   = 0;
+			uint32_t packets = 0;
+		};
+		std::unordered_map<uint16_t, BwOp> bw_by_op;
+		uint64_t    bw_resend_bytes    = 0;
+		uint32_t    bw_resend_packets  = 0;
 
 		// TimeOfDay re-sync — F220 sent every 180s (1 EQ hour) matching world server broadcast
 		uint64_t    last_time_of_day_ms = 0;
@@ -732,6 +755,12 @@ private:
 		};
 		std::map<uint16_t, FragGroup> frag_groups;
 	};
+
+	// Records a bot's row against the previous one sent to this session (the
+	// last_broadcast entry, before it is overwritten); logs per 5 s.
+	static void    TraceBotRow(Session& s, const void* spawn_position_update, uint64_t now_ms);
+	// BWDiag: one datagram of `bytes` sent to s, under `opcode` (0 = ack/close).
+	static void    NoteBwSent(Session& s, uint16_t opcode, size_t bytes, bool resend = false);
 
 	void OnDatagram(const std::string& addr, int port, Session& s,
 	                const uint8_t* buf, int len);
@@ -1154,6 +1183,7 @@ private:
 
 	// True if s.trilogy_client is still the Client entity_list holds; otherwise
 	// forgets the pointer (the engine destroyed it) and returns false.
+	uint16_t ClientEntityKey(const Session& s); // the id entity_list holds its Client under (0 after a death: not GetID)
 	bool ClientStillLive(Session& s);
 
 	static uint64_t SessionKey(const std::string& addr, int port);
