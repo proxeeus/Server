@@ -4,6 +4,7 @@
 #include "zone.h"
 #include "position.h"
 #include "water_map.h"
+#include "bot.h"
 #include "../common/eq_packet_structs.h"
 #include "../common/misc_functions.h"
 #include "../common/data_verification.h"
@@ -154,6 +155,9 @@ public:
 		}
 		else {
 			current_speed = mob->GetWalkspeed();
+		}
+		if (mob->IsBot() && !mob->IsFeared()) {
+			current_speed = mob->CastToBot()->FollowPace(current_speed); // Bot::TryNonCombatMovementChecks: keeping pace with its leader
 		}
 
 		if (!m_started) {

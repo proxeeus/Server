@@ -13,30 +13,19 @@ void bot_command_summon_corpse(Client *c, const Seperator *sep)
 		return;
 	}
 
-	Bot* my_bot = nullptr;
 	std::list<Bot*> sbl;
 	MyBots::PopulateSBL_BySpawnedBots(c, sbl);
 
-	bool cast_success = false;
-
-
-	auto target_mob = ActionableTarget::AsSingle_ByPlayer(c);
+	// Whose corpse: the targeted player, else your own (a targeted corpse or
+	// bot means you).
+	Client* target_mob = ActionableTarget::AsSingle_ByPlayer(c);
 	if (!target_mob)
-		return;
+		target_mob = c;
 
-	my_bot = ActionableBots::AsSpawned_ByMinLevelAndClass(c, sbl, 39, Class::Necromancer);
-	if (!my_bot)
-	{
-		my_bot = ActionableBots::AsSpawned_ByMinLevelAndClass(c, sbl, 51, Class::ShadowKnight);
-	}
-	if (!my_bot)
-	{
-		c->Message(Chat::Red, "No currently spawned bots are available to summon your corpse.");
-		return;
-	}
-
-	cast_success = helper_cast_standard_spell(my_bot, target_mob, 3);
-
-
-	helper_no_available_bots(c, my_bot);
+	// Not spell 3 cast at the target: Summon Corpse is self-targeted, and its
+	// effect then ran on the bot, read the bot's target as a Client and told
+	// the bot "corpse not found". 139 tries in the Temple of Veeshan brought
+	// nothing (2026-12-22). The bots' own summon does the move instead, by
+	// any summoner of yours, cutting a buff short if it has to.
+	Bot::CommandSummonCorpse(c, sbl, target_mob);
 }
