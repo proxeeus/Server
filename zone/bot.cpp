@@ -2488,6 +2488,11 @@ void Bot::AI_Process()
 		return;
 	}
 
+	// ...or, with several of our group hurt by an area spell, a group heal
+	if (TacticsGroupHeal()) {
+		return;
+	}
+
 // MOVE-TO-CAST (a cast was skipped for range last cycle: go get in range)
 
 	if (TryMoveToCast(leash_owner, leash_distance)) {
@@ -3491,7 +3496,7 @@ void Bot::CheckCombatRange(Mob* tar, float tar_distance, bool& atCombatRange, co
 
 	CalcMeleeDistances(tar, p_item, s_item, behind_mob, backstab_weapon, melee_distance_max, melee_distance);
 
-	float caster_distance_max = GetBotCasterMaxRange(melee_distance_max);
+	float caster_distance_max = GetBotCasterMaxRange(melee_distance_max, tar);
 
 	bool atArcheryRange = IsArcheryRange(tar);
 
@@ -11697,7 +11702,7 @@ void Bot::SendSpellAnim(uint16 target_id, uint16 spell_id)
 	entity_list.QueueCloseClients(this, &app, false, RuleI(Range, SpellParticles));
 }
 
-float Bot::GetBotCasterMaxRange(float melee_distance_max) {// Calculate caster distances
+float Bot::GetBotCasterMaxRange(float melee_distance_max, Mob* tar) {// Calculate caster distances
 	float caster_distance_max = 0.0f;
 	float caster_distance_min = 0.0f;
 	float caster_distance = 0.0f;
@@ -11716,6 +11721,13 @@ float Bot::GetBotCasterMaxRange(float melee_distance_max) {// Calculate caster d
 		if (caster_distance_max <= caster_distance_min) {
 			caster_distance_max = caster_distance_min * 1.25f;
 		}
+	}
+
+	// A mob that spells only reach from its melee range (bot_tactics.cpp): inside
+	// it. The line above put every caster at 67 from a dragon whose range is 60.
+	// Over ^casterrange too: from further out nothing lands.
+	if (const float belly = caster_distance_max > 0.0f ? TacticsBellyReach(tar) : 0.0f; belly > 0.0f) {
+		caster_distance_max = std::min(caster_distance_max, belly * belly);
 	}
 	return caster_distance_max;
 }

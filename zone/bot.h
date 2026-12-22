@@ -605,7 +605,7 @@ public:
 	uint8 GetBotStance() { return _botStance; }
 	uint8 GetChanceToCastBySpellType(uint32 spellType);
 	bool GetBotEnforceSpellSetting() { return m_enforce_spell_settings; }
-	float GetBotCasterMaxRange(float melee_distance_max);
+	float GetBotCasterMaxRange(float melee_distance_max, Mob* tar = nullptr); // squared; `tar`: closer for a mob spells only reach up close
 	bool IsGroupHealer() const { return m_CastingRoles.GroupHealer; }
 	bool IsGroupSlower() const { return m_CastingRoles.GroupSlower; }
 	bool IsGroupNuker() const { return m_CastingRoles.GroupNuker; }
@@ -1026,6 +1026,8 @@ public:
 	bool TacticsReservesCasting() const;   // in a running CH chain: no other casts
 	bool TacticsChainCheck();              // our turn in the chain: cast it
 	float TacticsHealerStandoff() const;   // a raid healer's distance from the mob; 0 = the class's own
+	float TacticsBellyReach(Mob* tar) const; // spells only land on `tar` from this close; 0 = from anywhere
+	bool TacticsSpellTooFar(uint16 spell_id, Mob* tar); // ...and we are further: it would be resisted
 	bool TacticsNoPetNow();                // a raid's area rampager is up: no new pet until it is over
 	bool TacticsRaidHealerBuffOk(uint16 spell_id, Mob* tar) const; // a raid healer's mana for this buff
 	bool TacticsHeal();                    // healer triage over the whole unit
@@ -1184,6 +1186,7 @@ public:
 	bool TacticsPickHeal(Mob* tar, BotSpell& out);
 	bool TacticsSafeToSit();
 	bool TacticsChainEmergency();
+	bool TacticsGroupHeal();
 	bool TacticsCannibalize();
 	void TacticsLichCheck();
 	// - body language: a loose formation behind the player instead of a
@@ -1350,6 +1353,8 @@ private:
 	bool      m_aggro_backoff        = false; // holding damage until the tank's lead is back
 	uint32    m_situational_check_ms = 0;
 	uint16    m_no_pet_logged_id     = 0;     // TacticsNoPetNow said so for this mob
+	uint16    m_too_far_logged_id    = 0;     // TacticsSpellTooFar said so for this mob
+	uint32    m_group_heal_check_ms  = 0;
 	bool      m_rest_buffs_done      = false; // raid healer: this rest's buff mana is spent (RefreshTactics)
 	uint32    m_era_sit_start_ms     = 0;     // when the current sit began (era regen's 60 s bonus)
 	bool      m_era_was_sitting      = false;
