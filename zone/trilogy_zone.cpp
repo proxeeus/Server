@@ -1285,6 +1285,21 @@ int8_t TrilogyZoneServer::EncodeTrilogyAnim(Mob* m, int eqemu_anim)
 		if (b > 127) b = 127;
 		return static_cast<int8_t>(b);
 	}
+	// 2026-12-21: bots, PlayerBots and the non-v29c fallback (spawn type 0)
+	// the same way. Type 0 is read signed and keeps full friction (0x4a3717,
+	// 0x4e12be): 4.267 u/s per unit, so the old ×12 run byte (a bot at 46 ->
+	// 13) drew a following bot at ~55 u/s against the server's ~27. Every row
+	// pulled it back, and on a path that keeps turning toward its owner that
+	// was the zigzag. A v29c player running reports 6 itself ([Trilogy/delta
+	// IN] anim=6 in ~4000 samples); a bot now sends 6 too.
+	{
+		const float server_ups = static_cast<float>(abs_anim) * 0.58f;
+		long b = std::lround(server_ups / ClientDeadReckonSpeed(1, /*npc_wire_type=*/false));
+		if (b < 1)   b = 1;
+		if (b > 127) b = 127;
+		return static_cast<int8_t>(eqemu_anim < 0 ? -b : b);
+	}
+
 	const int walk     = m->GetWalkspeed();
 	const bool is_walk = (walk > 0 && abs_anim <= walk + 1);
 
@@ -1412,12 +1427,82 @@ void TrilogyZoneServer::PredictClientPosition(int16_t x_pos, int16_t y_pos,
 	out_y += std::cos(h) * dist;
 }
 
+// ============================================================
+// NoteBwSent — BWDiag accounting for one datagram, by opcode.
+//
+// The client's net meter (eqgame.exe 0x4e0af0, top left) prints, last, the
+// bytes per second it receives: 0x4ef550 adds each datagram's length + 0x1c
+// (the IP and UDP headers) to the connection's +0xfc and 0x4f0290 turns that
+// into a per-second rate at +0x108.  The BW line gives the same figure as
+// meter~= and names the opcodes that make it up (Temple of Veeshan
+// 2026-12-22: ~36000 B/s with 72 bots, and the totals alone could not say
+// from what).
+// ============================================================
+void TrilogyZoneServer::NoteBwSent(Session& s, uint16_t opcode, size_t bytes, bool resend)
+{
+	s.bw_bytes_sent   += static_cast<uint64_t>(bytes);
+	s.bw_packets_sent += 1;
+
+	auto& op = s.bw_by_op[opcode];
+	op.bytes   += static_cast<uint64_t>(bytes);
+	op.packets += 1;
+
+	if (resend) {
+		s.bw_resend_bytes   += static_cast<uint64_t>(bytes);
+		s.bw_resend_packets += 1;
+	}
+}
+
+void TrilogyZoneServer::TraceBotRow(Session& s, const void* spawn_position_update, uint64_t now_ms)
+{
+	const auto* upd = static_cast<const Trilogy::structs::SpawnPositionUpdate_Struct*>(spawn_position_update);
+	const uint16_t id = static_cast<uint16_t>(upd->spawn_id);
+	Mob* m = entity_list.GetMob(id);
+	if (!m || !m->IsBot()) return;
+	const float dx = m->GetX() - s.pos_x, dy = m->GetY() - s.pos_y;
+	if (dx * dx + dy * dy > 80.0f * 80.0f) return;
+
+	auto& t = s.bot_move_trace[id];
+	++t.rows;
+	const auto lb = s.last_broadcast.find(id);
+	if (lb != s.last_broadcast.end() && lb->second.sent_ms) {
+		const auto& o = lb->second;
+		if (o.anim_type != 0 && upd->anim_type == 0) ++t.stands;
+		if (o.anim_type == 0 && upd->anim_type != 0) ++t.starts;
+		float px, py;
+		PredictClientPosition(o.x_pos, o.y_pos, o.heading, o.anim_type, /*npc_wire_type=*/false, o.sent_ms, now_ms, px, py);
+		const float ex = static_cast<float>(upd->x_pos) - px, ey = static_cast<float>(upd->y_pos) - py;
+		const float snap = std::sqrt(ex * ex + ey * ey);
+		const float h    = static_cast<float>(static_cast<uint8_t>(o.heading)) * 2.0f * (2.0f * 3.14159265f / 512.0f);
+		const float side = std::fabs(ex * std::cos(h) - ey * std::sin(h)); // across (sin h, cos h)
+		t.snap_sum += snap;
+		t.snap_max  = std::max(t.snap_max, snap);
+		t.side_sum += side;
+	}
+
+	if (now_ms - s.bot_move_trace_ms < 5000) return;
+	s.bot_move_trace_ms = now_ms;
+	for (const auto& [bid, b] : s.bot_move_trace) {
+		Mob* bm = entity_list.GetMob(bid);
+		if (!bm || b.rows < 2) continue;
+		LogInfo(
+			"[Trilogy bot-move] char=[{}] bot=[{}] rows={} stands={} starts={} snap_avg={:.1f} snap_max={:.1f} side_avg={:.1f}",
+			s.char_name, bm->GetCleanName(), b.rows, b.stands, b.starts,
+			b.snap_sum / b.rows, b.snap_max, b.side_sum / b.rows
+		);
+	}
+	s.bot_move_trace.clear();
+}
+
 void TrilogyZoneServer::NoteMobUpdateSent(uint64_t session_key, const void* spawn_position_update)
 {
 	auto it = m_sessions.find(session_key);
 	if (it == m_sessions.end() || !spawn_position_update) return;
 	const auto* upd =
 		static_cast<const Trilogy::structs::SpawnPositionUpdate_Struct*>(spawn_position_update);
+	TraceBotRow(it->second, upd, static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count()));
 	auto& lb = it->second.last_broadcast[static_cast<uint16_t>(upd->spawn_id)];
 	lb.x_pos         = upd->x_pos;
 	lb.y_pos         = upd->y_pos;
@@ -1948,6 +2033,31 @@ bool TrilogyZoneServer::ClientStillLive(Session& s)
 	return false;
 }
 
+// ============================================================
+// ClientEntityKey — the id entity_list holds this session's Client under.
+//
+// Not always GetID(): Client::Death gives the corpse the player's id and sets
+// the client's own to 0 (attack.cpp, AddCorpse then SetID(0)), while mob_list
+// and client_list still hold the client under the old one.  RemoveMob(GetID())
+// was then RemoveMob(0), which removes nothing: the dead body stayed in the zone
+// under its corpse's id until its dead_timer dropped it ~27 s later, and in that
+// window GetMob(id) answered with the body, not the corpse.  A bot's corpse
+// summon then went out as the body's move and the player never saw the corpse
+// arrive (Temple of Veeshan 2026-12-22, corpse 326, 6 s after zone-in).
+// ============================================================
+uint16_t TrilogyZoneServer::ClientEntityKey(const Session& s)
+{
+	if (!s.trilogy_client) return 0;
+	const uint16_t id = static_cast<uint16_t>(s.trilogy_client->GetID());
+	if (s.eqemu_entity_id != 0 && s.eqemu_entity_id != id &&
+	    entity_list.GetClientByID(s.eqemu_entity_id) == static_cast<Client*>(s.trilogy_client)) {
+		LogInfo("[TrilogyZone] [{}] is held under id [{}], its own is [{}] (died: the corpse has it)",
+		        s.char_name, s.eqemu_entity_id, id);
+		return s.eqemu_entity_id;
+	}
+	return id;
+}
+
 void TrilogyZoneServer::RemoveSession(uint64_t key)
 {
 	auto it = m_sessions.find(key);
@@ -1965,7 +2075,7 @@ void TrilogyZoneServer::RemoveSession(uint64_t key)
 		if (Raid* raid = entity_list.GetRaidByClient(s.trilogy_client)) {
 			raid->MemberZoned(s.trilogy_client);
 		}
-		uint16 id = s.trilogy_client->GetID();
+		uint16 id = ClientEntityKey(s);
 		s.trilogy_client  = nullptr;
 		s.eqemu_entity_id = 0;
 		entity_list.RemoveMob(id); // removes from client_list + mob_list, calls safe_delete (~Client decrements numclients)
@@ -2368,7 +2478,7 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 				if (Raid* raid = entity_list.GetRaidByClient(existing.trilogy_client)) {
 					raid->MemberZoned(existing.trilogy_client);
 				}
-				uint16 id = existing.trilogy_client->GetID();
+				uint16 id = ClientEntityKey(existing);
 				existing.trilogy_client  = nullptr;
 				existing.eqemu_entity_id = 0;
 				entity_list.RemoveMob(id); // removes from client_list + mob_list, calls safe_delete (~Client decrements numclients)
@@ -14726,10 +14836,10 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		// Bots are player-like (NPC=0 nameplate). Match the player baseline.
 		sp.walkspeed = kTrilogyPlayerWalkSpeed;
 		sp.runspeed  = kTrilogyPlayerRunSpeed;
-		sp.heading   = static_cast<int8_t>(static_cast<uint8_t>(bot->GetHeading() / 2.0f));
-		sp.y_pos     = static_cast<int16_t>(bot->GetY());
-		sp.x_pos     = static_cast<int16_t>(bot->GetX());
-		sp.z_pos     = static_cast<int16_t>(bot->GetZ() * 10.0f);
+		sp.heading   = ToWireHeading(bot->GetHeading());
+		sp.y_pos     = ToWireCoord(bot->GetY());
+		sp.x_pos     = ToWireCoord(bot->GetX());
+		sp.z_pos     = ToWireCoord(bot->GetZ() * 10.0f);
 		sp.spawn_id  = static_cast<int16_t>(bot->GetID());
 		sp.body_type = static_cast<int16_t>(bot->GetBodyType());
 		sp.pet_owner_id = WireOwnerIdForSession(s, bot->GetOwnerID());
@@ -15454,13 +15564,35 @@ void TrilogyZoneServer::Tick()
 			double   secs      = static_cast<double>(elapsed_ms) / 1000.0;
 			double   kbps      = (secs > 0.0) ? (static_cast<double>(s.bw_bytes_sent) / 1024.0) / secs : 0.0;
 			double   pps       = (secs > 0.0) ? (static_cast<double>(s.bw_packets_sent)) / secs : 0.0;
-			LogInfo("[TrilogyDiag] BW char='{}' window={:.1f}s tx_bytes={} tx_packets={} kbps={:.2f} pps={:.1f}{}",
+			// meter~= is what the client's net meter shows last (NoteBwSent):
+			// wire bytes plus 28 per datagram, per second.
+			const double meter = (secs > 0.0)
+			                   ? static_cast<double>(s.bw_bytes_sent + 28ull * s.bw_packets_sent) / secs
+			                   : 0.0;
+
+			// The six opcodes with the most bytes, as opcode=bytes/datagrams.
+			std::vector<std::pair<uint16_t, Session::BwOp>> ops(s.bw_by_op.begin(), s.bw_by_op.end());
+			std::sort(ops.begin(), ops.end(), [](const auto& a, const auto& b) {
+				return a.second.bytes > b.second.bytes;
+			});
+			std::string by_op;
+			for (size_t i = 0; i < ops.size() && i < 6; ++i) {
+				by_op += fmt::format("{}{}={}/{}", i ? " " : "",
+				                     ops[i].first ? fmt::format("{:04X}", ops[i].first) : std::string("ack"),
+				                     ops[i].second.bytes, ops[i].second.packets);
+			}
+
+			LogInfo("[TrilogyDiag] BW char='{}' window={:.1f}s tx_bytes={} tx_packets={} kbps={:.2f} pps={:.1f} meter~={:.0f} by_op=[{}] resend={}/{}{}",
 			        s.char_name, secs,
-			        s.bw_bytes_sent, s.bw_packets_sent, kbps, pps,
+			        s.bw_bytes_sent, s.bw_packets_sent, kbps, pps, meter, by_op,
+			        s.bw_resend_bytes, s.bw_resend_packets,
 			        s.trilogy_client ? s.trilogy_client->TakeCombatStats() : std::string());
 			s.bw_window_start_ms = now_ms;
 			s.bw_bytes_sent      = 0;
 			s.bw_packets_sent    = 0;
+			s.bw_by_op.clear();
+			s.bw_resend_bytes    = 0;
+			s.bw_resend_packets  = 0;
 		}
 
 		// Camp completion is now driven by the client via ZN_OP_DeleteSpawn
@@ -15720,8 +15852,7 @@ void TrilogyZoneServer::Tick()
 				          reinterpret_cast<const char*>(pending.wire_bytes.data()),
 				          pending.wire_bytes.size());
 
-				s.bw_bytes_sent   += static_cast<uint64_t>(pending.wire_bytes.size());
-				s.bw_packets_sent += 1;
+				NoteBwSent(s, pending.opcode, pending.wire_bytes.size(), true);
 				++retries_this_tick;
 
 				pending.last_send_ms = now_ms;
@@ -16214,6 +16345,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		            || (last.delta_heading != upd->delta_heading)
 		            || (last.delta_bits    != upd_delta_bits);
 		if (!stale && !changed) return false;
+		TraceBotRow(s, upd, now_ms);
 		last.x_pos     = upd->x_pos;
 		last.y_pos     = upd->y_pos;
 		last.z_pos     = upd->z_pos;
@@ -16675,10 +16807,14 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		memset(upd, 0, sizeof(*upd));
 
 		upd->spawn_id = static_cast<int16_t>(bot->GetID());
-		upd->heading  = static_cast<int8_t>(static_cast<uint8_t>(bot->GetHeading() / 2.0f));
-		upd->y_pos    = static_cast<int16_t>(bot->GetY());
-		upd->x_pos    = static_cast<int16_t>(bot->GetX());
-		upd->z_pos    = static_cast<int16_t>(bot->GetZ() * 10.0f);
+		// Nearest, like the event path (TrilogyClient::HandleClientUpdate).
+		// Truncated here, a moving bot's 1 s refresh put it up to a unit off
+		// the event path's rounded rows, and back on the next one: the
+		// sidestep NPCs walked with before 475038678, on every bot of a raid.
+		upd->heading  = ToWireHeading(bot->GetHeading());
+		upd->y_pos    = ToWireCoord(bot->GetY());
+		upd->x_pos    = ToWireCoord(bot->GetX());
+		upd->z_pos    = ToWireCoord(bot->GetZ() * 10.0f);
 		// delta_heading stays 0 — v29c spin-stun semantics, not a smoothing hint.
 
 		if (bot->IsMoving()) {
@@ -17207,8 +17343,7 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 
 			// BWDiag: accumulate every fragment too — bandwidth-on-the-wire is
 			// what matters, not logical packet count.
-			s.bw_bytes_sent   += static_cast<uint64_t>(o);
-			s.bw_packets_sent += 1;
+			NoteBwSent(s, opcode, static_cast<size_t>(o));
 
 			m_send_fn(addr, port, buf, static_cast<size_t>(o));
 
@@ -17313,8 +17448,7 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 	}
 
 	// BWDiag: accumulate outbound bytes/packets — Tick emits the 5s roll.
-	s.bw_bytes_sent   += static_cast<uint64_t>(o);
-	s.bw_packets_sent += 1;
+	NoteBwSent(s, opcode, static_cast<size_t>(o));
 
 	m_send_fn(addr, port, buf, static_cast<size_t>(o));
 
@@ -17364,8 +17498,7 @@ void TrilogyZoneServer::SendAck(const std::string& addr, int port, Session& s)
 	{ uint32_t crc = htonl(CRC32::Generate(buf, static_cast<uint32_t>(o)));
 	  memcpy(buf + o, &crc, 4); o += 4; }
 
-	s.bw_bytes_sent   += static_cast<uint64_t>(o);
-	s.bw_packets_sent += 1;
+	NoteBwSent(s, 0, static_cast<size_t>(o));
 
 	m_send_fn(addr, port, buf, static_cast<size_t>(o));
 }
@@ -17396,8 +17529,7 @@ void TrilogyZoneServer::SendClose(const std::string& addr, int port, Session& s)
 
 	LogInfo("[TrilogyZone] tx CLOSE SEQ={}", s.gsq - 1);
 
-	s.bw_bytes_sent   += static_cast<uint64_t>(o);
-	s.bw_packets_sent += 1;
+	NoteBwSent(s, 0, static_cast<size_t>(o));
 
 	m_send_fn(addr, port, buf, static_cast<size_t>(o));
 }
@@ -19638,7 +19770,7 @@ void TrilogyZoneServer::HandleZoneChange(const std::string& addr, int port, Sess
 	// The session stays in m_sessions (trilogy_client=nullptr) for the CLOSE
 	// retransmit window.
 	if (s.trilogy_client && s.trilogy_client->IsZoning()) {
-		uint16 id = s.trilogy_client->GetID();
+		uint16 id = ClientEntityKey(s);
 
 		// Nullify the player's slot in any in-zone Group/Raid BEFORE destroying
 		// the Client.  The normal Titanium path leaves the Client object alive

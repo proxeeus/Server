@@ -1177,10 +1177,24 @@ private:
 	//
 	// Also covers the earlier 8021-only `^spells` burst freeze case
 	// (9 messages in <50ms): 120-capacity bucket absorbs it without queueing.
-	static constexpr size_t   kMaxPendingCombat      = 96;   // soft cap, drop oldest — bounded drain latency
-	static constexpr uint32_t kCombatBucketCapacity  = 120;
-	static constexpr double   kCombatBucketRefill    = 60.0; // tokens / second
-	static constexpr uint64_t kMaxCombatQueueAgeMs   = 1500; // stale packets dropped at drain
+	//
+	// 2026-12-21: 60/s was the whole raid's animation budget. A Kael fight
+	// made ~100-110 combat packets a second: 58 went out, ~40 a second were
+	// a bot's swing replaced by its next one before it was ever sent, and the
+	// rest sat up to 1.5 s in the queue -- few swings, late, "slow motion".
+	// The client sets no such limit: its pump (eqgame.exe 0x4c4ee7) hands
+	// every queued packet to the dispatcher (0x496743) each frame, and a swing
+	// (0x209f) restarts the spawn's animation at once (0x48ed3b -> 0x48ed8d).
+	// Unreliable, so the reliable budget above is untouched.
+	// 2026-12-22: no animation is dropped. A swing no longer replaces the one
+	// queued before it (15 were lost that way in a Temple of Veeshan raid);
+	// the budget is ~3x the busiest second measured (145/s) so the queue
+	// drains, and the age and size guards are only a backstop -- any packet
+	// they drop is counted as stale= / capped= on the [TrilogyDiag] BW line.
+	static constexpr size_t   kMaxPendingCombat      = 2000;  // backstop: drop oldest
+	static constexpr uint32_t kCombatBucketCapacity  = 800;
+	static constexpr double   kCombatBucketRefill    = 450.0; // tokens / second
+	static constexpr uint64_t kMaxCombatQueueAgeMs   = 3000;  // backstop: stale packets dropped at drain
 	struct PendingCombatPacket {
 		uint16_t              opcode;
 		std::vector<uint8_t>  payload;
@@ -1245,5 +1259,10 @@ private:
 	// close check.  IDs are EQEmu-internal entity_ids (not Trilogy wire IDs).
 	bool IsCombatEventCloseToObserver(uint16_t source_id, uint16_t target_id) const;
 
-	static constexpr float kCombatVisibilityRadiusSq = 100.0f * 100.0f;
+	// 2026-12-21: 300, was 100. Watching Wuoshi from 170 away, the player saw
+	// Dragon Roar land on the 5 bots within 100 of them out of the whole raid,
+	// and none of the melee around the dragon. 2026-12-22: 600, the radius
+	// positions go out to (HandleClientUpdate's cull): every spawn the client
+	// is shown moving, it is shown fighting.
+	static constexpr float kCombatVisibilityRadiusSq = 600.0f * 600.0f;
 };
