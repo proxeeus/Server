@@ -64,6 +64,18 @@ constexpr TwoForms kTwoForms[] = {
 	{85208, 85211, 85153}, // Vorash, then Xenevorash (monk)
 };
 
+// Near enough to its boss to be in the fight: chain clerics stand well back, and
+// fear scatters everybody.
+constexpr float kFightRange = 300.0f;
+
+// The hate list alone is not enough. A healer gets on it only by a heal that
+// lands, and then half the time (EntityList::AddHealAggro): the cleric Aaar stood
+// by for the 18 seconds the dragon lasted, and got nothing (2026-12-23).
+bool InFightWith(NPC* npc, Bot* bot)
+{
+	return npc->CheckAggro(bot) || DistanceSquared(npc->GetPosition(), bot->GetPosition()) <= kFightRange * kFightRange;
+}
+
 const TwoForms* FormsOf(uint32 npc_type_id)
 {
 	for (const auto& f : kTwoForms) {
@@ -1569,7 +1581,7 @@ void BotEpics::OnBotDeath(Bot* bot)
 	for (const auto& e : entity_list.GetNPCList()) {
 		NPC*       npc = e.second;
 		const bool its = npc && (npc->GetNPCTypeID() == contract.boss_npc_id || (forms && npc->GetNPCTypeID() == forms->first));
-		if (its && npc->CheckAggro(bot)) {
+		if (its && npc->IsEngaged() && InFightWith(npc, bot)) {
 			npc->NoteEpicFallen(contract.bot_id);
 		}
 	}
@@ -1606,9 +1618,9 @@ void BotEpics::OnNPCDeath(NPC* npc)
 	}
 
 	std::vector<uint32> took_part = npc->GetEpicFallen();
-	for (const auto* e : npc->GetHateList()) {
-		if (e && e->entity_on_hatelist && e->entity_on_hatelist->IsBot()) {
-			took_part.push_back(e->entity_on_hatelist->CastToBot()->GetBotID());
+	for (auto* b : entity_list.GetBotList()) {
+		if (b && InFightWith(npc, b)) {
+			took_part.push_back(b->GetBotID()); // on the winning side: checked below
 		}
 	}
 	if (took_part.empty()) {
@@ -1626,6 +1638,7 @@ void BotEpics::OnNPCDeath(NPC* npc)
 		)
 	);
 	if (!results.Success() || !results.RowCount()) {
+		LogInfo("[BotEpics] [{}] died, and no bot in the fight was waiting for it", npc->GetCleanName());
 		return;
 	}
 
@@ -1699,6 +1712,8 @@ void BotEpics::OnNPCDeath(NPC* npc)
 
 		return;
 	}
+
+	LogInfo("[BotEpics] [{}] died, and it counts for none of the [{}] contracts waiting for it here", npc->GetCleanName(), results.RowCount());
 }
 
 void BotEpics::OnBotDeleted(uint32 bot_id)
