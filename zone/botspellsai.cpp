@@ -1421,7 +1421,7 @@ bool Bot::BotCastMez(Mob* tar, uint8 botLevel, bool checked_los, BotSpell& botSp
 				++skipped_player;
 				continue;
 			}
-			if (m->IsImmuneToSpell(botSpell.SpellId, this)) {
+			if (TacticsMagicImmune(botSpell.SpellId, m) || m->IsImmuneToSpell(botSpell.SpellId, this)) {
 				++skipped_immune;
 				continue;
 			}
@@ -1538,6 +1538,13 @@ bool Bot::AIDoSpellCast(int32 i, Mob* tar, int32 mana_cost, uint32* oDontDoAgain
 	// Resisted too often on this mob just now: leave it (TacticsNoteResist).
 	if (tar && i >= 0 && i < static_cast<int32>(AIBot_spells.size()) &&
 		IsDetrimentalSpell(AIBot_spells[i].spellid) && TacticsResistBackoff(AIBot_spells[i].spellid, tar)) {
+		return false;
+	}
+
+	// A mob immune to magic: nothing harmful ever lands (TacticsMagicImmune).
+	// Icewell's guards took 170,000 mana of nukes, debuffs and mezzes for
+	// nothing, and the raid came to Dain empty (2026-12-23).
+	if (tar && i >= 0 && i < static_cast<int32>(AIBot_spells.size()) && TacticsMagicImmune(AIBot_spells[i].spellid, tar)) {
 		return false;
 	}
 
@@ -4059,7 +4066,8 @@ void Bot::NoteOutOfRangeCast(uint16 spell_id, const Mob* tar)
 	// "gave up: no line of sight at [9]", 223 times in one fight).
 	if (
 		!tar || tar == this || GetClass() == Class::Bard || !IsValidSpell(spell_id) ||
-		spells[spell_id].target_type == ST_Self || CastWalkGivenUp(tar->GetID())
+		spells[spell_id].target_type == ST_Self || CastWalkGivenUp(tar->GetID()) ||
+		TacticsMagicImmune(spell_id, const_cast<Mob*>(tar)) // nor walk up to cast what we would not
 	) {
 		return;
 	}

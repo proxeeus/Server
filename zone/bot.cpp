@@ -7833,6 +7833,11 @@ void Bot::DoClassAttacks(Mob *target, bool IsRiposte) {
 					knightattack_timer.Start(60000);
 					break;
 				}
+				// Not wasted on a mob immune to magic, tanking it or not.
+				if (target->GetSpecialAbility(SpecialAbility::MagicImmunity)) {
+					knightattack_timer.Start(2000);
+					break;
+				}
 				// The player's Harm Touch (88: magic, resist adjust -200), not the
 				// NPC one (929, resist adjust -300), which no mob ever resisted.
 				if (CastSpell(SPELL_HARM_TOUCH, target->GetID())) {
