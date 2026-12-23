@@ -1204,8 +1204,8 @@ private:
 	std::deque<PendingCombatPacket> m_pending_combat_q;
 
 	// Swings waiting for the client to finish the one before (trilogy_swings.h).
-	Trilogy::Swings m_swings{[this](uint32_t spawn_id, int anim, float speed) { SendSwing(spawn_id, anim, speed); }};
-	void SendSwing(uint32_t spawn_id, int anim, float speed);
+	Trilogy::Swings m_swings{[this](uint32_t spawn_id, int anim) { SendSwing(spawn_id, anim); }};
+	void SendSwing(uint32_t spawn_id, int anim);
 	static uint32_t AnimLength(uint16_t spawn_id, int anim);
 
 	int      m_fatigue              = 0;

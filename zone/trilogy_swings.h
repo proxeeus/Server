@@ -25,18 +25,19 @@
 // runs, ONE later swing is remembered (spawn+0x70 -> +0x198), each newer swing
 // replaces it, and running forgets it. So a round of three punches and a kick,
 // sent in the same instant as the server makes them, showed the first and
-// perhaps the last.
+// whatever came last.
 //
-// Here every spawn has a queue. The next swing goes out when the last one has
-// ended on the client's screen. When several wait they play faster, so that a
-// round is over before the next one: the packet (0x209f) carries the playback
-// speed as a float at +8, and the time is the length divided by it.
+// Here every spawn has a queue, and the next swing goes out as the last one
+// ends: a double attack is two swings back to back. They play at the client's
+// own speed. It never hurries a swing (0x4a3c49 sets 1.0 for every melee
+// skill), and one takes about a second. A fast fighter makes more than fit:
+// then every kick is shown and the hands take turns, and what is older than
+// the pace of its rounds is left out, so the swings stay with the fight.
 //
-// A hit makes the target flinch when it stands idle (D02, a second or more),
-// and a cast starts a gesture (up to four) under the same condition. Between
-// two swings such a packet is held for about a tenth of a second and follows
-// the next swing, so the client ignores the flinch. The casting gesture of a
-// busy spawn takes its turn in the queue instead.
+// A hit makes the target flinch when it stands idle (D02), and a cast starts a
+// gesture under the same condition. Close to the end of a swing, when we can't
+// tell, such a packet is held for about a tenth of a second and follows the
+// next swing.
 //
 // The clock comes from the caller. No engine types, so it can be tested alone.
 
@@ -45,7 +46,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <iterator>
 #include <unordered_map>
@@ -300,12 +300,12 @@ namespace Trilogy
 	public:
 		static constexpr int kFlinch = 13; // D02
 
-		// send(spawn, anim, speed) puts an animation on the wire
-		explicit Swings(std::function<void(uint32_t, int, float)> send) : m_send(std::move(send)) {}
+		// send(spawn, anim) puts an animation on the wire
+		explicit Swings(std::function<void(uint32_t, int)> send) : m_send(std::move(send)) {}
 
 		static bool IsSwing(int anim) { return (anim >= 1 && anim <= 11) || (anim >= 45 && anim <= 47); }
 
-		// Milliseconds the client needs for `anim` at speed 1. It is over when
+		// Milliseconds the client needs for `anim`. It is over when
 		// the last frame shows, one frame (100 ms) before the nominal end.
 		static uint32_t Length(uint32_t race, uint32_t gender, int anim)
 		{
@@ -331,30 +331,31 @@ namespace Trilogy
 
 		void Add(uint32_t spawn, int anim, uint32_t length_ms, uint64_t now)
 		{
+			if (!length_ms) { // no fight animation, or none on this model
+				m_send(spawn, anim);
+				return;
+			}
+
 			auto& s = m_spawns[spawn];
 			if (IsSwing(anim)) {
-				// the pace of its rounds: what waits is shown within about one
 				if (s.last_swing && now - s.last_swing > 200) {
 					const uint64_t gap = std::min<uint64_t>(now - s.last_swing, kSlowestRoundMs);
 					s.round_ms = std::max(kFastestRoundMs, static_cast<uint32_t>((s.round_ms + gap) / 2));
 				}
 				s.last_swing = now;
 			}
-			Push(s, anim, length_ms, now, now + s.round_ms + kOverlapMs);
+			s.queue.push_back({anim, length_ms, now});
 		}
 
 		enum class Reaction {
 			Flinch,  // seen only on an idle spawn, as in the client
 			Landing, // the caster's gesture as its spell lands: the same
-			Cast     // the gesture of a cast that begins: always shown
+			Cast     // the gesture of a cast that begins: after a running swing
 		};
 
 		// `packet` makes the client start animation `anim` on a spawn that stands
-		// idle, and moves nothing on a busy one. Whether it is idle must be
-		// certain, or the next swings go out into an animation we know nothing
-		// about: close to the end of a swing the packet waits for Due().
-		// may_wait false (the player's own cast bar and buff icons): it goes out
-		// at once.
+		// idle, and moves nothing on a busy one. may_wait false (the player's own
+		// cast bar and buff icons): it goes out at once.
 		void React(uint32_t spawn, Reaction what, int anim, uint32_t length_ms, uint64_t now, bool may_wait, std::function<void()> packet)
 		{
 			if (!length_ms) { // the model has no such animation
@@ -363,38 +364,31 @@ namespace Trilogy
 			}
 
 			auto& s = m_spawns[spawn];
-			const bool busy = !s.unsure && now + kMarginMs < s.busy_until;
-			const bool idle = now >= s.busy_until + kMarginMs && s.queue.empty() && s.held.empty();
-			// It may not wait, and its gesture at full length (up to four seconds)
-			// would hold up a fight: a quick one just ahead of it. Should the last
-			// swing still be running, the client ignores both, so until the next
-			// swing we do not know if it is busy.
-			if (!busy && !may_wait && what != Reaction::Flinch && Fighting(s, now)) {
-				const uint32_t shown = std::min(length_ms, s.round_ms / 2);
-				m_send(spawn, anim, static_cast<float>(length_ms) / static_cast<float>(shown));
-				++sent;
-				s.unsure     = s.unsure || now < s.busy_until + kMarginMs;
-				s.busy_until = std::max(s.busy_until, now + shown);
+			const bool busy = now + kFrameMs < s.busy_at_least;
+			const bool idle = now >= s.busy_at_most;
+			if (idle && s.queue.empty() && s.held.empty()) {
+				Starts(s, length_ms, now);
 				packet();
 				return;
 			}
-
-			// a fighter's gesture is hurried along with its swings
-			if ((idle && (what == Reaction::Flinch || !Fighting(s, now))) || (!busy && !may_wait)) {
-				s.unsure     = now < s.busy_until + kMarginMs;
-				s.busy_until = std::max(s.busy_until, now + length_ms);
+			if (what == Reaction::Cast) {
+				s.queue.push_back({anim, length_ms, now});
+			}
+			if (!busy && !may_wait) {
+				// a swing just ahead of it, and the gesture does not get in its way
+				const auto next = Next(s);
+				if (next != s.queue.end() && IsSwing(next->anim)) {
+					Show(spawn, s, next, now);
+				}
+				else if (now >= s.busy_at_least) {
+					Starts(s, length_ms, now);
+				}
+			}
+			if (busy || !may_wait) {
 				packet();
 				return;
 			}
-			if (what == Reaction::Cast || (what == Reaction::Landing && idle)) {
-				const uint32_t room = Fighting(s, now) ? s.round_ms : std::max(s.round_ms, length_ms);
-				Push(s, anim, length_ms, now, now + room + kOverlapMs);
-			}
-			if (busy) {
-				packet();
-				return;
-			}
-			s.held.push_back({std::move(packet), length_ms});
+			s.held.push_back({std::move(packet), length_ms, now});
 		}
 
 		// The spawn is gone or dead: nothing more to show, but the damage text of
@@ -417,91 +411,133 @@ namespace Trilogy
 		{
 			for (auto it = m_spawns.begin(); it != m_spawns.end();) {
 				auto& s = it->second;
-				if (now < s.busy_until + kMarginMs) {
-					++it;
-					continue;
-				}
-				if (s.queue.empty() && s.held.empty()) {
-					it = Fighting(s, now) ? std::next(it) : m_spawns.erase(it);
-					continue;
-				}
 
-				s.unsure = false;
-				if (s.queue.empty()) {
-					s.busy_until = now + s.held.front().length_ms;
-				}
-				else {
-					// just fast enough for every waiting swing to end in time
-					float    speed = 1.0f;
-					uint32_t total = 0;
-					uint32_t gaps  = 0;
-					for (const auto& w : s.queue) {
-						total += w.length_ms;
-						const uint64_t start = now + gaps;
-						const float    room  = w.deadline > start + kShortestMs ? static_cast<float>(w.deadline - start) : static_cast<float>(kShortestMs);
-						speed = std::max(speed, static_cast<float>(total) / room);
-						gaps += kMarginMs;
+				for (auto w = s.queue.begin(); w != s.queue.end();) {
+					const uint32_t limit = !IsSwing(w->anim) ? kSlowestRoundMs : IsKick(w->anim) ? kKickMs : s.round_ms + kLateMs;
+					if (now - w->queued > limit) {
+						++dropped;
+						w = s.queue.erase(w);
 					}
-					const auto w = s.queue.front();
-					s.queue.pop_front();
-
-					// below the client's 100 ms blend between two animations (0x48ed8d)
-					// a swing would be nothing but blend
-					const uint32_t shown = std::max(std::min(w.length_ms, kShortestMs), static_cast<uint32_t>(w.length_ms / speed));
-					s.busy_until = now + shown;
-					longest_wait = std::max(longest_wait, static_cast<uint32_t>(now - w.queued));
-					++sent;
-					m_send(it->first, w.anim, shown ? static_cast<float>(w.length_ms) / static_cast<float>(shown) : 1.0f);
+					else {
+						++w;
+					}
 				}
 
-				const auto held = std::move(s.held);
-				s.held.clear();
-				for (const auto& h : held) {
-					h.packet();
+				const bool idle = now >= s.busy_at_most;
+				const auto next = Next(s);
+				// a swing may come a frame early, the client remembers it; a
+				// gesture would be ignored
+				if (next != s.queue.end() && (idle || (IsSwing(next->anim) && now + kFrameMs >= s.busy_at_most))) {
+					Show(it->first, s, next, now);
 				}
-				++it;
+				else if (!s.held.empty() && (idle || now - s.held.front().queued > kHoldMs)) {
+					if (idle) {
+						Starts(s, s.held.front().length_ms, now);
+					}
+					Release(s);
+				}
+
+				const bool done = now >= s.busy_at_most && s.queue.empty() && now - s.last_swing > kFighterMs;
+				it = done ? m_spawns.erase(it) : std::next(it);
 			}
 		}
 
 		// for the diagnostics line; the caller resets them
 		uint32_t sent         = 0;
-		uint32_t dropped      = 0;
+		uint32_t dropped      = 0; // more than fit
 		uint32_t longest_wait = 0;
 
 	private:
-		static constexpr uint32_t kMarginMs       = 60;   // a frame of the client, and our own tick
-		static constexpr uint32_t kOverlapMs      = 150;  // a round ends as the next one comes in
-		static constexpr uint32_t kShortestMs     = 130;
+		static constexpr uint32_t kFrameMs        = 50; // of the client, at 20 a second
+		static constexpr uint32_t kHoldMs         = 150;
 		static constexpr uint32_t kFastestRoundMs = 900;
-		static constexpr uint32_t kSlowestRoundMs = 3000;
+		static constexpr uint32_t kSlowestRoundMs = 2000;
+		static constexpr uint32_t kLateMs         = 300;
+		static constexpr uint32_t kKickMs         = 4500; // behind the longest gesture
 		static constexpr uint32_t kFighterMs      = 6000; // since its last swing
-		static constexpr size_t   kMaxQueue       = 60;
 
-		struct Swing { int anim; uint32_t length_ms; uint64_t queued; uint64_t deadline; };
-		struct Held  { std::function<void()> packet; uint32_t length_ms; };
+		struct Swing { int anim; uint32_t length_ms; uint64_t queued; };
+		struct Held  { std::function<void()> packet; uint32_t length_ms; uint64_t queued; };
 		struct Spawn
 		{
-			uint64_t          busy_until = 0;
-			uint64_t          last_swing = 0;
-			uint32_t          round_ms   = kFastestRoundMs;
-			bool              unsure     = false; // it may stand idle before busy_until
-			std::deque<Swing> queue;
-			std::vector<Held> held;
+			uint64_t           busy_at_least = 0; // its animation ends between these two
+			uint64_t           busy_at_most  = 0;
+			uint64_t           last_swing    = 0;
+			uint32_t           round_ms      = kSlowestRoundMs;
+			int                last_hand     = 0;
+			std::vector<Swing> queue;
+			std::vector<Held>  held;
 		};
 
-		static bool Fighting(const Spawn& s, uint64_t now) { return s.last_swing && now - s.last_swing < kFighterMs; }
+		static bool IsKick(int anim) { return anim == 1 || anim == 7 || anim == 11 || anim >= 45; }
 
-		void Push(Spawn& s, int anim, uint32_t length_ms, uint64_t now, uint64_t deadline)
+		// The client starts an animation now, or as the running one ends.
+		static void Starts(Spawn& s, uint32_t length_ms, uint64_t now)
 		{
-			if (s.queue.size() >= kMaxQueue) { // backstop
-				s.queue.pop_front();
-				++dropped;
-			}
-			s.queue.push_back({anim, length_ms, now, deadline});
+			s.busy_at_least = std::max(s.busy_at_least, now) + length_ms;
+			s.busy_at_most  = std::max(s.busy_at_most, now) + length_ms + kFrameMs;
 		}
 
-		std::function<void(uint32_t, int, float)> m_send;
-		std::unordered_map<uint32_t, Spawn>       m_spawns;
+		void Show(uint32_t spawn, Spawn& s, std::vector<Swing>::iterator next, uint64_t now)
+		{
+			const auto w = *next;
+			s.queue.erase(next);
+			if (IsSwing(w.anim) && !IsKick(w.anim)) {
+				s.last_hand = w.anim;
+			}
+			longest_wait = std::max(longest_wait, static_cast<uint32_t>(now - w.queued));
+			++sent;
+			Starts(s, w.length_ms, now);
+			m_send(spawn, w.anim);
+			Release(s);
+		}
+
+		static void Release(Spawn& s)
+		{
+			const auto held = std::move(s.held);
+			s.held.clear();
+			for (const auto& h : held) {
+				h.packet();
+			}
+		}
+
+		// The one to show next: in turn while all of them fit into a round, else
+		// a kick first, then the other hand. A casting gesture is long, and the
+		// client shows it on an idle spawn only: after the swings.
+		static std::vector<Swing>::iterator Next(Spawn& s)
+		{
+			uint32_t total   = 0;
+			auto     first   = s.queue.end();
+			auto     kick    = s.queue.end();
+			auto     other   = s.queue.end();
+			auto     gesture = s.queue.end();
+			for (auto w = s.queue.begin(); w != s.queue.end(); ++w) {
+				if (!IsSwing(w->anim)) {
+					gesture = w;
+					continue;
+				}
+				total += w->length_ms;
+				if (first == s.queue.end()) {
+					first = w;
+				}
+				if (kick == s.queue.end() && IsKick(w->anim)) {
+					kick = w;
+				}
+				if (other == s.queue.end() && !IsKick(w->anim) && w->anim != s.last_hand) {
+					other = w;
+				}
+			}
+			if (first == s.queue.end()) {
+				return gesture;
+			}
+			if (total <= s.round_ms) {
+				return first;
+			}
+			return kick != s.queue.end() ? kick : other != s.queue.end() ? other : first;
+		}
+
+		std::function<void(uint32_t, int)>  m_send;
+		std::unordered_map<uint32_t, Spawn> m_spawns;
 	};
 }
 
