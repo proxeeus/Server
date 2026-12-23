@@ -50,6 +50,7 @@ extern volatile bool RunLoops;
 #include "command.h"
 #include "water_map.h"
 #include "bot_command.h"
+#include "bot_epics.h"
 #include "bot_tactics.h"
 #include "playerbot_chat.h"
 #include "playerbot_native.h"
@@ -1770,6 +1771,7 @@ void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_s
 		}
 		else if (GetTarget() && GetTarget()->IsBot() && !IsInvisible(GetTarget())) {
 			if (DistanceNoZ(m_Position, GetTarget()->GetPosition()) <= RuleI(Range, Say)) {
+				bot_epics.OnSay(this, GetTarget()->CastToBot(), message);
 				if (GetTarget()->IsEngaged()) {
 					if (parse->BotHasQuestSub(EVENT_AGGRO_SAY)) {
 						parse->EventBot(EVENT_AGGRO_SAY, GetTarget()->CastToBot(), this, message, language);

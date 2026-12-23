@@ -50,6 +50,30 @@ constexpr uint32 kCalledNpcSeconds  = 180;    // a turn-in NPC we called stays t
 constexpr uint32 kReminderSeconds   = 3600;   // between two reminders of one bot
 constexpr uint32 kZoningSeconds     = 120;    // away for less: it came along through a zone line
 
+// Fights in two forms. The contract counts the last one. In the quest the first
+// takes the place of somebody who stands there, and its death script brings the
+// last with all its loot: ours is there before that, without any.
+struct TwoForms {
+	uint32 last;
+	uint32 first;
+	uint32 stands_there;
+};
+
+constexpr TwoForms kTwoForms[] = {
+	{32085, 32084, 32038}, // Zordak Ragefire, then the dragon (cleric)
+	{85208, 85211, 85153}, // Vorash, then Xenevorash (monk)
+};
+
+const TwoForms* FormsOf(uint32 npc_type_id)
+{
+	for (const auto& f : kTwoForms) {
+		if (f.last == npc_type_id || f.first == npc_type_id) {
+			return &f;
+		}
+	}
+	return nullptr;
+}
+
 uint32 Now()
 {
 	return static_cast<uint32>(std::time(nullptr));
@@ -630,6 +654,7 @@ NPC* BotEpics::SpawnFor(uint32 npc_type_id, float x, float y, float z, float hea
 	// No AddLootTable(): a fight that can be asked for must not be a farm.
 	auto* npc = new NPC(type, nullptr, glm::vec4(x, y, z, heading), GravityBehavior::Water);
 	npc->SetEpicLeave(leave_seconds);
+	npc->SetEpicCalled();
 	entity_list.AddNPC(npc, true, true);
 
 	return npc;
@@ -834,7 +859,7 @@ void BotEpics::Status(Client* c, Bot* bot)
 			Tell(
 				bot,
 				fmt::format(
-					"I have done {} of {} errands for my epic. I need {} more of free time, while I am camped.",
+					"I have done {} of {} errands for my epic. I need {} more of free time, while I am camped. Or ask me about ^epic pay.",
 					contract.steps_told,
 					def->steps.size(),
 					About(total > contract.errand_seconds ? total - contract.errand_seconds : 0)
@@ -950,6 +975,115 @@ void BotEpics::Start(Client* c, Bot* bot)
 	Advance(bot, contract, 0);
 }
 
+// The bot buys its pieces from other adventurers. Free for a class whose epic
+// the player has finished.
+void BotEpics::Pay(Client* c, Bot* bot, bool confirmed)
+{
+	const auto* def = DefFor(bot->GetClass());
+
+	Contract contract;
+	if (!def || !LoadContract(bot->GetBotID(), contract) || contract.state != Errands) {
+		Status(c, bot);
+		return;
+	}
+
+	Advance(bot, contract, 0);
+	if (contract.state != Errands) {
+		return; // its errands are done already, and it has said so
+	}
+
+	const bool   free     = PlayerFinishedClass(c, contract.class_id, *def);
+	const uint32 platinum = free ? 0 : RuleSeconds(RuleI(Bots, EpicSkipCost));
+	const uint64 copper   = static_cast<uint64>(platinum) * 1000;
+
+	if (!confirmed) {
+		Tell(
+			bot,
+			platinum ?
+				fmt::format(
+					"I can buy my pieces from other adventurers. That costs {} platinum, and we still have to win the fight. Say ^epic pay confirm.",
+					platinum
+				) :
+				std::string("I can get my pieces without my errands, for nothing. We still have to win the fight. Say ^epic pay confirm.")
+		);
+		return;
+	}
+
+	if (!c->HasMoney(copper)) {
+		Tell(bot, fmt::format("That costs {} platinum. You do not have that much with you.", platinum));
+		return;
+	}
+
+	const uint32 boss = PickBoss(contract.owner_id, contract.class_id);
+
+	// The money and the new state are saved together.
+	database.TransactionBegin();
+	auto results = database.QueryDatabase(
+		fmt::format(
+			"UPDATE `bot_epic_contracts` SET `errand_seconds` = {}, `credited_at` = {}, `steps_told` = {}, "
+			"`state` = {}, `boss_npc_id` = {}, `ready_at` = {}, `reminded_at` = {}, `reminded_zone` = {} "
+			"WHERE `bot_id` = {} AND `state` = {}",
+			RuleSeconds(RuleI(Bots, EpicErrandSeconds)),
+			Now(),
+			def->steps.size(),
+			static_cast<int>(Ready),
+			boss,
+			Now(),
+			Now(), // it tells its boss below
+			zone->GetZoneID(),
+			contract.bot_id,
+			static_cast<int>(Errands)
+		)
+	);
+
+	const bool changed = boss && results.Success() && results.RowsAffected() == 1;
+	const bool paid    = changed && (!copper || c->TakeMoneyFromPP(copper, true));
+	if (!paid || !database.QueryDatabase("COMMIT").Success()) {
+		database.TransactionRollback();
+		if (paid && copper) {
+			c->AddMoneyToPP(copper, true);
+		}
+		LogError("[BotEpics] [{}] could not skip its errands; nothing was changed", bot->GetCleanName());
+		Tell(bot, "Something went wrong, and I changed nothing. Ask me again later.");
+		return;
+	}
+
+	LogInfo("[BotEpics] [{}] skips its errands for [{}] platinum of [{}]", bot->GetCleanName(), platinum, c->GetCleanName());
+	Tell(bot, "Thank you! Other adventurers had the pieces, and now I have them.");
+
+	contract.state       = Ready;
+	contract.boss_npc_id = boss;
+	TellBoss(bot, contract);
+}
+
+// "How is your epic going?", said to the bot. Only "your epic": people say epic
+// about other things. It never pays by itself.
+void BotEpics::OnSay(Client* c, Bot* bot, const std::string& text)
+{
+	const std::string said = Strings::ToLower(text);
+	if (said.find("your epic") == std::string::npos || bot->GetBotOwner() != c || !Available()) {
+		return;
+	}
+
+	auto has = [&said](std::initializer_list<const char*> words) {
+		return std::any_of(words.begin(), words.end(), [&said](const char* w) { return said.find(w) != std::string::npos; });
+	};
+
+	if (has({"pay", "buy", "skip"})) {
+		Pay(c, bot, false);
+	} else if (has({"start", "work on", "earn"})) {
+		Start(c, bot);
+	} else if (has({"summon", "call"})) {
+		Summon(c, bot);
+	} else if (has({"finish", "complete"})) {
+		Finish(c, bot);
+	} else if (has({"swap"})) {
+		Swap(c, bot);
+	} else {
+		Status(c, bot);
+	}
+}
+
 void BotEpics::Summon(Client* c, Bot* bot)
 {
 	Contract contract;
@@ -990,7 +1124,8 @@ void BotEpics::Summon(Client* c, Bot* bot)
 		return;
 	}
 
-	if (entity_list.GetNPCByNPCTypeID(boss->npc_type_id)) {
+	const auto* forms = FormsOf(boss->npc_type_id);
+	if (entity_list.GetNPCByNPCTypeID(boss->npc_type_id) || (forms && entity_list.GetNPCByNPCTypeID(forms->first))) {
 		Tell(bot, fmt::format("{} is already here!", boss->name));
 		return;
 	}
@@ -1022,7 +1157,7 @@ void BotEpics::Summon(Client* c, Bot* bot)
 	}
 
 	const uint32 stay = RuleSeconds(RuleI(Bots, EpicSummonedBossSeconds));
-	if (!SpawnFor(boss->npc_type_id, boss->x, boss->y, boss->z, boss->heading, stay)) {
+	if (!SpawnFor(forms ? forms->first : boss->npc_type_id, boss->x, boss->y, boss->z, boss->heading, stay)) {
 		database.QueryDatabase(
 			fmt::format(
 				"UPDATE `bot_epic_contracts` SET `summoned_at` = {} WHERE `bot_id` = {}",
@@ -1032,6 +1167,10 @@ void BotEpics::Summon(Client* c, Bot* bot)
 		);
 		Tell(bot, "Something went wrong: nobody came. Tell a GM.");
 		return;
+	}
+
+	if (NPC* there = forms ? entity_list.GetNPCByNPCTypeID(forms->stands_there) : nullptr) {
+		there->Depop(true); // its respawn time starts, as in the quest
 	}
 
 	LogInfo("[BotEpics] [{}] calls [{}]", bot->GetCleanName(), boss->name);
@@ -1058,7 +1197,8 @@ void BotEpics::Finish(Client* c, Bot* bot)
 		return;
 	}
 
-	NPC* npc = nullptr;
+	NPC* npc    = nullptr;
+	bool called = false;
 	if (def->turnin_npc_id && !OwnerDidClass(contract.owner_id, contract.class_id)) {
 		const float range = RuleI(Range, Say);
 
@@ -1078,6 +1218,19 @@ void BotEpics::Finish(Client* c, Bot* bot)
 				def->call_heading,
 				kCalledNpcSeconds
 			);
+			called = npc != nullptr;
+		}
+
+		if (called && !near_both(npc)) {
+			Tell(
+				bot,
+				fmt::format(
+					"{} is here now, {}. Take me closer, and ask me again.",
+					npc->GetCleanName(),
+					FarAndWhere(npc->GetX() - c->GetX(), npc->GetY() - c->GetY())
+				)
+			);
+			return;
 		}
 
 		if (!near_both(npc)) {
@@ -1122,6 +1275,33 @@ void BotEpics::Finish(Client* c, Bot* bot)
 	}
 	Tell(bot, def->finish_text);
 	TellHowToEquip(bot, given);
+}
+
+// The epics that have to be clicked (bot_epic_clicks.cpp).
+void BotEpics::Use(Client* c, Bot* bot, const std::string& on_off)
+{
+	if (!Bot::HasEpicClick(bot->GetClass())) {
+		Tell(bot, "The epic of my class works by itself. There is nothing to turn on or off.");
+		return;
+	}
+
+	if (on_off == "on" || on_off == "off") {
+		bot->SetEpicUse(on_off == "on");
+	} else if (!on_off.empty()) {
+		c->Message(Chat::White, "Usage: ^epic use on | off");
+		return;
+	}
+
+	const bool enchanter = bot->GetClass() == Class::Enchanter;
+	if (bot->GetEpicUse()) {
+		Tell(bot, enchanter ?
+			"I give haste with my epic, and save the mana of my own haste spells." :
+			"I use my epic by myself whenever it helps.");
+	} else {
+		Tell(bot, enchanter ?
+			"I cast my own haste spells. I use my epic only when you tell me to." :
+			"I use my epic only when you tell me to.");
+	}
 }
 
 // Items, not the contract, decide here: bots that had their epic before
@@ -1385,9 +1565,11 @@ void BotEpics::OnBotDeath(Bot* bot)
 		return;
 	}
 
+	const auto* forms = FormsOf(contract.boss_npc_id);
 	for (const auto& e : entity_list.GetNPCList()) {
-		NPC* npc = e.second;
-		if (npc && npc->GetNPCTypeID() == contract.boss_npc_id && npc->CheckAggro(bot)) {
+		NPC*       npc = e.second;
+		const bool its = npc && (npc->GetNPCTypeID() == contract.boss_npc_id || (forms && npc->GetNPCTypeID() == forms->first));
+		if (its && npc->CheckAggro(bot)) {
 			npc->NoteEpicFallen(contract.bot_id);
 		}
 	}
@@ -1400,6 +1582,20 @@ void BotEpics::OnNPCDeath(NPC* npc)
 	}
 
 	const uint32 npc_type_id = npc->GetNPCTypeID();
+	const auto*  forms       = FormsOf(npc_type_id);
+	if (forms && forms->first == npc_type_id) {
+		if (npc->IsEpicCalled() && !entity_list.GetNPCByNPCTypeID(forms->last)) {
+			const uint32 stay = RuleSeconds(RuleI(Bots, EpicSummonedBossSeconds));
+			NPC* last = SpawnFor(forms->last, npc->GetX(), npc->GetY(), npc->GetZ(), npc->GetHeading(), stay);
+			for (const uint32 bot_id : npc->GetEpicFallen()) {
+				if (last) {
+					last->NoteEpicFallen(bot_id); // it is all one fight
+				}
+			}
+		}
+		return;
+	}
+
 	const bool   is_boss     = std::any_of(m_bosses.begin(), m_bosses.end(), [npc_type_id](const auto& list) {
 		return std::any_of(list.second.begin(), list.second.end(), [npc_type_id](const BossDef& b) {
 			return b.npc_type_id == npc_type_id;
