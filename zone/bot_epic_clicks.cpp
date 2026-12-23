@@ -259,7 +259,10 @@ void Bot::TacticsEpicMelee()
 	}
 	m_epic_click_ms = now + kMonkRetryMs;
 
-	if (EpicClickSpell() && CanBuffStack(kSpellTranquility, GetLevel(), true) >= 0) {
+	// It shares its attack slot with Strength of Nature and the like, and takes
+	// their place. Worth that for its 40% haste, not on top of a better one.
+	const bool keep_buffs = spellbonuses.haste >= 40;
+	if (EpicClickSpell() && CanBuffStack(kSpellTranquility, GetLevel(), keep_buffs) >= 0) {
 		UseEpicClick(this);
 	}
 }

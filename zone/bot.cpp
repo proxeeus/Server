@@ -6008,6 +6008,34 @@ EQ::ItemInstance* Bot::GetBotItem(uint16 slot_id) {
 	return nullptr;
 }
 
+// The Celestial Fists glow: weapon model IT159 in every free hand, also next to
+// a weapon or a two handed staff. The client adds it by itself for its own
+// character only (eqgame.exe 0x40b6f6).
+uint32 Bot::GetEquipmentMaterial(uint8 material_slot) const
+{
+	const uint32 material = NPC::GetEquipmentMaterial(material_slot);
+	if (
+		!material &&
+		GetClass() == Class::Monk &&
+		EQ::ValueWithin(material_slot, EQ::textures::weaponPrimary, EQ::textures::weaponSecondary) &&
+		GetEquippedItemFromTextureSlot(EQ::textures::armorHands) == 10652 &&
+		!GetEquippedItemFromTextureSlot(material_slot)
+	) {
+		return 159;
+	}
+
+	return material;
+}
+
+// The gloves changed: show or hide the glow in both hands.
+void Bot::SendFistsGlow()
+{
+	if (GetClass() == Class::Monk) {
+		SendWearChange(EQ::textures::weaponPrimary);
+		SendWearChange(EQ::textures::weaponSecondary);
+	}
+}
+
 // Adds the specified item it bot to the NPC equipment array and to the bot inventory collection.
 void Bot::BotAddEquipItem(uint16 slot_id, uint32 item_id) {
 	// this is being called before bot is assigned an entity id..
@@ -6018,6 +6046,9 @@ void Bot::BotAddEquipItem(uint16 slot_id, uint32 item_id) {
 			equipment[slot_id] = item_id; // npc has more than just material slots. Valid material should mean valid inventory index
 			if (GetID()) { // temp hack fix
 				SendWearChange(material_from_slot);
+				if (material_from_slot == EQ::textures::armorHands) {
+					SendFistsGlow();
+				}
 			}
 		}
 
@@ -6038,6 +6069,9 @@ void Bot::BotRemoveEquipItem(uint16 slot_id)
 		SendWearChange(material_slot);
 		if (material_slot == EQ::textures::armorChest) {
 			SendWearChange(EQ::textures::armorArms);
+		}
+		if (material_slot == EQ::textures::armorHands) {
+			SendFistsGlow();
 		}
 	}
 
