@@ -33,6 +33,7 @@
 #include "../common/strings.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <ctime>
 #include <memory>
@@ -111,6 +112,16 @@ std::string WayFrom(const Mob* from, const std::string& zone_short, float x, flo
 	}
 
 	return fmt::format(" It is about {} of you.", FarAndWhere(x - from->GetX(), y - from->GetY()));
+}
+
+// "the Maestro of Rancor", where a sentence starts with it.
+std::string Capital(std::string text)
+{
+	if (!text.empty()) {
+		text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
+	}
+
+	return text;
 }
 
 // Never through a format string: these texts come from the database.
@@ -647,7 +658,7 @@ void BotEpics::TellBoss(Bot* bot, const Contract& contract) const
 			fmt::format(
 				"I have everything for my epic but one piece, the {}. {} has it, in {}. I must be in that fight.",
 				boss->piece,
-				boss->name,
+				Capital(boss->name),
 				boss->zone_name
 			)
 		);
@@ -770,13 +781,15 @@ void BotEpics::Remind(Bot* bot, const Contract& contract, const ClassDef& def, b
 // given: item id, vault id
 void BotEpics::TellHowToEquip(Bot* bot, const std::vector<std::pair<uint32, uint32>>& given) const
 {
-	// A pair needs its slots named: ^vaultequip alone would put both in the
-	// same hand.
+	// Name the hand: ^vaultequip alone would put both of a pair in the same
+	// one, and a single weapon in the off hand if that is empty.
 	int16 slot = EQ::invslot::slotPrimary;
 	for (const auto& [item_id, vault_id] : given) {
+		const auto* item     = database.GetItem(item_id);
+		const bool  one_hand = item && (item->Slots & (1 << EQ::invslot::slotPrimary)) && (item->Slots & (1 << EQ::invslot::slotSecondary));
 		Tell(
 			bot,
-			given.size() > 1 ?
+			given.size() > 1 || one_hand ?
 				fmt::format("{} is in my vault: ^vaultequip {} {}", ItemName(item_id), vault_id, slot++) :
 				fmt::format("{} is in my vault: ^vaultequip {}", ItemName(item_id), vault_id)
 		);
