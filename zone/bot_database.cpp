@@ -42,6 +42,7 @@
 
 #include "zonedb.h"
 #include "bot.h"
+#include "bot_epics.h"
 #include "client.h"
 
 #include <fmt/format.h>
@@ -426,6 +427,7 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
 	);
 
 	if (loaded_bot) {
+		loaded_bot->SetLastSeenInWorld(e.last_spawn);
 		loaded_bot->SetSurname(e.last_name);
 		loaded_bot->SetTitle(e.title);
 		loaded_bot->SetSuffix(e.suffix);
@@ -2015,10 +2017,13 @@ bool BotDatabase::CreateCloneBotInventory(const uint32 bot_id, const uint32 clon
 
 	// Owner gifts stay with the original: a cloned copy would also be
 	// returnable, duplicating the item.  Bot-bound gear is copied (still
-	// bot-bound); the vault is not.
+	// bot-bound), except epics, which each bot earns itself; the vault is not.
 	std::erase_if(
 		l,
 		[](const BotInventoriesRepository::BotInventories& e) {
+			if (bot_epics.IsContractEpic(e.item_id)) {
+				return true;
+			}
 			const auto parts = Strings::Split(e.inst_custom_data, "^");
 			return std::find(parts.begin(), parts.end(), Bot::OWNER_GIFT_KEY) != parts.end();
 		}

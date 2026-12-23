@@ -805,6 +805,12 @@ RULE_BOOL(Bots, CanClickMageEpicV1, true, "Whether or not bots are allowed to cl
 RULE_BOOL(Bots, BotsIgnoreLevelBasedHasteCaps, false, "Ignores hard coded level based haste caps.")
 RULE_INT(Bots, BotsHasteCap, 100, "Haste cap for non-v3(over haste) haste")
 RULE_INT(Bots, BotsHastev3Cap, 25, "Haste cap for v3(over haste) haste")
+RULE_INT(Bots, EpicMinLevel, 60, "Epic contracts (^epic): lowest level a bot can start at")
+RULE_INT(Bots, EpicErrandSeconds, 172800, "Epic contracts: free time (while camped) a bot needs for its errands, in seconds. 0 = ready for its boss at once. Default 48 hours")
+RULE_INT(Bots, EpicMaxContracts, 3, "Epic contracts: bots on errands at once, per player")
+RULE_INT(Bots, EpicBossCooldownSeconds, 86400, "Epic contracts: seconds before the same boss counts again for the same player")
+RULE_INT(Bots, EpicSummonCooldownSeconds, 86400, "Epic contracts: seconds before a bot can call a triggered boss (^epic summon) again")
+RULE_INT(Bots, EpicSummonedBossSeconds, 1800, "Epic contracts: a boss called with ^epic summon leaves after this many seconds, once nobody is fighting it. 0 = it stays")
 RULE_REAL(Bots, ManaTwitchThreshold, 90.0, "Threshold for mana twitch spells (ie: Necros) to be used, default is 90%")
 RULE_CATEGORY_END()
 

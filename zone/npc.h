@@ -33,6 +33,7 @@
 
 #include <deque>
 #include <list>
+#include <vector>
 
 
 #ifdef _WINDOWS
@@ -325,6 +326,13 @@ public:
 	void	StartSwarmTimer(uint32 duration) { swarm_timer.Start(duration); }
 	void	DisableSwarmTimer() { swarm_timer.Disable(); }
 
+	// Epic contracts (bot_epics.h): bots that fell fighting this mob since it
+	// was last at rest, and when a mob called by a contract leaves again.
+	void NoteEpicFallen(uint32 bot_id) { m_epic_fallen.push_back(bot_id); }
+	void ClearEpicFallen() { m_epic_fallen.clear(); }
+	const std::vector<uint32>& GetEpicFallen() const { return m_epic_fallen; }
+	void SetEpicLeave(uint32 seconds) { seconds ? m_epic_leave_timer.Start(seconds * 1000) : m_epic_leave_timer.Disable(); }
+
 	void AddLootDrop(
 		const EQ::ItemData *item2,
 		LootdropEntriesRepository::LootdropEntries loot_drop,
@@ -607,6 +615,8 @@ protected:
 
 	Timer	attacked_timer;		//running while we are being attacked (damaged)
 	Timer	swarm_timer;
+	Timer	m_epic_leave_timer{ 0 }; // SetEpicLeave
+	std::vector<uint32> m_epic_fallen;
 	Timer	monkattack_timer;	//additional timer for tiger claw usage
 	Timer	classattack_timer;
 	Timer	knightattack_timer;

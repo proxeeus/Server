@@ -23,6 +23,7 @@
 #include "quest_parser_collection.h"
 #include "lua_parser.h"
 #include "playerbot_chat.h"
+#include "bot_epics.h"
 #include "bot_tactics.h"
 #include "../common/repositories/bot_inventories_repository.h"
 #include "../common/repositories/bot_spell_settings_repository.h"
@@ -1622,6 +1623,8 @@ bool Bot::DeleteBot()
 	if (!database.botdb.DeleteBot(GetBotID())) {
 		return false;
 	}
+
+	bot_epics.OnBotDeleted(GetBotID());
 
 	if (!database.botdb.DeleteBotGuild(GetBotID())) {
 		return false;
@@ -5667,6 +5670,9 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 			}
 		}
 
+		// Its free time was spent on its epic (^epic)
+		bot_epics.OnBotSpawn(this);
+
 		return true;
 	}
 
@@ -7365,6 +7371,9 @@ bool Bot::Death(Mob *killer_mob, int64 damage, uint16 spell_id, EQ::skills::Skil
 			}
 		}
 	}
+
+	// While the mob it fell to still has it on its hate list
+	bot_epics.OnBotDeath(this);
 
 	if (!NPC::Death(killer_mob, damage, spell_id, attack_skill)) {
 		return false;

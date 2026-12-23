@@ -601,6 +601,18 @@ bool NPC::Process()
 		DepopSwarmPets();
 	}
 
+	// Called by an epic contract, and its time is up. Not out of a fight: the
+	// timer keeps going, so it is asked again soon.
+	if (m_epic_leave_timer.Check()) {
+		if (IsEngaged()) {
+			m_epic_leave_timer.Start(30000);
+		} else {
+			LogInfo("[BotEpics] [{}] leaves", GetCleanName());
+			Depop(false);
+			return true;
+		}
+	}
+
 	if (mob_close_scan_timer.Check()) {
 		entity_list.ScanCloseMobs(close_mobs, this, IsMoving());
 	}

@@ -2094,6 +2094,7 @@ void Mob::AI_Event_NoLongerEngaged() {
 	ClearRampage();
 
 	if (IsNPC()) {
+		CastToNPC()->ClearEpicFallen();
 		SetPrimaryAggro(false);
 		SetAssistAggro(false);
 		if (CastToNPC()->GetCombatEvent() && GetHP() > 0) {

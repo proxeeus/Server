@@ -1,4 +1,5 @@
 #include "../bot_command.h"
+#include "../bot_epics.h"
 
 void bot_command_bot(Client *c, const Seperator *sep)
 {
@@ -440,6 +441,20 @@ void bot_command_delete(Client *c, const Seperator *sep)
 			Chat::White,
 			"'%s' still holds items you gave it. Take them back with ^inventoryremove before deleting it.",
 			my_bot->GetCleanName()
+		);
+		return;
+	}
+
+	if (const std::string lost = bot_epics.DeletionWarning(my_bot); !lost.empty() && strcasecmp(sep->arg[1], "confirm")) {
+		c->Message(
+			Chat::Yellow,
+			"%s",
+			fmt::format(
+				"Deleting '{}' also destroys {}. Nobody can get that back. To do it anyway: {} confirm",
+				my_bot->GetCleanName(),
+				lost,
+				sep->arg[0]
+			).c_str()
 		);
 		return;
 	}
