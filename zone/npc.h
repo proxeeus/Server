@@ -331,6 +331,8 @@ public:
 	void NoteEpicFallen(uint32 bot_id) { m_epic_fallen.push_back(bot_id); }
 	void ClearEpicFallen() { m_epic_fallen.clear(); }
 	const std::vector<uint32>& GetEpicFallen() const { return m_epic_fallen; }
+	void SetEpicCalled() { m_epic_called = true; } // by a contract, not by the quest
+	bool IsEpicCalled() const { return m_epic_called; }
 	void SetEpicLeave(uint32 seconds) { seconds ? m_epic_leave_timer.Start(seconds * 1000) : m_epic_leave_timer.Disable(); }
 
 	void AddLootDrop(
@@ -617,6 +619,7 @@ protected:
 	Timer	swarm_timer;
 	Timer	m_epic_leave_timer{ 0 }; // SetEpicLeave
 	std::vector<uint32> m_epic_fallen;
+	bool m_epic_called = false;
 	Timer	monkattack_timer;	//additional timer for tiger claw usage
 	Timer	classattack_timer;
 	Timer	knightattack_timer;

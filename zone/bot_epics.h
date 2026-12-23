@@ -55,16 +55,19 @@ public:
 	// ^epic, on the owner's own bot
 	void Status(Client* c, Bot* bot);
 	void Start(Client* c, Bot* bot);
+	void Pay(Client* c, Bot* bot, bool confirmed); // skips the errands, never the fight
 	void Summon(Client* c, Bot* bot);
 	void Finish(Client* c, Bot* bot);
 	void Swap(Client* c, Bot* bot);
 	void List(Client* c);
+	void Use(Client* c, Bot* bot, const std::string& on_off); // needs no tables
 
 	// The tables are there. The command checks again, so that the SQL can be
 	// run while the server is up.
 	bool Available(bool check_again = false);
 
 	// Hooks
+	void OnSay(Client* c, Bot* bot, const std::string& text); // plain words instead of ^epic
 	void OnBotSpawn(Bot* bot);
 	void OnBotDeath(Bot* bot);    // before it leaves the hate lists
 	void OnNPCDeath(NPC* npc);    // before its hate list is wiped

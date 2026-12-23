@@ -2766,6 +2766,8 @@ void Bot::AI_Process()
 				}
 			}
 
+			TacticsEpicMelee(); // a monk's epic: instant
+
 			if (!IsBotNonSpellFighter() && AI_EngagedCastCheck()) {
 				return;
 			}

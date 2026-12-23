@@ -1239,6 +1239,8 @@ bool Mob::SpellEffect(Mob* caster, uint16 spell_id, float partial, int level_ove
 #endif
 				if (!item) {
 					Message(Chat::Red, "Unable to summon item %d. Item not found.", spell.base_value[i]);
+				} else if (IsBot()) {
+					CastToBot()->EpicItemSummoned(item->ID); // a magician's orb gets its charge back
 				} else if (IsClient()) {
 					Client *c = CastToClient();
 					if (c->CheckLoreConflict(item)) {

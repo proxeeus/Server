@@ -1090,6 +1090,7 @@ public:
 	// - a healer short of mana, or with someone in its care low, casts
 	//   nothing optional (debuffs, DoTs, nukes, combat buffs)
 	bool TacticsHealerHoldsOptional() const;
+	bool TacticsCareUnderPressure() const; // someone in our care is going down
 	// - a debuff resisted twice on a mob (a mez three times) is left alone
 	//   for a while: Icewell mobs carry 150+ MR
 	void TacticsNoteResist(uint16 spell_id, Mob* target);
@@ -1168,6 +1169,26 @@ public:
 	bool TacticsSituationalBuffs(bool in_place);
 	// Clarity for the unit's mana users, healers first (enchanters)
 	bool TacticsManaBuffs();
+
+	// The epics that have to be clicked (bot_epic_clicks.cpp): the bot uses the
+	// one of its class by itself, if it wears it
+	EQ::ItemInstance* WornEpicClick(uint16& slot_id);
+	static bool HasEpicClick(uint8 class_id); // the epic of that class has to be clicked
+	bool   GetEpicUse();                     // ^epic use: by itself (the default), or only when told
+	void   SetEpicUse(bool on);
+	uint16 EpicClickSpell();                 // its spell if it can be used now, else 0
+	bool   UseEpicClick(Mob* tar);
+	bool   TacticsEpicDot(Mob* tar);         // druid, shaman, necromancer
+	void   TacticsEpicMelee();               // monk
+	bool   TacticsEpicHaste();               // enchanter
+	bool   TacticsEpicHasteInstead(uint16 spell_id, Mob* tar); // the staff gives it: no mana on this haste
+	bool   EpicHasteFor(Mob* tar);
+	bool   EpicHasteFits(Mob* tar, bool& has_it, bool& renew);
+	bool   TacticsEpicPet();                 // magician
+	bool   EpicOrbEmpty();
+	bool   RenewEpicOrb();
+	void   EpicItemSummoned(uint32 item_id); // Summon Orb landed
+	bool   TacticsEpicUpkeep();              // between fights
 
 	// Incoming damage (phase 19): taking almost none (no CH on a scratch)
 	bool TacticsTargetQuiet(Mob* tar) const;
@@ -1413,6 +1434,8 @@ private:
 	int       m_follow_pace          = 0;               // a following bot's speed cap, to keep pace with its leader...
 	uint32    m_follow_pace_ms       = 0;               // ...set this recently (it lapses on its own)
 	uint32    m_fidget_ms            = 0;   // next idle glance
+	int8      m_epic_use             = -1;  // ^epic use; -1 = not read yet
+	uint32    m_epic_click_ms        = 0;   // monk: next look at its epic
 	uint32    m_worth_log_ms         = 0;   // TacticsNotWorthIt logs at most this often
 	uint32    m_feign_spell_ms       = 0;   // a feign spell of ours lands then (necro / SK)...
 	int64     m_feign_spell_mana     = 0;   // ...our mana when we started it (spent = it landed)

@@ -5498,7 +5498,9 @@ bool Bot::TryRezOwnerCorpse()
 		return false;
 	}
 
-	const uint16 spell_id = ResurrectSpellFor(GetClass(), GetLevel());
+	// The cleric's epic: the best resurrection there is, for no mana.
+	const uint16 epic     = GetClass() == Class::Cleric ? EpicClickSpell() : 0;
+	const uint16 spell_id = epic ? epic : ResurrectSpellFor(GetClass(), GetLevel());
 	if (!IsValidSpell(spell_id)) {
 		return false;
 	}
@@ -5548,7 +5550,7 @@ bool Bot::TryRezOwnerCorpse()
 		Stand();
 	}
 
-	if (CastSpell(spell_id, corpse->GetID(), EQ::spells::CastingSlot::Gem2)) {
+	if (epic ? UseEpicClick(corpse) : CastSpell(spell_id, corpse->GetID(), EQ::spells::CastingSlot::Gem2)) {
 		m_owner_rez_retry_ms = now + kRezRetryMs;
 		++m_owner_rez_tries;
 		LogInfo("[BotTactics] [{}] resurrects [{}] with [{}]", GetCleanName(), corpse->GetName(), spells[spell_id].name);
@@ -6027,6 +6029,12 @@ bool Bot::TacticsSituationalBuffs(bool in_place)
 		return true;
 	}
 
+	// The epics used between fights: the staff's haste, the wizard's barrier,
+	// the magician's orb.
+	if (TacticsEpicUpkeep()) {
+		return true;
+	}
+
 	const bool   in_raid  = !p->raid_group.empty();
 	const uint32 my_group = p->RaidGroupOf(GetID());
 
@@ -6144,10 +6152,11 @@ bool Bot::TacticsHealerHoldsOptional() const
 	// Icewell: the cleric started every fight dry from buffing, the shaman
 	// healed alone and spent its last twenty seconds re-casting a resisted
 	// Malosini. A healer's mana is for heals first.
-	if (GetManaRatio() < kHealerOptionalManaPct) {
-		return true;
-	}
+	return GetManaRatio() < kHealerOptionalManaPct || TacticsCareUnderPressure();
+}
 
+bool Bot::TacticsCareUnderPressure() const
+{
 	const BotTacticsPlan* p = GetTacticsPlan();
 	if (!p) {
 		return false;

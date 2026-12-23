@@ -14,6 +14,7 @@ SET(zone_sources
     bot_raid.cpp
     bot_command.cpp
     bot_database.cpp
+    bot_epic_clicks.cpp
     bot_epics.cpp
     bot_tactics.cpp
     botspellsai.cpp
