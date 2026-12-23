@@ -312,6 +312,12 @@ bool SpellsOnlyUpClose(Mob* m)
 	return m && m->IsNPC() && m->GetSpecialAbility(SpecialAbility::CastingFromRangeImmunity);
 }
 
+// Nothing to wait for the mezzer for: a mez would never land on it.
+bool CanBeMezzed(Mob* m)
+{
+	return m && !m->GetSpecialAbility(SpecialAbility::MagicImmunity) && !m->GetSpecialAbility(SpecialAbility::MesmerizeImmunity);
+}
+
 // A belly caster that area-rampages as well (Derakor, King Tormax): the rampage
 // reaches 70% of its melee range (squared), spells land from all of it. Between
 // the two is a strip where a caster is safe and still does something: 26 to 29
@@ -1280,6 +1286,9 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 			if (!strip && SpellsOnlyUpClose(assist)) {
 				what += ", spells only land up close: casters move in";
 			}
+			if (assist->GetSpecialAbility(SpecialAbility::MagicImmunity)) {
+				what += ", immune to magic: casters save their mana";
+			}
 			if (enc->avoid_front) {
 				what += ", stay out of its front";
 			}
@@ -1750,7 +1759,7 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 
 		// Someone can mez: leave a fresh add to them for a moment. Taunting
 		// it now would only break the mez a second later.
-		if (p.has_mezzer && now - p.add_seen_ms[add] < kOffTankWaitMs) {
+		if (p.has_mezzer && now - p.add_seen_ms[add] < kOffTankWaitMs && CanBeMezzed(entity_list.GetMob(add))) {
 			continue;
 		}
 
@@ -6359,7 +6368,7 @@ bool Bot::TacticsHasMezWork() const
 
 	for (uint16 id : p->adds) {
 		Mob* m = entity_list.GetMob(id);
-		if (m && !m->IsMezzed() && id != p->assist_target_id) {
+		if (m && !m->IsMezzed() && id != p->assist_target_id && CanBeMezzed(m)) {
 			return true;
 		}
 	}
@@ -7209,7 +7218,7 @@ bool Bot::TacticsSnareRunner(Mob* tar)
 	// running (Veeshan's Peak 2026-10-24): the first snare that went off was
 	// cast after she fled.
 	const BotSpell snare = GetFirstBotSpellBySpellType(this, SpellType_Snare);
-	if (!IsValidSpell(snare.SpellId) || IsCasting() || GetMana() < snare.ManaCost || !CheckSpellRecastTimer(snare.SpellId)) {
+	if (!IsValidSpell(snare.SpellId) || TacticsMagicImmune(snare.SpellId, tar) || IsCasting() || GetMana() < snare.ManaCost || !CheckSpellRecastTimer(snare.SpellId)) {
 		return false;
 	}
 
@@ -7587,6 +7596,32 @@ float Bot::TacticsStripReach(Mob* tar) const
 		return 0.0f;
 	}
 	return outer;
+}
+
+bool Bot::TacticsMagicImmune(uint16 spell_id, Mob* tar)
+{
+	if (!IsValidSpell(spell_id) || !IsDetrimentalSpell(spell_id) || !tar || !tar->IsNPC() ||
+		!tar->GetSpecialAbility(SpecialAbility::MagicImmunity)) {
+		return false;
+	}
+
+	// Resisted or not, a spell changes how much the mob hates its caster
+	// (Mob::SpellOnTarget): a Terror still builds a tank's lead, a Concussion
+	// still lowers a wizard's.
+	if (IsEffectInSpell(spell_id, SE_InstantHate)) {
+		return false;
+	}
+
+	// ...so a knight that holds the mob keeps casting whatever it has.
+	if ((GetClass() == Class::Paladin || GetClass() == Class::ShadowKnight) && tar->GetTarget() == this) {
+		return false;
+	}
+
+	if (m_magic_immune_logged_id != tar->GetID()) {
+		m_magic_immune_logged_id = tar->GetID();
+		LogInfo("[BotTactics] [{}] saves its mana on [{}]: immune to magic", GetCleanName(), tar->GetCleanName());
+	}
+	return true;
 }
 
 bool Bot::TacticsSpellTooFar(uint16 spell_id, Mob* tar)
@@ -7998,6 +8033,7 @@ bool Bot::TacticsInterrupt(Mob* tar)
 	// A stun spell that lands before their cast does. It costs mana, so only
 	// for what is worth it, and a healer with work to do keeps its mana.
 	if (worth < kInterruptSpellWorth || caster->GetSpecialAbility(SpecialAbility::StunImmunity) ||
+		caster->GetSpecialAbility(SpecialAbility::MagicImmunity) ||
 		caster->IsStunned() || TacticsHealerHoldsOptional()) {
 		return false;
 	}
@@ -9302,7 +9338,7 @@ bool Bot::TacticsRescue()
 		if (!mine) {
 			return;
 		}
-		if (id != p->assist_target_id && p->has_mezzer) {
+		if (id != p->assist_target_id && p->has_mezzer && CanBeMezzed(m)) {
 			const auto seen = p->add_seen_ms.find(id);
 			if (seen != p->add_seen_ms.end() && now - seen->second < kOffTankWaitMs) {
 				return;

@@ -1029,6 +1029,7 @@ public:
 	float TacticsHealerStandoff() const;   // a raid healer's distance from the mob; 0 = the class's own
 	float TacticsBellyReach(Mob* tar) const; // spells only land on `tar` from this close; 0 = from anywhere
 	float TacticsStripReach(Mob* tar) const; // `tar` area-rampages as well: the outer edge of where a caster is safe; 0 = no such mob, or we stay back
+	bool TacticsMagicImmune(uint16 spell_id, Mob* tar); // `tar` is immune to magic: this spell would do nothing to it
 	bool TacticsSpellTooFar(uint16 spell_id, Mob* tar); // ...and we are further: it would be resisted
 	bool TacticsNoPetNow();                // a raid's area rampager is up: no new pet until it is over
 	bool TacticsRaidHealerBuffOk(uint16 spell_id, Mob* tar) const; // a raid healer's mana for this buff
@@ -1366,6 +1367,7 @@ private:
 	bool      m_aggro_backoff        = false; // holding damage until the tank's lead is back
 	uint32    m_situational_check_ms = 0;
 	uint16    m_no_pet_logged_id     = 0;     // TacticsNoPetNow said so for this mob
+	uint16    m_magic_immune_logged_id = 0;  // TacticsMagicImmune said so for this mob
 	uint16    m_too_far_logged_id    = 0;     // TacticsSpellTooFar said so for this mob
 	uint32    m_group_heal_check_ms  = 0;
 	bool      m_rest_buffs_done      = false; // raid healer: this rest's buff mana is spent (RefreshTactics)
