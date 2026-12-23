@@ -312,6 +312,14 @@ bool SpellsOnlyUpClose(Mob* m)
 	return m && m->IsNPC() && m->GetSpecialAbility(SpecialAbility::CastingFromRangeImmunity);
 }
 
+// What `n` thinks of us. Asked of us, as Mob::CheckWillAggro does: asked of
+// the NPC it is what we think of `n`, always indifferent for a player, and
+// Hoshkar walked in on a raid that was never warned (Veeshan's Peak 2026-12-23).
+FACTION_VALUE FactionTo(Mob* n, Mob* us)
+{
+	return us->GetReverseFactionCon(n);
+}
+
 // Nothing to wait for the mezzer for: a mez would never land on it.
 bool CanBeMezzed(Mob* m)
 {
@@ -2564,7 +2572,7 @@ void BotTactics::AutoPull(BotTacticsPlan& p, Raid* raid, const std::vector<Mob*>
 		}
 
 		// Not the friendly locals (guards, citizens).
-		if (n->GetReverseFactionCon(leader) < FACTION_INDIFFERENTLY) {
+		if (FactionTo(n, leader) < FACTION_INDIFFERENTLY) {
 			continue;
 		}
 		if (!puller->IsAttackAllowed(n)) {
@@ -2610,7 +2618,7 @@ void BotTactics::AutoPull(BotTacticsPlan& p, Raid* raid, const std::vector<Mob*>
 			const bool  linked  = n->GetPrimaryFaction() && s->GetPrimaryFaction() == n->GetPrimaryFaction() &&
 				d2 <= kAutoPullSocialDist * kAutoPullSocialDist;
 			const bool  roaming = (s->IsRoamer() || s->GetGrid() > 0) && d2 <= kRoamerJoinDist * kRoamerJoinDist &&
-				s->GetReverseFactionCon(leader) >= FACTION_THREATENINGLY;
+				FactionTo(s, leader) >= FACTION_THREATENINGLY;
 			if (linked || roaming) {
 				++socials;
 			}
@@ -3599,7 +3607,7 @@ void BotTactics::BossWarning(BotTacticsPlan& p, Raid* raid, Group* group, Mob* l
 		if (
 			!IsBossFight(p, n, leader->GetLevel()) ||
 			Mob::GetLevelCon(leader->GetLevel(), n->GetLevel()) == ConsiderColor::Gray ||
-			n->GetReverseFactionCon(leader) < FACTION_THREATENINGLY
+			FactionTo(n, leader) < FACTION_THREATENINGLY
 		) {
 			continue;
 		}
