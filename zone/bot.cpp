@@ -3501,6 +3501,12 @@ void Bot::CheckCombatRange(Mob* tar, float tar_distance, bool& atCombatRange, co
 
 	float caster_distance_max = GetBotCasterMaxRange(melee_distance_max, tar);
 
+	// The rampage and the spells of such a mob both reach along the ground. A
+	// giant's middle is 15 above ours: 27 on the slope was 22 from Derakor,
+	// inside his area rampage (bot_tactics.cpp, SafeSpellStrip).
+	const float caster_distance = TacticsStripReach(tar) > 0.0f ?
+		DistanceSquaredNoZ(m_Position, tar->GetPosition()) : tar_distance;
+
 	bool atArcheryRange = IsArcheryRange(tar);
 
 	SetRangerCombatWeapon(atArcheryRange);
@@ -3509,7 +3515,7 @@ void Bot::CheckCombatRange(Mob* tar, float tar_distance, bool& atCombatRange, co
 	if (IsBotArcher() && atArcheryRange) {
 		atCombatRange = true;
 	}
-	else if (caster_distance_max && tar_distance <= caster_distance_max && stop_melee_level) {
+	else if (caster_distance_max && caster_distance <= caster_distance_max && stop_melee_level) {
 		atCombatRange = true;
 	}
 	else if (tar_distance <= melee_distance) {
@@ -11730,7 +11736,8 @@ float Bot::GetBotCasterMaxRange(float melee_distance_max, Mob* tar) {// Calculat
 	// it. The line above put every caster at 67 from a dragon whose range is 60.
 	// Over ^casterrange too: from further out nothing lands.
 	if (const float belly = caster_distance_max > 0.0f ? TacticsBellyReach(tar) : 0.0f; belly > 0.0f) {
-		caster_distance_max = std::min(caster_distance_max, belly * belly);
+		// One that area-rampages as well: right at the edge, never closer.
+		caster_distance_max = TacticsStripReach(tar) > 0.0f ? belly * belly : std::min(caster_distance_max, belly * belly);
 	}
 	return caster_distance_max;
 }
