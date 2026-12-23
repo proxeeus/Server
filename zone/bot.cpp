@@ -3314,16 +3314,8 @@ bool Bot::TrySecondaryWeaponAttacks(Mob* tar, const EQ::ItemInstance* s_item) {
 				s_itemdata = s_item->GetItem();
 			}
 
-			if (!s_itemdata) {
-				return false;
-			}
-
-			bool use_fist = true;
-			if (s_itemdata) {
-				use_fist = false;
-			}
-
-			if (use_fist || !s_itemdata->IsType2HWeapon()) {
+			// A monk with nothing in the off hand strikes with the bare fist
+			if (!s_itemdata || !s_itemdata->IsType2HWeapon()) {
 
 				// v29c 0x41d55b: rand(1, 375) <= Dual Wield + level, the same
 				// as Client::CheckDualWield (attack.cpp). Bots rolled /400.
