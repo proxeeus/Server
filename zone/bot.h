@@ -152,6 +152,7 @@ struct BotStep {
 
 class Bot : public NPC {
 	friend class Mob;
+	friend class BotEpics;
 public:
 	// Class enums
 	enum BotTradeType {	// types of trades a bot can do
@@ -589,6 +590,10 @@ public:
 	// "GET" Class Methods
 	uint32 GetBotID() const { return _botID; }
 	uint32 GetBotOwnerCharacterID() const { return _botOwnerCharacterID; }
+	// Unix time of the last save in the world, as it was when the bot was
+	// loaded; 0 for a bot that was never loaded (just created or invited).
+	uint32 GetLastSeenInWorld() const { return m_last_seen_in_world; }
+	void SetLastSeenInWorld(uint32 unix_time) { m_last_seen_in_world = unix_time; }
 	uint32 GetBotSpellID() const { return npc_spells_id; }
 	Mob* GetBotOwner() { return this->_botOwner; }
 	uint32 GetBotArcheryRange();
@@ -1370,6 +1375,7 @@ private:
 	uint16    m_magic_immune_logged_id = 0;  // TacticsMagicImmune said so for this mob
 	uint16    m_too_far_logged_id    = 0;     // TacticsSpellTooFar said so for this mob
 	uint32    m_group_heal_check_ms  = 0;
+	uint32    m_last_seen_in_world   = 0;     // GetLastSeenInWorld
 	bool      m_rest_buffs_done      = false; // raid healer: this rest's buff mana is spent (RefreshTactics)
 	uint32    m_era_sit_start_ms     = 0;     // when the current sit began (era regen's 60 s bonus)
 	bool      m_era_was_sitting      = false;

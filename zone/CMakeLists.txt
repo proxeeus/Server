@@ -14,6 +14,7 @@ SET(zone_sources
     bot_raid.cpp
     bot_command.cpp
     bot_database.cpp
+    bot_epics.cpp
     bot_tactics.cpp
     botspellsai.cpp
     cheat_manager.cpp
@@ -186,6 +187,7 @@ SET(zone_headers
     bot.h
     bot_command.h
     bot_database.h
+    bot_epics.h
     bot_structs.h
     bot_tactics.h
     cheat_manager.h
