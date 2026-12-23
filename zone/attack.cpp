@@ -7191,7 +7191,7 @@ bool Mob::HasOffHandRounds()
 
 // Combat:NPCTripleAttackInLiveRounds: a third main hand attack after a double attack, for NPCs flagged with
 // SpecialAbility::TripleAttack. The chance is the one the old rounds use (level + NPCTripleAttackModifier).
-// Not for NPCs with an off hand (they already reach four attacks), pets, charmed NPCs or mercenaries.
+// Not for NPCs whose off hand can attack (they already reach four attacks), pets, charmed NPCs or mercenaries.
 bool Mob::CheckNPCTripleAttack()
 {
 	if (!RuleB(Combat, NPCTripleAttackInLiveRounds) || !GetSpecialAbility(SpecialAbility::TripleAttack)) {
@@ -7203,7 +7203,12 @@ bool Mob::CheckNPCTripleAttack()
 	}
 
 	if (CanThisClassDualWield() && HasOffHandRounds()) {
-		return false;
+		// NPC::Attack cancels the off hand swing when the item there is not a one hand weapon (a shield, an orb),
+		// so only an off hand that can swing takes the place of the triple
+		const auto *item = database.GetItem(GetEquippedItemFromTextureSlot(EQ::textures::weaponSecondary));
+		if (!item || item->IsType1HWeapon()) {
+			return false;
+		}
 	}
 
 	return zone->random.Int(0, 99) < (GetLevel() + NPCTripleAttackModifier);
