@@ -144,6 +144,7 @@ struct BotStep {
 	glm::vec3 goal      = glm::vec3(0.0f); // ...then here
 	bool      has_via   = false;
 	glm::vec3 anchor    = glm::vec3(0.0f); // where the mob stood when we set off
+	float     arrive    = 0.0f;            // this close to the goal is there (StepBegin sets it)
 	uint32    until_ms  = 0;               // walking, until then at most (0 = not walking)
 	uint32    react_ms  = 0;               // seen in its front: move at this time
 	uint32    rest_ms   = 0;               // no new walk before this
@@ -1027,6 +1028,7 @@ public:
 	bool TacticsChainCheck();              // our turn in the chain: cast it
 	float TacticsHealerStandoff() const;   // a raid healer's distance from the mob; 0 = the class's own
 	float TacticsBellyReach(Mob* tar) const; // spells only land on `tar` from this close; 0 = from anywhere
+	float TacticsStripReach(Mob* tar) const; // `tar` area-rampages as well: the outer edge of where a caster is safe; 0 = no such mob, or we stay back
 	bool TacticsSpellTooFar(uint16 spell_id, Mob* tar); // ...and we are further: it would be resisted
 	bool TacticsNoPetNow();                // a raid's area rampager is up: no new pet until it is over
 	bool TacticsRaidHealerBuffOk(uint16 spell_id, Mob* tar) const; // a raid healer's mana for this buff
@@ -1220,7 +1222,7 @@ public:
 	bool TacticsStepBehind(Mob* tar, float dist);     // true = set off
 	bool TacticsPetStepping(Mob* pet, Mob* tar);
 	bool TacticsPetStepBehind(Mob* pet, Mob* tar, float dist);
-	static bool StepBegin(Mob* mover, BotStep& s, Mob* tar, const glm::vec3& goal);
+	static bool StepBegin(Mob* mover, BotStep& s, Mob* tar, const glm::vec3& goal, float arrive = 0.0f); // 0 = the usual tolerance
 	static bool StepContinue(Mob* mover, BotStep& s, Mob* tar);
 	static bool StepBehind(Mob* mover, BotStep& s, Mob* tar, float dist);
 

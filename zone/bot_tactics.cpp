@@ -67,6 +67,9 @@ constexpr float  kRaidHealerRange    = 60.0f; // ...a raid's other healers here:
 constexpr float  kRaidHealerSlack    = 10.0f; // ...and on a boss that hits around itself they back out to this much less
 constexpr float  kOutrangeMax      = 66.0f;  // an area spell wider than this reaches the chain's clerics too: nobody backs off from it
 constexpr float  kBellyReachShare  = 0.9f;   // a mob that spells only reach up close: casters stand this share of its melee range away
+constexpr float  kStripMargin       = 1.0f;   // ...and if it area-rampages too: between the two reaches, this far from either
+constexpr float  kStripArrive       = 1.0f;   // that strip is a few units wide: a walk into it ends this close to its goal
+constexpr uint32 kStripRepositionMs = 1000;   // out of the strip on the rampage's side: look again this often
 constexpr uint8  kGroupHealMinHurt     = 3;     // a group heal is for this many of the group...
 constexpr float  kGroupHealHPPct       = 75.0f; // ...each under this much health...
 constexpr float  kGroupHealUseShare    = 0.8f;  // ...and missing this share of what it gives
@@ -307,6 +310,20 @@ float MeleeReach(Mob* m, Mob* other)
 bool SpellsOnlyUpClose(Mob* m)
 {
 	return m && m->IsNPC() && m->GetSpecialAbility(SpecialAbility::CastingFromRangeImmunity);
+}
+
+// A belly caster that area-rampages as well (Derakor, King Tormax): the rampage
+// reaches 70% of its melee range (squared), spells land from all of it. Between
+// the two is a strip where a caster is safe and still does something: 26 to 29
+// from Derakor, 32 to 36 from Tormax. False: not such a mob.
+bool SafeSpellStrip(Mob* m, Mob* caster, float& inner, float& outer)
+{
+	if (!SpellsOnlyUpClose(m) || !m->GetSpecialAbility(SpecialAbility::AreaRampage)) {
+		return false;
+	}
+	inner = RampageReach(m) + kStripMargin;
+	outer = MeleeReach(m, caster) - kStripMargin;
+	return outer > inner;
 }
 
 int TankWeight(Mob* m)
@@ -1245,13 +1262,22 @@ void BotTactics::Rebuild(BotTacticsPlan& p, Raid* raid, Group* group)
 
 			// Say what changes, so the player knows the bots know the fight.
 			std::string what;
-			if (enc->learned && enc->caster_min_range > kOutrangeMax) {
+			float       inner = 0.0f;
+			float       outer = 0.0f;
+			const bool  strip = SafeSpellStrip(assist, assist, inner, outer);
+			if (strip) {
+				what += fmt::format(
+					", spells only land up close and it area-rampages: casters stand {:.0f} to {:.0f} away, healers further back",
+					inner, outer
+				);
+			}
+			else if (enc->learned && enc->caster_min_range > kOutrangeMax) {
 				what += ", its area spell reaches everyone: nobody backs off";
 			}
 			else if (enc->caster_min_range > 0.0f) {
 				what += fmt::format(", casters and healers {:.0f} back", enc->caster_min_range);
 			}
-			if (SpellsOnlyUpClose(assist)) {
+			if (!strip && SpellsOnlyUpClose(assist)) {
 				what += ", spells only land up close: casters move in";
 			}
 			if (enc->avoid_front) {
@@ -7540,7 +7566,27 @@ float Bot::TacticsBellyReach(Mob* tar) const
 	if (!SpellsOnlyUpClose(tar) || GetClass() == Class::Cleric) {
 		return 0.0f;
 	}
-	return MeleeReach(tar, const_cast<Bot*>(this)) * kBellyReachShare;
+
+	Bot*  me    = const_cast<Bot*>(this);
+	float inner = 0.0f;
+	float outer = 0.0f;
+	if (SafeSpellStrip(tar, me, inner, outer)) {
+		return TacticsStripReach(tar);
+	}
+	return MeleeReach(tar, me) * kBellyReachShare;
+}
+
+float Bot::TacticsStripReach(Mob* tar) const
+{
+	// A raid's druids and shamans are worth more healing from out of the
+	// rampage's reach than nuking at the edge of it.
+	float inner = 0.0f;
+	float outer = 0.0f;
+	if (GetClass() == Class::Cleric || TacticsHealerStandoff() > 0.0f ||
+		!SafeSpellStrip(tar, const_cast<Bot*>(this), inner, outer)) {
+		return 0.0f;
+	}
+	return outer;
 }
 
 bool Bot::TacticsSpellTooFar(uint16 spell_id, Mob* tar)
@@ -7597,10 +7643,18 @@ bool Bot::TacticsEncounterPositioning(Mob* tar)
 	float       min_range = caster ? p->encounter.caster_min_range : 0.0f;
 	const float unsafe    = min_range; // closer than this it reaches us
 	float       cap       = 0.0f;
-	if (const float standoff = TacticsHealerStandoff(); min_range > 0.0f && standoff > 0.0f) {
+	float       inner     = 0.0f;
+	float       outer     = 0.0f;
+	// Past its rampage and still close enough for spells to land (SafeSpellStrip)
+	const bool  strip     = caster && TacticsStripReach(tar) > 0.0f && SafeSpellStrip(tar, this, inner, outer);
+	if (strip) {
+		min_range = inner;
+		cap       = outer;
+	}
+	else if (const float standoff = TacticsHealerStandoff(); min_range > 0.0f && standoff > 0.0f) {
 		min_range = std::max(min_range, standoff - kRaidHealerSlack);
 	}
-	if (caster && min_range > 0.0f) {
+	if (!strip && caster && min_range > 0.0f) {
 		float melee_distance_max = 0.0f;
 		float melee_distance     = 0.0f;
 		CalcMeleeDistances(
@@ -7628,9 +7682,9 @@ bool Bot::TacticsEncounterPositioning(Mob* tar)
 		return false;
 	}
 
-	m_encounter_reposition_ms = now + kTankRepositionMs;
+	m_encounter_reposition_ms = now + (strip ? kStripRepositionMs : kTankRepositionMs);
 
-	float want_dist = too_close ? min_range + 5.0f : dist;
+	float want_dist = too_close ? (strip ? outer : min_range + 5.0f) : dist;
 	if (cap > 0.0f) {
 		want_dist = std::min(want_dist, cap);
 	}
@@ -7665,19 +7719,19 @@ bool Bot::TacticsEncounterPositioning(Mob* tar)
 			dest      = at;
 			dest_dist = d;
 		}
-		if (d >= want_dist - 3.0f) {
+		if (d >= want_dist - (strip ? kStripArrive : 3.0f)) {
 			break;
 		}
 	}
 	if (dest_dist < 0.0f) {
 		return false;
 	}
-	if (!in_front && dest_dist < dist + 5.0f) {
+	if (!in_front && dest_dist < (strip ? inner : dist + 5.0f)) {
 		m_encounter_reposition_ms = now + kNoRoomRetryMs; // walls all round: heal from here
 		return false;
 	}
 
-	StepBegin(this, m_step, tar, glm::vec3(dest)); // walked; facing it on arrival
+	StepBegin(this, m_step, tar, glm::vec3(dest), strip ? kStripArrive : 0.0f); // walked; facing it on arrival
 	LogInfo(
 		"[BotTactics] [{}] repositions for [{}] ({})", GetCleanName(), tar->GetCleanName(),
 		in_front ? "out of its front" : "out of its reach"
@@ -9424,7 +9478,7 @@ constexpr float  kStepLedge        = 15.0f;  // same ledge / bridge guard as the
 
 } // namespace
 
-bool Bot::StepBegin(Mob* mover, BotStep& s, Mob* tar, const glm::vec3& goal)
+bool Bot::StepBegin(Mob* mover, BotStep& s, Mob* tar, const glm::vec3& goal, float arrive)
 {
 	if (!mover || !tar) {
 		return false;
@@ -9453,6 +9507,7 @@ bool Bot::StepBegin(Mob* mover, BotStep& s, Mob* tar, const glm::vec3& goal)
 	s.target_id = tar->GetID();
 	s.goal      = goal;
 	s.anchor    = at;
+	s.arrive    = arrive > 0.0f ? arrive : kStepArrive;
 
 	// Long enough to walk it, with slack; then we give up (TacticsStepping).
 	const float walk = s.has_via ?
@@ -9498,7 +9553,8 @@ bool Bot::StepContinue(Mob* mover, BotStep& s, Mob* tar)
 	const glm::vec3 me(mover->GetPosition());
 	auto arrived = [&](const glm::vec3& p) {
 		const float d2 = DistanceSquaredNoZ(me, p);
-		return d2 <= kStepArrive * kStepArrive || (!mover->IsMoving() && d2 <= kStepArriveIdle * kStepArriveIdle);
+		const float idle = s.arrive < kStepArrive ? s.arrive * 1.5f : kStepArriveIdle;
+		return d2 <= s.arrive * s.arrive || (!mover->IsMoving() && d2 <= idle * idle);
 	};
 
 	if (s.has_via) {
