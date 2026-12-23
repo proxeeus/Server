@@ -815,7 +815,7 @@ bool TrilogyClient::CombatPacketReliable(uint16_t opcode, const uint8_t* data, u
 std::string TrilogyClient::TakeCombatStats()
 {
 	const auto s = fmt::format(
-		" combat rel={} unrel={} superseded={} stale={} capped={} cast rel={} unrel={} swings={} waited<={}ms lost={}",
+		" combat rel={} unrel={} superseded={} stale={} capped={} cast rel={} unrel={} swings={} waited<={}ms left_out={}",
 		m_combat_sent_reliable,
 		m_combat_sent_unreliable,
 		m_combat_superseded,
@@ -870,8 +870,10 @@ uint32_t TrilogyClient::AnimLength(uint16_t spawn_id, int anim)
 	return m ? Trilogy::Swings::Length(m->GetRace(), m->GetGender(), anim) : 0;
 }
 
-void TrilogyClient::SendSwing(uint32_t spawn_id, int anim, float speed)
+void TrilogyClient::SendSwing(uint32_t spawn_id, int anim)
 {
+	constexpr float speed = 1.0f; // as the client plays its own (0x4a3c49)
+
 	Trilogy::structs::Attack_Struct out{};
 	out.spawn_id = static_cast<int32_t>(spawn_id);
 	out.type     = static_cast<int8_t>(anim);
