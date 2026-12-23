@@ -15501,6 +15501,7 @@ void TrilogyZoneServer::Tick()
 		// v29c freezes on tight 0x8021 bursts (observed ^spells with 9 lines
 		// in <50 ms); we cap outbound chat at 20 lines/s.
 		if (s.trilogy_client) {
+			s.trilogy_client->SendDueSwings();
 			s.trilogy_client->DrainPendingText();
 		}
 

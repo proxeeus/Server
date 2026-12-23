@@ -230,6 +230,7 @@ public:
 	static bool IsValidRaceClassCombo(uint16 r, uint8 c);
 	bool IsValidName();
 	static bool IsValidName(std::string& name);
+	uint32 GetEquipmentMaterial(uint8 material_slot) const override;
 	bool Spawn(Client* botCharacterOwner);
 	void SetLevel(uint8 in_level, bool command = false) override;
 	void FillSpawnStruct(NewSpawn_Struct* ns, Mob* ForWho) override;
@@ -1504,6 +1505,7 @@ private:
 	// Private "Inventory" Methods
 	void GetBotItems(EQ::InventoryProfile &inv);
 	void BotAddEquipItem(uint16 slot_id, uint32 item_id);
+	void SendFistsGlow();
 
 	// Private "Pet" Methods
 	bool LoadPet();	// Load and spawn bot pet if there is one

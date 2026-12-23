@@ -20,6 +20,7 @@
 
 #include "client.h"
 #include "trilogy_cursor.h"
+#include "trilogy_swings.h"
 #include "../common/eq_stream_intf.h"
 #include "../common/patches/trilogy_structs.h"
 
@@ -337,6 +338,9 @@ public:
 	// kTextDrainIntervalMs.  Called from TrilogyZoneServer::Tick() each
 	// iteration.  See m_pending_text_q comment in the header for why.
 	void DrainPendingText();
+
+	// Send the swings whose turn has come (see trilogy_swings.h). Every Tick.
+	void SendDueSwings();
 
 	// " combat rel=.. unrel=.. superseded=.. stale=.. capped=.. cast rel=.. unrel=.."
 	// for the BW diag line; resets the counters.
@@ -1198,6 +1202,11 @@ private:
 		bool                  reliable;     // false → a bystander event, sent without ARQ
 	};
 	std::deque<PendingCombatPacket> m_pending_combat_q;
+
+	// Swings waiting for the client to finish the one before (trilogy_swings.h).
+	Trilogy::Swings m_swings{[this](uint32_t spawn_id, int anim, float speed) { SendSwing(spawn_id, anim, speed); }};
+	void SendSwing(uint32_t spawn_id, int anim, float speed);
+	static uint32_t AnimLength(uint16_t spawn_id, int anim);
 
 	int      m_fatigue              = 0;
 	int      m_fatigue_at_last_tick = 0;

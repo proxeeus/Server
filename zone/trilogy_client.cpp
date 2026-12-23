@@ -815,15 +815,22 @@ bool TrilogyClient::CombatPacketReliable(uint16_t opcode, const uint8_t* data, u
 std::string TrilogyClient::TakeCombatStats()
 {
 	const auto s = fmt::format(
-		" combat rel={} unrel={} superseded={} stale={} capped={} cast rel={} unrel={}",
+		" combat rel={} unrel={} superseded={} stale={} capped={} cast rel={} unrel={} swings={} waited<={}ms lost={}",
 		m_combat_sent_reliable,
 		m_combat_sent_unreliable,
 		m_combat_superseded,
 		m_combat_stale,
 		m_combat_capped,
 		m_cast_sent_reliable,
-		m_cast_sent_unreliable
+		m_cast_sent_unreliable,
+		m_swings.sent,
+		m_swings.longest_wait,
+		m_swings.dropped
 	);
+
+	m_swings.sent         = 0;
+	m_swings.longest_wait = 0;
+	m_swings.dropped      = 0;
 
 	m_combat_sent_reliable   = 0;
 	m_combat_sent_unreliable = 0;
@@ -849,6 +856,35 @@ void TrilogyClient::QueueTextPacket(uint16_t opcode, const uint8_t* data, uint32
 	// Else queue — DrainPendingText() will send it as soon as a token is
 	// available, preserving FIFO order across the chat / animation stream.
 	EnqueueCombatPacket(opcode, data, size);
+}
+
+static uint64_t SwingClock()
+{
+	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+uint32_t TrilogyClient::AnimLength(uint16_t spawn_id, int anim)
+{
+	Mob* m = entity_list.GetMob(spawn_id);
+	return m ? Trilogy::Swings::Length(m->GetRace(), m->GetGender(), anim) : 0;
+}
+
+void TrilogyClient::SendSwing(uint32_t spawn_id, int anim, float speed)
+{
+	Trilogy::structs::Attack_Struct out{};
+	out.spawn_id = static_cast<int32_t>(spawn_id);
+	out.type     = static_cast<int8_t>(anim);
+	memcpy(&out.a_unknown2[3], &speed, sizeof(speed)); // float at +8
+
+	// Routed through combat-event token bucket — see QueueTextPacket comment.
+	QueueTextPacket(0x9f20, reinterpret_cast<const uint8_t*>(&out),
+	                static_cast<uint32_t>(sizeof(out)));
+}
+
+void TrilogyClient::SendDueSwings()
+{
+	m_swings.Due(SwingClock());
 }
 
 void TrilogyClient::DrainPendingText()
@@ -2430,6 +2466,8 @@ void TrilogyClient::HandleDeleteSpawn(const EQApplicationPacket* app)
 
 	// Don't send delete for our own entity.
 	if (spawn_id == GetID()) return;
+
+	m_swings.Forget(spawn_id);
 
 	Trilogy::structs::DeleteSpawn_Struct ds_out{};
 	memset(&ds_out, 0, sizeof(ds_out));
@@ -5656,11 +5694,20 @@ void TrilogyClient::HandleBeginCast(const EQApplicationPacket* app)
 	// casting bar, the client's own recast handling) stays reliable.
 	const bool reliable = !RuleB(Zone, TrilogyBystanderCombatUnreliable) ||
 		!IsBystanderEvent(static_cast<uint32_t>(out.caster_id), 0);
-	m_tzs->SendToSession(m_session_key, 0xa920,
-	                     reinterpret_cast<const uint8_t*>(&out),
-	                     static_cast<uint32_t>(sizeof(out)),
-	                     reliable);
-	++(reliable ? m_cast_sent_reliable : m_cast_sent_unreliable);
+	// The client starts the casting gesture from this packet (0x4c86f8).
+	const int  gesture = IsValidSpell(emu->spell_id) ? spells[emu->spell_id].casting_animation : 0;
+	const bool ours    = static_cast<uint32_t>(out.caster_id) == m_player_spawn_id;
+	m_swings.React(
+		static_cast<uint32_t>(out.caster_id), Trilogy::Swings::Reaction::Cast,
+		gesture, AnimLength(emu->caster_id, gesture), SwingClock(), !ours,
+		[this, out, reliable] {
+			m_tzs->SendToSession(m_session_key, 0xa920,
+			                     reinterpret_cast<const uint8_t*>(&out),
+			                     static_cast<uint32_t>(sizeof(out)),
+			                     reliable);
+			++(reliable ? m_cast_sent_reliable : m_cast_sent_unreliable);
+		}
+	);
 }
 
 // ============================================================
@@ -5780,11 +5827,24 @@ void TrilogyClient::FlushPendingCastOn(bool spell_landed)
 			static_cast<uint32_t>(m_pending_caston_data.source_id),
 			static_cast<uint32_t>(m_pending_caston_data.target_id)
 		);
-	m_tzs->SendToSession(m_session_key, 0x4620,
-	                     reinterpret_cast<const uint8_t*>(&m_pending_caston_data),
-	                     static_cast<uint32_t>(sizeof(m_pending_caston_data)),
-	                     caston_reliable);
-	++(caston_reliable ? m_cast_sent_reliable : m_cast_sent_unreliable);
+	// The client makes the caster gesture once more as the spell lands
+	// (0x4b3b47). A buff icon of ours never waits.
+	const uint32_t caster  = static_cast<uint32_t>(m_pending_caston_data.source_id);
+	const uint16_t spell   = static_cast<uint16_t>(m_pending_caston_data.spell_id);
+	const int      gesture = IsValidSpell(spell) ? spells[spell].casting_animation : 0;
+	const uint16_t mob_id  = caster == m_player_spawn_id ? GetID() : static_cast<uint16_t>(caster);
+	const auto     caston  = m_pending_caston_data;
+	m_swings.React(
+		caster, Trilogy::Swings::Reaction::Landing,
+		gesture, AnimLength(mob_id, gesture), SwingClock(), !caston_reliable,
+		[this, caston, caston_reliable] {
+			m_tzs->SendToSession(m_session_key, 0x4620,
+			                     reinterpret_cast<const uint8_t*>(&caston),
+			                     static_cast<uint32_t>(sizeof(caston)),
+			                     caston_reliable);
+			++(caston_reliable ? m_cast_sent_reliable : m_cast_sent_unreliable);
+		}
+	);
 	// Track whether this was a self-cast resist for duplicate-message suppression.
 	m_last_caston_was_self_resist = !spell_landed &&
 		m_pending_caston_data.target_id == m_pending_caston_data.source_id &&
@@ -6001,8 +6061,20 @@ void TrilogyClient::HandleDamage(const EQApplicationPacket* app)
 	out.damage = static_cast<int32_t>(emu->damage);
 
 	// Routed through combat-event token bucket — see QueueTextPacket comment.
-	QueueTextPacket(0x5820, reinterpret_cast<const uint8_t*>(&out),
-	                static_cast<uint32_t>(sizeof(out)));
+	auto send = [this, out] {
+		QueueTextPacket(0x5820, reinterpret_cast<const uint8_t*>(&out),
+		                static_cast<uint32_t>(sizeof(out)));
+	};
+
+	// A hit makes an idle target flinch (0x4c6fb6).
+	if (out.damage > 0) {
+		constexpr int flinch = Trilogy::Swings::kFlinch;
+		m_swings.React(static_cast<uint32_t>(out.target), Trilogy::Swings::Reaction::Flinch,
+		               flinch, AnimLength(emu->target, flinch), SwingClock(), true, send);
+	}
+	else {
+		send();
+	}
 }
 
 // ============================================================
@@ -6267,6 +6339,8 @@ void TrilogyClient::HandleDeath(const EQApplicationPacket* app)
 	if (!app || app->size < sizeof(::Death_Struct)) return;
 	const auto* emu = reinterpret_cast<const ::Death_Struct*>(app->pBuffer);
 
+	m_swings.Forget(TranslateId(emu->spawn_id));
+
 	Trilogy::structs::Death_Struct out{};
 	memset(&out, 0, sizeof(out));
 	out.spawn_id     = static_cast<int32_t>(TranslateId(emu->spawn_id));
@@ -6522,9 +6596,8 @@ void TrilogyClient::ReportTrilogyChannels()
 // EQEmu Animation_Struct: { uint16 spawnid, uint8 speed, uint8 action } = 4 bytes
 // Trilogy Attack_Struct (OP_Attack 0x9f20): { int32 spawn_id, int8 type, int8[7] unknown } = 12 bytes
 //
-// unknown[5]=0x80 and unknown[6]=0x3F make bytes 8-11 the float 1.0: the
-// client plays dword @4 as the animation at float speed @8 (0x496743
-// compare 0x209f → 0x48ed3b).
+// The client plays dword @4 as the animation at float speed @8 (0x496743
+// compare 0x209f → 0x48ed3b), one at a time per spawn: trilogy_swings.h.
 // ============================================================
 void TrilogyClient::HandleAnimation(const EQApplicationPacket* app)
 {
@@ -6537,16 +6610,9 @@ void TrilogyClient::HandleAnimation(const EQApplicationPacket* app)
 	if (!IsCombatEventCloseToObserver(emu->spawnid, 0))
 		return;
 
-	Trilogy::structs::Attack_Struct out{};
-	memset(&out, 0, sizeof(out));
-	out.spawn_id         = static_cast<int32_t>(TranslateId(emu->spawnid));
-	out.type             = static_cast<int8_t>(emu->action);
-	out.a_unknown2[5]    = static_cast<int8_t>(0x80);
-	out.a_unknown2[6]    = static_cast<int8_t>(0x3F);
-
-	// Routed through combat-event token bucket — see QueueTextPacket comment.
-	QueueTextPacket(0x9f20, reinterpret_cast<const uint8_t*>(&out),
-	                static_cast<uint32_t>(sizeof(out)));
+	// SendDueSwings puts it on the wire this Tick, or when the spawn's swing
+	// before it has ended.
+	m_swings.Add(TranslateId(emu->spawnid), emu->action, AnimLength(emu->spawnid, emu->action), SwingClock());
 }
 
 // ============================================================
