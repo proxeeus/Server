@@ -82,6 +82,37 @@ std::string About(uint32 seconds)
 	return fmt::format("{} second{}", seconds, seconds != 1 ? "s" : "");
 }
 
+// Both ways a player can look it up: /loc shows y first, #loc shows x first.
+std::string Spot(float x, float y)
+{
+	return fmt::format("/loc {:.0f}, {:.0f} (#loc: x {:.0f}, y {:.0f})", y, x, x, y);
+}
+
+// "1700 to the west", for a way of dx, dy. North is +y and west is +x.
+std::string FarAndWhere(float dx, float dy)
+{
+	static const char* names[] = { "north", "northwest", "west", "southwest", "south", "southeast", "east", "northeast" };
+
+	const float distance = std::hypot(dx, dy);
+	const int   eighth   = static_cast<int>(std::lround(std::atan2(dx, dy) / (std::acos(-1.0) / 4)));
+
+	return fmt::format(
+		"{:.0f} to the {}",
+		distance < 1000 ? std::round(distance / 10) * 10 : std::round(distance / 100) * 100,
+		names[(eighth + 8) % 8]
+	);
+}
+
+// Added to a text that names the spot; empty where it does not help.
+std::string WayFrom(const Mob* from, const std::string& zone_short, float x, float y)
+{
+	if (!from || zone_short != zone->GetShortName() || std::hypot(x - from->GetX(), y - from->GetY()) <= kSummonRange) {
+		return "";
+	}
+
+	return fmt::format(" It is about {} of you.", FarAndWhere(x - from->GetX(), y - from->GetY()));
+}
+
 // Never through a format string: these texts come from the database.
 void Tell(Bot* bot, const std::string& text)
 {
@@ -626,10 +657,10 @@ void BotEpics::TellBoss(Bot* bot, const Contract& contract) const
 		Tell(
 			bot,
 			fmt::format(
-				"Take me to {:.0f}, {:.0f} in {} and say ^epic summon when everybody is ready.",
-				boss->y, // as /loc shows it: y first
-				boss->x,
-				boss->zone_name
+				"Take me to {} in {} and say ^epic summon when everybody is ready.{}",
+				Spot(boss->x, boss->y),
+				boss->zone_name,
+				WayFrom(bot->GetBotOwner(), boss->zone, boss->x, boss->y)
 			)
 		);
 		if (const uint32 left = Remaining(contract.summoned_at, RuleSeconds(RuleI(Bots, EpicSummonCooldownSeconds)))) {
@@ -706,10 +737,10 @@ void BotEpics::Remind(Bot* bot, const Contract& contract, const ClassDef& def, b
 			text = fmt::format("For my epic I need to defeat {} here. I can start that fight again in {}.", boss->name, About(calls_in));
 		} else if (boss->triggered) {
 			text = fmt::format(
-				"For my epic I need to defeat {} here. Take me to {:.0f}, {:.0f} and say ^epic summon.",
+				"For my epic I need to defeat {} here. Take me to {} and say ^epic summon.{}",
 				boss->name,
-				boss->y, // as /loc shows it: y first
-				boss->x
+				Spot(boss->x, boss->y),
+				WayFrom(owner, boss->zone, boss->x, boss->y)
 			);
 		} else {
 			text = fmt::format("This is the place: for my epic I need to defeat {} here.", boss->name);
@@ -929,7 +960,15 @@ void BotEpics::Summon(Client* c, Bot* bot)
 		boss->zone != zone->GetShortName() ||
 		std::hypot(c->GetX() - boss->x, c->GetY() - boss->y) > kSummonRange
 	) {
-		Tell(bot, fmt::format("Not here. Take me to {:.0f}, {:.0f} in {}.", boss->y, boss->x, boss->zone_name));
+		Tell(
+			bot,
+			fmt::format(
+				"Not here. Take me to {} in {}.{}",
+				Spot(boss->x, boss->y),
+				boss->zone_name,
+				WayFrom(c, boss->zone, boss->x, boss->y)
+			)
+		);
 		return;
 	}
 
