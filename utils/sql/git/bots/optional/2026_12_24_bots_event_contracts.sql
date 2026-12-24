@@ -1,5 +1,5 @@
 -- ===========================================================================
--- Event contracts (^shawl): how a bot earns the reward of a long quest line
+-- Event contracts (^shawl, ^ring): how a bot earns the reward of a long quest line
 --
 -- Like the epic contracts, but for quests that are open to every class. A level
 -- 60 bot does its errands in its free time (while it is camped), then needs one
@@ -11,8 +11,9 @@
 --   bot_event_contracts one row per bot and event. state: 0 errands, 1 ready
 --                       for the fight, 2 fight won, 3 done. Times are unix times.
 --   bot_event_defs      per event: the reward, the fight and the turn-in.
---                       event 2 = the last Coldain prayer shawl. 1 is kept for
---                       the 10th Coldain ring. enabled = 0 turns one off.
+--                       event 2 = the last Coldain prayer shawl, 1 = the 10th
+--                       Coldain ring: its rows are in 2026_12_24_bots_event_ring.sql.
+--                       enabled = 0 turns one off.
 --   bot_event_bosses    the NPCs whose death counts.
 --   bot_event_steps     what the bot tells about its errands, in order. The
 --                       steps are equal shares of Bots:ShawlErrandSeconds.
@@ -122,9 +123,9 @@ INSERT IGNORE INTO `bot_event_steps` (`event`, `step`, `text`) VALUES
 	(2, 7, 'I said the prayer to Brell and etched the rune, and its casing is ready. Now it needs the sacred ink, and that takes royal blood.');
 
 SELECT
-	(SELECT COUNT(*) FROM `bot_event_defs`)   AS events_1,
-	(SELECT COUNT(*) FROM `bot_event_bosses`) AS bosses_2,
-	(SELECT COUNT(*) FROM `bot_event_steps`)  AS steps_7;
+	(SELECT COUNT(*) FROM `bot_event_defs`   WHERE `event` = 2) AS shawl_1,
+	(SELECT COUNT(*) FROM `bot_event_bosses` WHERE `event` = 2) AS bosses_2,
+	(SELECT COUNT(*) FROM `bot_event_steps`  WHERE `event` = 2) AS steps_7;
 
 -- Every NPC and item above must exist here: expect no rows.
 SELECT b.`event`, b.`npc_type_id` AS missing_npc

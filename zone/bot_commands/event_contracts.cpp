@@ -6,10 +6,11 @@
 static void bot_command_event_contract(Client* c, const Seperator* sep, uint8 event, const std::string& word)
 {
 	const std::string action = Strings::ToLower(sep->arg[1]);
+	const bool        war    = event == BotEvents::Ring; // its fight has to be started
 
 	if (
 		helper_is_help_or_usage(sep->arg[1]) ||
-		(!action.empty() && action != "start" && action != "pay" && action != "finish" && action != "list")
+		(!action.empty() && action != "start" && action != "pay" && action != "finish" && action != "list" && !(war && action == "summon"))
 	) {
 		auto line = [&](const std::string& text) {
 			c->Message(Chat::White, "%s", text.c_str());
@@ -18,6 +19,9 @@ static void bot_command_event_contract(Client* c, const Seperator* sep, uint8 ev
 		line(fmt::format("  ^{} - where it stands, and what it needs", word));
 		line(fmt::format("  ^{} start - it starts to earn its own {}", word, word));
 		line(fmt::format("  ^{} pay - it buys what it needs with your platinum, and skips its errands", word));
+		if (war) {
+			line(fmt::format("  ^{} summon - it starts the war for Thurgadin, at Sentry Badain in the Great Divide", word));
+		}
 		line(fmt::format("  ^{} finish - it completes its {}, at the quest NPC", word, word));
 		line(fmt::format("  ^{} list - all your bots with a {}, or on the way to one", word, word));
 		return;
@@ -43,11 +47,22 @@ static void bot_command_event_contract(Client* c, const Seperator* sep, uint8 ev
 		bot_events.Start(c, my_bot, event);
 	} else if (action == "pay") {
 		bot_events.Pay(c, my_bot, event, Strings::ToLower(sep->arg[2]) == "confirm");
+	} else if (action == "summon") {
+		bot_events.Summon(c, my_bot, event);
 	} else if (action == "finish") {
 		bot_events.Finish(c, my_bot, event);
 	} else {
 		bot_events.Status(c, my_bot, event);
 	}
+}
+
+void bot_command_ring(Client* c, const Seperator* sep)
+{
+	if (helper_command_alias_fail(c, "bot_command_ring", sep->arg[0], "ring")) {
+		return;
+	}
+
+	bot_command_event_contract(c, sep, BotEvents::Ring, "ring");
 }
 
 void bot_command_shawl(Client* c, const Seperator* sep)
