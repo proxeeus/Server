@@ -19,6 +19,7 @@
 #include "../common/global_define.h"
 #include "trilogy_zone.h"
 #include "trilogy_client.h"
+#include "trilogy_rebind.h"
 #include "entity.h"
 #include "object.h"
 #include "zonedb.h"
@@ -2133,9 +2134,10 @@ void TrilogyZoneServer::SendToSession(uint64_t session_key, uint16_t opcode,
 	if (it == m_sessions.end()) return;
 	Session& s = it->second;
 	if (s.state != CONNECTED) return;
-	// Nothing is listening at the far end during a linkdead hold — the socket
-	// peer is gone.  The session is kept only so the body stays in the world.
-	if (s.linkdead_since_ms != 0) return;
+	// Nothing is listening at the far end during a linkdead hold.  Unless the
+	// client may return, the session is kept only so the body stays in the
+	// world; if it may, SendApp queues what goes past the unacked cap.
+	if (s.linkdead_since_ms != 0 && !(s.linkdead_may_return && ack_req)) return;
 	SendApp(s.source_addr, s.source_port, s, opcode, data, size, ack_req);
 }
 
@@ -2218,13 +2220,144 @@ void TrilogyZoneServer::OnRawPacket(const std::string& addr, int port,
                                      const char* data, size_t size)
 {
 	LogNetcode("[TrilogyZone] OnRawPacket {} bytes from {}:{}", size, addr, port);
-	Session& s = m_sessions[SessionKey(addr, port)];
+
+	if (size < 8) {
+		LogNetcode("[TrilogyZone] datagram too short ({}), ignoring", size);
+		return;
+	}
+
+	const auto* bytes = reinterpret_cast<const uint8_t*>(data);
+	const int   len   = static_cast<int>(size);
+
+	// CRC32 verification (covers bytes [0 .. size-5]).  Before the session
+	// lookup: a damaged packet must not create, move or refresh a session.
+	{
+		uint32_t stored = 0;
+		memcpy(&stored, bytes + len - 4, sizeof(stored));
+		stored = ntohl(stored);
+		const uint32_t calc = CRC32::Generate(bytes, static_cast<uint32_t>(len - 4));
+		if (stored != calc) {
+			LogNetcode("[TrilogyZone] CRC MISMATCH size={} stored={:08X} calc={:08X} — dropping", size, stored, calc);
+			return;
+		}
+	}
+
+	const uint64_t now_ms = static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+
+	// Only SEQSTART opens a session.  Anything else from an address we do not
+	// know is a client that changed address during a network drop, or a stray.
+	// Creating a session for it leaves a ghost in CONNECTING1 that ACKs the
+	// client's packets, which then sits in a dead world believing its link is
+	// fine (North Karana 2026-12-24).
+	Session*   sp = nullptr;
+	const auto it = m_sessions.find(SessionKey(addr, port));
+	if (it != m_sessions.end()) {
+		sp = &it->second;
+	} else if ((bytes[0] & HDR0_SEQSTART) != 0) {
+		sp = &m_sessions[SessionKey(addr, port)];
+	} else {
+		sp = RebindSession(addr, port, bytes, len, now_ms);
+		if (!sp) return;
+	}
+	Session& s = *sp;
+
+	// Back after a silence, at the old address or a new one: what it missed is
+	// due now, not when a backoff of up to 16 s runs out, and the 30 s drop in
+	// Tick must not count the silence against a client that has just returned.
+	if (s.last_rx_ms != 0 && now_ms - s.last_rx_ms >= TrilogyRebind::kQuietMs)
+		RestartResends(s, now_ms);
+
 	s.source_addr = addr;
-	// Stamp last_pkt here so stray/CRC-bad packets don't leave a ghost session with
-	// last_pkt=0 that would fire the timeout 120s later.  OnDatagram may return early
-	// (CRC mismatch) before reaching its own last_pkt update at line ~422.
-	s.last_pkt = std::time(nullptr);
-	OnDatagram(addr, port, s, reinterpret_cast<const uint8_t*>(data), static_cast<int>(size));
+	s.source_port = port;
+	s.last_pkt    = std::time(nullptr);
+	s.last_rx_ms  = now_ms;
+
+	const uint16_t seq = static_cast<uint16_t>((bytes[2] << 8) | bytes[3]);
+	if (!s.have_last_rx_seq || (bytes[0] & HDR0_SEQSTART) != 0 ||
+	    static_cast<int16_t>(seq - s.last_rx_seq) > 0) {
+		s.last_rx_seq      = seq;
+		s.have_last_rx_seq = true;
+	}
+
+	OnDatagram(addr, port, s, bytes, len);
+}
+
+// ============================================================
+// RebindSession — a datagram from an address without a session, not a SEQSTART
+//
+// Moves the one silent session it continues to the new address and returns it.
+// TrilogyRebind::Continues decides; see trilogy_rebind.h.  The map node itself is
+// moved, so the Session keeps its place in memory and all of its state.
+// ============================================================
+TrilogyZoneServer::Session* TrilogyZoneServer::RebindSession(
+	const std::string& addr, int port, const uint8_t* data, int size, uint64_t now_ms)
+{
+	TrilogyRebind::Header h;
+	const bool parsed  = TrilogyRebind::ParseHeader(data, size, h);
+	auto       match   = m_sessions.end();
+	int        matches = 0;
+
+	if (parsed) {
+		for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it) {
+			Session& s = it->second;
+			if (s.state != CONNECTED || s.camping || s.force_logout_ms != 0) continue;
+
+			TrilogyRebind::Peer p;
+			p.have_seq  = s.have_last_rx_seq;
+			p.last_seq  = s.last_rx_seq;
+			p.have_arq  = s.have_last_rx_arq;
+			p.last_arq  = s.last_rx_arq;
+			p.acked_arq = s.acked_arq;
+			p.next_arq  = s.arq;
+			p.spawn_id  = s.player_spawn_id;
+			p.silent_ms = now_ms - s.last_rx_ms;
+			if (!TrilogyRebind::Continues(h, p)) continue;
+			if (!ClientStillLive(s) || s.trilogy_client->IsZoning()) continue;
+
+			match = it;
+			++matches;
+		}
+	}
+
+	if (matches != 1) {
+		++m_stray_count;
+		if (m_stray_log_ms == 0 || now_ms - m_stray_log_ms >= 5000) {
+			LogInfo("[TrilogyZone] Dropped a packet from unknown {}:{} (fits {} sessions): size={} "
+			        "seq={:04X} arq={} arsp={} closing={}; {} dropped since the last such line",
+			        addr, port, matches, size, h.seq,
+			        h.has_arq ? fmt::format("{:04X}", h.arq) : "-",
+			        h.has_arsp ? fmt::format("{:04X}", h.arsp) : "-",
+			        h.closing ? 1 : 0, m_stray_count);
+			m_stray_log_ms = now_ms;
+			m_stray_count  = 0;
+		}
+		return nullptr;
+	}
+
+	const uint64_t new_key = SessionKey(addr, port);
+	Session&       s       = match->second;
+	LogInfo("[TrilogyZone] Session rebound: char=[{}] {}:{} -> {}:{} after {} ms of silence "
+	        "(seq {:04X} -> {:04X}, linkdead={}, unacked={}, queued={})",
+	        s.char_name, s.source_addr, s.source_port, addr, port, now_ms - s.last_rx_ms,
+	        s.last_rx_seq, h.seq, s.linkdead_since_ms != 0 ? 1 : 0,
+	        s.resend_queue.size(), s.outbound_queue.size());
+
+	auto node  = m_sessions.extract(match);
+	node.key() = new_key;
+	m_sessions.insert(std::move(node));
+	s.trilogy_client->OnSessionRebound(new_key, addr, static_cast<uint16>(port));
+	return &s;
+}
+
+void TrilogyZoneServer::RestartResends(Session& s, uint64_t now_ms)
+{
+	for (auto& pending : s.resend_queue) {
+		pending.first_sent_ms = now_ms;
+		pending.next_retry_ms = now_ms;
+		pending.backoff_ms    = 500;
+	}
 }
 
 // ============================================================
@@ -2243,22 +2376,6 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 			hex += tmp;
 		}
 		LogNetcode("[TrilogyZone] datagram {} bytes hdr={:02X}: {}", size, (unsigned)data[0], hex);
-	}
-
-	if (size < 8) {
-		LogNetcode("[TrilogyZone] datagram too short ({}), ignoring", size);
-		return;
-	}
-
-	// CRC32 verification (covers bytes [0 .. size-5])
-	{
-		uint32_t stored = ntohl(*reinterpret_cast<const uint32_t*>(data + size - 4));
-		uint32_t calc   = CRC32::Generate(data, static_cast<uint32_t>(size - 4));
-		if (stored != calc) {
-			LogNetcode("[TrilogyZone] CRC MISMATCH size={} stored={:08X} calc={:08X} — dropping", size, stored, calc);
-			return;
-		}
-		LogNetcode("[TrilogyZone] CRC ok size={}", size);
 	}
 
 	uint8_t hdr0 = data[0];
@@ -2407,13 +2524,9 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 
 	bool     seqstart = (hdr0 & HDR0_SEQSTART) != 0;
 	uint64_t key      = SessionKey(addr, port);
-	bool     is_new   = (m_sessions.find(key) == m_sessions.end());
 
-	if (is_new && !seqstart) return;
-	if (is_new) {
-		m_sessions[key] = Session{};
-		if (zone) zone->SetHasActiveTrilogySessions(true);
-	} else if (seqstart) {
+	// OnRawPacket has created the session if this is its first SEQSTART.
+	if (seqstart) {
 		Session& existing = m_sessions[key];
 
 		// ──────────────────────────────────────────────────────────────
@@ -2500,6 +2613,8 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 			existing.ack_due    = false;
 			existing.frag_groups.clear();
 			existing.resend_queue.clear();
+			existing.outbound_queue.clear(); // meant for the client that is gone
+			existing.linkdead_may_return = false;
 			existing.char_name[0] = '\0';
 			existing.zone_short[0] = '\0';
 			existing.char_id         = 0;
@@ -2511,8 +2626,6 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 	}
 
 	Session& session = m_sessions[key];
-	session.last_pkt    = std::time(nullptr);
-	session.source_port = port;
 
 	if (has_arq) { session.cli_arq = cli_arq; session.ack_due = true; }
 
@@ -15340,6 +15453,9 @@ void TrilogyZoneServer::Tick()
 			// (power cut, NAT drop).  The CLOSE handler covers the common case.
 			if (now - cs.last_pkt <= kLinkdeadQuietSeconds) continue;
 			EnterLinkdead(cs, now_ms_ld);
+			// Set after the call, so that AI_Start's control freeze is still
+			// dropped: the client could only see it once the hold is over.
+			cs.linkdead_may_return = true;
 			continue;
 		}
 
@@ -15350,8 +15466,9 @@ void TrilogyZoneServer::Tick()
 		// last_pkt itself, so a silence test passes instantly and cancels the
 		// hold on the next tick.
 		if (cs.last_pkt > cs.linkdead_entry_pkt) {
-			cs.linkdead_since_ms  = 0;
-			cs.linkdead_entry_pkt = 0;
+			cs.linkdead_since_ms   = 0;
+			cs.linkdead_entry_pkt  = 0;
+			cs.linkdead_may_return = false;
 			cs.trilogy_client->SetLinkdead(false);
 
 			auto outapp = new EQApplicationPacket(

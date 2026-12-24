@@ -64,6 +64,9 @@ public:
 	void  ReleaseFromUse()override {}
 	void  RemoveData()    override {}
 
+	// The client came back from a network drop under a new address.
+	void SetRemote(const std::string& addr, uint16 port);
+
 	// Endpoint info — returned from the actual UDP session address.
 	std::string   GetRemoteAddr() const override { return m_addr; }
 	uint32        GetRemoteIP()   const override { return m_ip;   }
@@ -964,6 +967,13 @@ public:
 	// .LD, so someone zoning in during the window sees the flag too.
 	void SetLinkdead(bool v) { m_linkdead = v; }
 	bool IsLinkdead() const  { return m_linkdead; }
+
+	// TrilogyZoneServer::RebindSession moved this client's session to a new key.
+	void OnSessionRebound(uint64_t session_key, const std::string& addr, uint16 port)
+	{
+		m_session_key = session_key;
+		static_cast<TrilogyStream*>(Connection())->SetRemote(addr, port);
+	}
 
 	void NoteHeadingChanged(uint64_t now_ms) { m_last_heading_change_ms = now_ms; }
 

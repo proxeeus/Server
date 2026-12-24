@@ -128,8 +128,14 @@ static void EncryptNewSpawnPacket(uint8_t* buf, uint32_t size)
 // ============================================================
 
 TrilogyStream::TrilogyStream(const std::string& addr, uint16 port)
-	: m_addr(addr), m_port(port)
 {
+	SetRemote(addr, port);
+}
+
+void TrilogyStream::SetRemote(const std::string& addr, uint16 port)
+{
+	m_addr = addr;
+	m_port = port;
 #ifdef _WINDOWS
 	m_ip = inet_addr(addr.c_str());
 #else

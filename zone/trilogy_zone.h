@@ -273,6 +273,11 @@ private:
 		bool        sack_init = false;
 		bool        seq_sent  = false;
 		std::time_t last_pkt  = 0;
+		// For recognising the client after a network drop (trilogy_rebind.h):
+		// the newest SEQ received, and when (steady ms) anything last was.
+		uint16_t    last_rx_seq      = 0;
+		bool        have_last_rx_seq = false;
+		uint64_t    last_rx_ms       = 0;
 		std::string source_addr;
 		uint16_t    frag_seq  = 0;
 
@@ -716,6 +721,11 @@ private:
 		// immediately and cancels the hold on the very next tick.  Only a
 		// genuinely newer packet means the client came back.
 		std::time_t      linkdead_entry_pkt      = 0;
+		// The link went silent without a CLOSE, so the client may still be
+		// running and come back.  Its reliable packets then wait in
+		// outbound_queue instead of being dropped: known_spawns moves on during
+		// the hold, and the client would never hear of a spawn it missed.
+		bool             linkdead_may_return     = false;
 
 		// Rotation probe — 1 Hz window over inbound 0xF320 while the wire
 		// heading byte is changing.  Answers whether observed-rotation
@@ -1205,6 +1215,16 @@ private:
 	void CompleteCamp(uint64_t session_key, Session& s);
 
 	void RemoveSession(uint64_t key);
+
+	// The session a datagram from an unknown address belongs to, moved to that
+	// address, or null (logged) unless exactly one silent session fits.
+	Session* RebindSession(const std::string& addr, int port,
+	                       const uint8_t* data, int size, uint64_t now_ms);
+	// Restart the retry and drop timers of everything unacknowledged.
+	static void RestartResends(Session& s, uint64_t now_ms);
+
+	uint64_t m_stray_log_ms = 0; // rate limit for RebindSession's "dropped" line
+	uint32_t m_stray_count  = 0;
 
 	// True if s.trilogy_client is still the Client entity_list holds; otherwise
 	// forgets the pointer (the engine destroyed it) and returns false.

@@ -132,9 +132,10 @@ These cost real debugging time. Verify the referenced symbol still exists before
   `common/patches/trilogy_ops.h` / `patch_trilogy.conf` and the `ZN_OP_*` constants in `zone/trilogy_zone.cpp`.
 - **`TrilogyStream` is always ESTABLISHED** → camp/logout cannot be detected in `Client::Process`;
   it must be handled in `TrilogyZoneServer` (OP_Camp `0x0722`, ~29s teardown).
-- **`OnRawPacket` pre-inserts the session**, so `is_new` in `OnDatagram` is always false, and
-  CRC-bad packets can create ghost sessions unless `OnRawPacket` pre-stamps `last_pkt`. Timeouts:
-  CONNECTED 300s vs CONNECTING* 120s.
+- **Only a SEQSTART creates a session.** `OnRawPacket` drops everything else from an unknown address,
+  unless it continues exactly one silent CONNECTED session, which then moves to that address
+  (`RebindSession`, matching rules in `zone/trilogy_rebind.h`). Docker gives a client a new source port
+  after a network drop. Timeouts: CONNECTED 300s vs CONNECTING* 120s.
 - **WearChange echo at zone-in:** must echo `0x9220` back during CONNECTING3/4, or the client
   sends `0x0a20` too early → ZoneSpawns race → crash.
 - **Door action byte is forwarded UNCHANGED** (same 0x02/0x03 as EQEmu — do NOT invert; inverting
