@@ -1629,6 +1629,16 @@ uint8_t TrilogyWireFace(Mob* m)
 	return m ? TrilogyAppearance::WireFace(IsPlayerRace(m->GetRace()), m->GetLuclinFace()) : 0;
 }
 
+uint8_t TrilogyWireHelm(Mob* m)
+{
+	if (!m) return 0;
+	// An NPC (or its corpse) with nothing on its head shows its helm texture.
+	const bool    npc_look = m->IsNPC() || (m->IsCorpse() && !m->IsPlayerCorpse());
+	const uint8_t texture  = npc_look ? m->GetHelmTexture() : 0;
+	return TrilogyAppearance::IllusionHelm(
+		static_cast<uint8_t>(m->GetEquipmentMaterial(EQ::textures::armorHead)), texture);
+}
+
 // See trilogy_zone.h for the full rationale and kill-switch instructions.
 const char* TrilogyWireName(Mob* m)
 {
@@ -6052,7 +6062,7 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 			    static_cast<int16_t>(npc->GetRace()),
 			    static_cast<int16_t>(npc->GetGender()),
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current texture/mode
-			    static_cast<int16_t>(-1),   // 0xFFFF: keep current helm
+			    static_cast<int16_t>(TrilogyWireHelm(npc)),
 			    static_cast<int16_t>(TrilogyWireFace(npc)));
 			SendApp(addr, port, s, 0x9120, il_buf, 72);
 			if (s.trilogy_client) s.trilogy_client->SyncSizeAfterIllusion(npc);
@@ -6095,7 +6105,7 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 			    static_cast<int16_t>(bot->GetRace()),
 			    static_cast<int16_t>(bot->GetGender()),
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current texture/mode
-			    static_cast<int16_t>(-1),   // 0xFFFF: keep current helm
+			    static_cast<int16_t>(TrilogyWireHelm(bot)),
 			    static_cast<int16_t>(TrilogyWireFace(bot)));
 			SendApp(addr, port, s, 0x9120, il_buf, 72);
 			if (s.trilogy_client) s.trilogy_client->SyncSizeAfterIllusion(bot);
@@ -6117,7 +6127,7 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 			    static_cast<int16_t>(other->GetRace()),
 			    static_cast<int16_t>(other->GetGender()),
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current texture/mode
-			    static_cast<int16_t>(-1),   // 0xFFFF: keep current helm
+			    static_cast<int16_t>(TrilogyWireHelm(other)),
 			    static_cast<int16_t>(TrilogyWireFace(other)));
 			SendApp(addr, port, s, 0x9120, il_buf, 72);
 			if (s.trilogy_client) s.trilogy_client->SyncSizeAfterIllusion(other);
@@ -6172,7 +6182,7 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 			    static_cast<int16_t>(corpse->GetRace()),
 			    static_cast<int16_t>(corpse->GetGender()),
 			    static_cast<int16_t>(-1),
-			    static_cast<int16_t>(-1),
+			    static_cast<int16_t>(TrilogyWireHelm(corpse)),
 			    static_cast<int16_t>(TrilogyWireFace(corpse)));
 			SendApp(addr, port, s, 0x9120, il_buf, 72);
 			if (s.trilogy_client) s.trilogy_client->SyncSizeAfterIllusion(corpse);
@@ -15008,7 +15018,7 @@ void TrilogyZoneServer::SendPlayerSpawnPermanent(uint64_t session_key, Client* c
 		    static_cast<int16_t>(c->GetRace()),
 		    static_cast<int16_t>(c->GetGender()),
 		    static_cast<int16_t>(-1),   // keep current texture/mode
-		    static_cast<int16_t>(-1),   // keep current helm
+		    static_cast<int16_t>(TrilogyWireHelm(c)),
 		    static_cast<int16_t>(TrilogyWireFace(c)));
 		SendToSession(session_key, 0x9120, il_buf, 72);
 		if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
@@ -15121,7 +15131,7 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 
 	// Follow up with an Illusion packet (0x9120, 72-byte Zone format) to set
 	// face.  The spawn carries it too (sp.face), so this should be redundant.
-	// texture/helm use 0xFFFF (-1), so
+	// texture is 0xFFFF (-1), so
 	// the Illusion does not switch the client to a flat body-texture mode and
 	// hide the Playerbot's equipped armor.  The client's 0x9120 handler
 	// (0x496743 jt[28]) treats -1 as "keep" for race @62, helm @68 and face @70,
@@ -15134,7 +15144,7 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 	    static_cast<int16_t>(npc->GetRace()),
 	    static_cast<int16_t>(npc->GetGender()),
 	    static_cast<int16_t>(-1),   // 0xFFFF: keep current texture/mode
-	    static_cast<int16_t>(-1),   // 0xFFFF: keep current helm
+	    static_cast<int16_t>(TrilogyWireHelm(npc)),
 	    static_cast<int16_t>(TrilogyWireFace(npc)));
 	SendToSession(session_key, 0x9120, il_buf, 72);
 	if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
@@ -15247,7 +15257,7 @@ void TrilogyZoneServer::SendCorpseSpawnPermanent(uint64_t session_key, Corpse* c
 		    static_cast<int16_t>(corpse->GetRace()),
 		    static_cast<int16_t>(corpse->GetGender()),
 		    static_cast<int16_t>(-1),
-		    static_cast<int16_t>(-1),
+		    static_cast<int16_t>(TrilogyWireHelm(corpse)),
 		    static_cast<int16_t>(TrilogyWireFace(corpse)));
 		SendToSession(session_key, 0x9120, il_buf, 72);
 		if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
