@@ -40,6 +40,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
 
 #include "bot.h"
 #include "bot_epics.h"
+#include "bot_events.h"
 #include "bot_tactics.h"
 
 extern QueryServ* QServ;
@@ -3281,6 +3282,7 @@ bool NPC::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::SkillTy
 	// Epic contracts: who fought it is read from the hate list, so before the wipe
 	if (IsNPC()) {
 		bot_epics.OnNPCDeath(this);
+		bot_events.OnNPCDeath(this);
 	}
 
 	WipeHateList();

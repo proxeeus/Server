@@ -812,6 +812,10 @@ RULE_INT(Bots, EpicMaxContracts, 3, "Epic contracts: bots on errands at once, pe
 RULE_INT(Bots, EpicBossCooldownSeconds, 86400, "Epic contracts: seconds before the same boss counts again for the same player")
 RULE_INT(Bots, EpicSummonCooldownSeconds, 86400, "Epic contracts: seconds before a bot can call a triggered boss (^epic summon) again")
 RULE_INT(Bots, EpicSummonedBossSeconds, 1800, "Epic contracts: a boss called with ^epic summon leaves after this many seconds, once nobody is fighting it. 0 = it stays")
+RULE_INT(Bots, EventMinLevel, 60, "Event contracts (^shawl): lowest level a bot can start at")
+RULE_INT(Bots, EventMaxContracts, 3, "Event contracts: bots on errands at once, per player. Epic contracts are counted apart")
+RULE_INT(Bots, ShawlErrandSeconds, 345600, "Shawl contracts: free time (while camped) a bot needs for its errands, in seconds. 0 = ready for the fight at once. Default 96 hours")
+RULE_INT(Bots, ShawlSkipCost, 20000, "Shawl contracts: platinum that skips the errands (^shawl pay). 0 = free")
 RULE_REAL(Bots, ManaTwitchThreshold, 90.0, "Threshold for mana twitch spells (ie: Necros) to be used, default is 90%")
 RULE_CATEGORY_END()
 

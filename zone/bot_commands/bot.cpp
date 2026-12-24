@@ -1,5 +1,6 @@
 #include "../bot_command.h"
 #include "../bot_epics.h"
+#include "../bot_events.h"
 
 void bot_command_bot(Client *c, const Seperator *sep)
 {
@@ -445,7 +446,11 @@ void bot_command_delete(Client *c, const Seperator *sep)
 		return;
 	}
 
-	if (const std::string lost = bot_epics.DeletionWarning(my_bot); !lost.empty() && strcasecmp(sep->arg[1], "confirm")) {
+	std::string lost = bot_epics.DeletionWarning(my_bot);
+	if (const std::string more = bot_events.DeletionWarning(my_bot); !more.empty()) {
+		lost += lost.empty() ? more : " and " + more;
+	}
+	if (!lost.empty() && strcasecmp(sep->arg[1], "confirm")) {
 		c->Message(
 			Chat::Yellow,
 			"%s",

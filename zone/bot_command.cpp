@@ -1143,6 +1143,7 @@ int bot_command_init(void)
 		bot_command_add("dmf", "Orders a designated Necromancer bot to cast Dead Man Floating.", 0, bot_command_dmf) ||
 		bot_command_add("invite", "Invites the targeted PlayerBot into your your bot army.", 0, bot_command_invite) ||
 		bot_command_add("epic", "Epic contracts: your bot earns the epic of its class. ^epic help lists the actions.", AccountStatus::Player, bot_command_epic) ||
+		bot_command_add("shawl", "Shawl contracts: your bot earns the Runed Coldain Prayer Shawl. ^shawl help lists the actions.", AccountStatus::Player, bot_command_shawl) ||
 		bot_command_add("vaultlist", "Lists the gear in a bot's vault (its own gear it is not wearing; never tradeable to players).", AccountStatus::Player, bot_command_vault_list) ||
 		bot_command_add("vaultequip", "Equips an item from a bot's vault. Args: <vault #> [slot_id].", AccountStatus::Player, bot_command_vault_equip) ||
 		bot_command_add("stats", "Orders a bot to give you a full stats report.", 0, bot_command_stats) ||
@@ -2002,6 +2003,7 @@ bool helper_spell_list_fail(Client *bot_owner, bcst_list* spell_list, BCEnum::Sp
 #include "bot_commands/invite.cpp"
 #include "bot_commands/vault.cpp"
 #include "bot_commands/epic.cpp"
+#include "bot_commands/shawl.cpp"
 #include "bot_commands/stats.cpp"
 //#include "bot_commands/feign.cpp"
 //#include "bot_commands/rpull.cpp"

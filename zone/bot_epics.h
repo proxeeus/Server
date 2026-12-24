@@ -44,6 +44,7 @@
 #include <string>
 #include <vector>
 
+#include "bot_contracts.h"
 #include "../common/types.h"
 
 class Bot;
@@ -125,13 +126,7 @@ private:
 		float       x = 0, y = 0, z = 0, heading = 0;
 	};
 
-	// One epic item on a bot.
-	struct HeldItem {
-		uint32 item_id  = 0;
-		int16  slot     = -1;    // worn there, or
-		uint32 vault_id = 0;     // in the vault as this
-		bool   gift     = false; // the owner's own, on loan to the bot
-	};
+	using HeldItem = BotContracts::HeldItem;
 
 	bool            LoadDefinitions();
 	const ClassDef* DefFor(uint8 class_id) const;
@@ -146,12 +141,10 @@ private:
 
 	bool HeldEpics(Bot* bot, const ClassDef& def, std::vector<HeldItem>& held) const;
 	bool RestoreMissing(Bot* bot, const ClassDef& def, const std::vector<HeldItem>& held);
-	bool GiveToVault(Bot* bot, uint32 item_id, uint32& vault_id) const;
 
 	void TellBoss(Bot* bot, const Contract& contract) const;
 	void Remind(Bot* bot, const Contract& contract, const ClassDef& def, bool called) const;
 	void TellTurnIn(Bot* bot, const Contract& contract, const ClassDef& def) const;
-	void TellHowToEquip(Bot* bot, const std::vector<std::pair<uint32, uint32>>& given) const;
 	NPC* SpawnFor(uint32 npc_type_id, float x, float y, float z, float heading, uint32 leave_seconds) const;
 
 	bool                                   m_checked   = false;
