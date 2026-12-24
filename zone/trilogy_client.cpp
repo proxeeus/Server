@@ -2419,7 +2419,7 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 		// TrilogyWireName so duplicate-named NPCs (Dervish Cutthroats etc.)
 		// route the face update to the right instance via v29c's by-name
 		// lookup of the raw MakeNameUnique-suffixed wire name.
-		// texture/helm use 0xFFFF (-1) keep-current sentinel so the body
+		// texture is 0xFFFF (-1), the worn-armor mode, so the body
 		// rendering established by the spawn struct's equipment[1..6] and
 		// the helm WearChange below are not disturbed.
 		uint8_t il_buf[72];
@@ -2437,7 +2437,7 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 		put_le16(62, static_cast<int16_t>(mob->GetRace()));
 		put_le16(64, static_cast<int16_t>(mob->GetGender()));
 		put_le16(66, static_cast<int16_t>(-1));                 // keep current texture
-		put_le16(68, static_cast<int16_t>(-1));                 // keep current helm
+		put_le16(68, static_cast<int16_t>(TrilogyWireHelm(mob))); // never -1: see trilogy_zone.h
 		put_le16(70, static_cast<int16_t>(TrilogyWireFace(mob)));
 		m_tzs->SendToSession(m_session_key, 0x9120, il_buf, 72);
 		SyncSizeAfterIllusion(mob);

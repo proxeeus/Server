@@ -72,6 +72,14 @@ const char* TrilogyWireName(Mob* m);
 // and a mob keeps its face when the player zones (TrilogyAppearance::WireFace).
 uint8_t TrilogyWireFace(Mob* m);
 
+// The helm of an illusion packet for a spawn that shows its worn armor.  Never
+// send -1 ("keep") there: once a zone has loaded, the client dresses every spawn
+// a second time (0x4d5d0f), and that pass sets its own note of the helm
+// (actor +0xa4) to 0 (0x407334 -> 0x40b6f6) while the helm stays visible.  The
+// next illusion rebuilds the model from that note: a bare head, or not,
+// depending on which came first.
+uint8_t TrilogyWireHelm(Mob* m);
+
 // The level at which a class may use a discipline in v29c, or 255 when the
 // class has no such discipline there.  The list is the client's own
 // (kTrilogyDisciplines, recovered from its /discipline parser); the level is
