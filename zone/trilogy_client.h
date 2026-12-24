@@ -19,6 +19,7 @@
 #pragma once
 
 #include "client.h"
+#include "trilogy_appearance.h"
 #include "trilogy_cursor.h"
 #include "trilogy_swings.h"
 #include "../common/eq_stream_intf.h"
@@ -33,6 +34,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1068,11 +1070,21 @@ private:
 	// struct.  Updated on every WearChange we actually transmit.  Cleared
 	// per spawn_id in HandleDeleteSpawn.
 	//
-	// Suppressing same-material replays is mathematically lossless: the
-	// suppressed packet carries the exact value the client already rendered
-	// from the prior reliable delivery.  Bounded by kMaxAppearanceCache;
-	// soft-clears if it grows past that.  Key encoding: (spawn_id << 8) | slot.
-	std::unordered_map<uint32_t, uint8_t> m_client_known_material;
+	// A replay is suppressed only when material AND tint are the ones the
+	// client already has, so a dye or a same-model item in another color still
+	// goes out.  Bounded by kMaxAppearanceCache; soft-clears if it grows past
+	// that.  Key encoding: (spawn_id << 8) | slot.
+	struct KnownMaterial {
+		uint8_t  material = 0;
+		uint32_t color    = 0; // normalized tint; 0 for the weapon slots
+	};
+	std::unordered_map<uint32_t, KnownMaterial> m_client_known_material;
+
+	// Spawns the client draws with one creature texture (actor +0xd4 is not
+	// 0xFF).  It drops armor WearChanges for them without storing anything
+	// (0x496743, 0x2092), so none is sent or recorded until they show their
+	// worn armor again.
+	std::unordered_set<uint16_t> m_client_creature_look;
 
 public:
 	// Called from trilogy_zone.cpp spawn-build sites immediately after
@@ -1080,22 +1092,34 @@ public:
 	// the client's rendered state synchronized with what we just put on the
 	// wire.  Public so SendZoneSpawns / HandleSendZoneEntrySpawn / corpse
 	// builders can reach it without needing friend declarations.
-	void RecordKnownMaterial(uint16_t spawn_id, uint8_t slot, uint8_t material) {
+	void RecordKnownMaterial(uint16_t spawn_id, uint8_t slot, uint8_t material, uint32_t color = 0) {
 		if (m_client_known_material.size() >= kMaxAppearanceCache) {
 			m_client_known_material.clear();
 		}
 		const uint32_t key = (static_cast<uint32_t>(spawn_id) << 8) | static_cast<uint32_t>(slot);
-		m_client_known_material[key] = material;
+		m_client_known_material[key] = KnownMaterial{material, color};
 	}
 
 	// Convenience for spawn-build sites: seed all 9 equipment slots in one
-	// call.  Pass the sp.equipment[] array right after building the spawn
-	// struct so the proxy's model of client state mirrors the wire delivery.
-	void SeedKnownMaterials(uint16_t spawn_id, const int8_t* equipment_9) {
+	// call.  Pass the spawn struct right after building it (and before any
+	// in-place encryption) so the proxy's model mirrors the wire delivery.
+	void SeedKnownMaterials(uint16_t spawn_id, const Trilogy::structs::Spawn_Struct& sp) {
 		for (uint8_t slot = 0; slot < 9; ++slot) {
-			RecordKnownMaterial(spawn_id, slot, static_cast<uint8_t>(equipment_9[slot]));
+			RecordKnownMaterial(spawn_id, slot, static_cast<uint8_t>(sp.equipment[slot]),
+			                    slot < 7 ? static_cast<uint32_t>(sp.equipcolors[slot]) : 0);
+		}
+		if (static_cast<uint8_t>(sp.npc_armor_graphic) == 0xFF) {
+			m_client_creature_look.erase(spawn_id);
+		} else {
+			m_client_creature_look.insert(spawn_id);
 		}
 	}
+
+	// An illusion packet puts the client's size for that spawn back to the
+	// default of its race.  Call this after every 0x9120: it sends the real
+	// size again when the default is not it.
+	void SyncSizeAfterIllusion(Mob* mob);
+	void SyncSizeAfterIllusion(uint32_t spawn_id, uint16_t race, float size);
 
 private:
 

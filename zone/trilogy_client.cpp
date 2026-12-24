@@ -220,12 +220,14 @@ TrilogyClient::TrilogyClient(
 	// human size, and Shrink/Grow computed 0 * modifier and let ChangeSize
 	// clamp the result to 3 — an ogre who cast Grow became gnome-sized.  The
 	// table below is a server-side choice (the size travels in the spawn
-	// packet; the server picks it) assigned at zone-in; it differs from
-	// EQEmu's table only for halflings (3 vs 3.5) and half-elves (5 vs 5.5).
+	// packet; the server picks it) assigned at zone-in.  Same values as
+	// EQEmu's table and as the client's own (0x4bc9ba).
 	switch (race) {
-		case Race::Gnome:    case Race::Halfling:                     size = 3.0f; break;
+		case Race::Gnome:                                             size = 3.0f; break;
+		case Race::Halfling:                                          size = 3.5f; break;
 		case Race::Dwarf:                                             size = 4.0f; break;
-		case Race::WoodElf:  case Race::DarkElf:  case Race::HalfElf: size = 5.0f; break;
+		case Race::WoodElf:  case Race::DarkElf:                      size = 5.0f; break;
+		case Race::HalfElf:                                           size = 5.5f; break;
 		case Race::Barbarian:                                         size = 7.0f; break;
 		case Race::Troll:                                             size = 8.0f; break;
 		case Race::Ogre:                                              size = 9.0f; break;
@@ -2259,6 +2261,9 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 	sp.light     = static_cast<int8_t>(mob->GetEquipmentLightType());
 	sp.guildrank = static_cast<int8_t>(0xFF);
 
+	// Every race: see SendZoneSpawns' NPC case.
+	sp.face = static_cast<int8_t>(TrilogyWireFace(mob));
+
 	if (IsPlayerRace(mob->GetRace())) {
 		sp.npc_armor_graphic = static_cast<int8_t>(0xFF);
 		// Helm: v29c does NOT render the helm via equipment[0] for NPC=1 entities
@@ -2352,7 +2357,7 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 	// Only this 4921 path was affected.  The 6121 builders in trilogy_zone.cpp
 	// serialise sp into a separate buffer and compress THAT, leaving their own
 	// sp plaintext, so their seed calls were always correct.
-	SeedKnownMaterials(static_cast<uint16_t>(spawn_id), sp.equipment);
+	SeedKnownMaterials(static_cast<uint16_t>(spawn_id), sp);
 
 	// Diag: log NPC properties when broadcasting NewSpawn — correlates a fresh
 	// mob arrival with the freeze trigger so we can identify what's unusual
@@ -2408,9 +2413,9 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 	// is a regular NPC.
 	if (IsPlayerRace(mob->GetRace())) {
 		// Follow-up OP_Illusion (0x9120) so v29c picks up face/race for this
-		// player-race NPC.  The NewSpawn packet doesn't carry face data;
-		// bulk zone-in NPCs get their face via the post-D820 illusion loop,
-		// mid-session respawns need this follow-up.  Target uses
+		// player-race NPC.  The spawn carries the face too (sp.face), so this
+		// should be redundant; it stays until faces have been checked in game
+		// without it.  Target uses
 		// TrilogyWireName so duplicate-named NPCs (Dervish Cutthroats etc.)
 		// route the face update to the right instance via v29c's by-name
 		// lookup of the raw MakeNameUnique-suffixed wire name.
@@ -2433,13 +2438,12 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 		put_le16(64, static_cast<int16_t>(mob->GetGender()));
 		put_le16(66, static_cast<int16_t>(-1));                 // keep current texture
 		put_le16(68, static_cast<int16_t>(-1));                 // keep current helm
-		put_le16(70, static_cast<int16_t>(mob->GetLuclinFace()));
+		put_le16(70, static_cast<int16_t>(TrilogyWireFace(mob)));
 		m_tzs->SendToSession(m_session_key, 0x9120, il_buf, 72);
+		SyncSizeAfterIllusion(mob);
 
 		const uint8_t helmtex = mob->GetHelmTexture();
 		if (helmtex > 0 && helmtex < 0xFF) {
-			// Update the model: the helm now reflects helmtex, not equipment[0].
-			RecordKnownMaterial(static_cast<uint16_t>(spawn_id), 0, helmtex);
 			Trilogy::structs::WearChange_Struct wc{};
 			wc.spawn_id     = static_cast<int32_t>(spawn_id);
 			wc.wear_slot_id = 0; // head slot
@@ -2447,6 +2451,9 @@ void TrilogyClient::HandleNewSpawn(const EQApplicationPacket* app)
 			wc.sub_op       = 0;
 			wc.color        = static_cast<int32_t>(
 				Trilogy::NormalizeTintColor(mob->GetEquipmentColor(EQ::textures::armorHead)));
+			// Update the model: the helm now reflects helmtex, not equipment[0].
+			RecordKnownMaterial(static_cast<uint16_t>(spawn_id), 0, helmtex,
+			                    static_cast<uint32_t>(wc.color));
 			m_tzs->SendToSession(m_session_key, 0x9220,
 			                     reinterpret_cast<const uint8_t*>(&wc),
 			                     static_cast<uint32_t>(sizeof(wc)));
@@ -2486,6 +2493,7 @@ void TrilogyClient::HandleDeleteSpawn(const EQApplicationPacket* app)
 	m_last_appearance.erase(static_cast<uint16_t>(spawn_id));
 	m_mob_update_last.erase(static_cast<uint16_t>(spawn_id));
 	m_movement_anim_cache.erase(static_cast<uint16_t>(spawn_id));
+	m_client_creature_look.erase(static_cast<uint16_t>(spawn_id));
 
 	// Drop all per-slot known-material entries for this spawn — the next
 	// reuse of spawn_id will need a fresh seed from its spawn struct's
@@ -2536,8 +2544,24 @@ void TrilogyClient::HandleIllusion(const EQApplicationPacket* app)
 	int16_t race = static_cast<int16_t>(emu->race);
 	int16_t gender = static_cast<int16_t>(emu->gender);
 	int16_t texture = static_cast<int16_t>(emu->texture);
-	int16_t helm = static_cast<int16_t>(emu->helmtexture);
-	int16_t face = static_cast<int16_t>(emu->face);
+	int16_t helm = static_cast<int16_t>(emu->helmtexture == 0xFF ? 0 : emu->helmtexture);
+	const uint16_t wire_id = static_cast<uint16_t>(TranslateId(static_cast<uint32_t>(emu->spawnid)));
+	if (TrilogyAppearance::ShowsWornArmor(IsPlayerRace(emu->race), static_cast<uint8_t>(emu->texture))) {
+		// Worn armor: the client still has every slot from before (they are not
+		// part of this packet), except the head, which any illusion overwrites.
+		texture = -1;
+		const uint8_t worn = tgt ? static_cast<uint8_t>(tgt->GetEquipmentMaterial(EQ::textures::armorHead)) : 0;
+		const uint8_t head = TrilogyAppearance::IllusionHelm(worn, static_cast<uint8_t>(emu->helmtexture));
+		helm = static_cast<int16_t>(head);
+		m_client_creature_look.erase(wire_id);
+		// The packet has no tint, so forget the one we knew: the next
+		// WearChange for the head goes through.
+		m_client_known_material.erase(static_cast<uint32_t>(wire_id) << 8);
+	} else {
+		m_client_creature_look.insert(wire_id);
+	}
+	int16_t face = static_cast<int16_t>(TrilogyAppearance::WireFace(
+		IsPlayerRace(emu->race), static_cast<uint8_t>(emu->face)));
 	out[62] = static_cast<uint8_t>(static_cast<uint16_t>(race));    out[63] = static_cast<uint8_t>(static_cast<uint16_t>(race)    >> 8);
 	out[64] = static_cast<uint8_t>(static_cast<uint16_t>(gender));  out[65] = static_cast<uint8_t>(static_cast<uint16_t>(gender)  >> 8);
 	out[66] = static_cast<uint8_t>(static_cast<uint16_t>(texture)); out[67] = static_cast<uint8_t>(static_cast<uint16_t>(texture) >> 8);
@@ -2545,6 +2569,38 @@ void TrilogyClient::HandleIllusion(const EQApplicationPacket* app)
 	out[70] = static_cast<uint8_t>(static_cast<uint16_t>(face));    out[71] = static_cast<uint8_t>(static_cast<uint16_t>(face)    >> 8);
 
 	m_tzs->SendToSession(m_session_key, 0x9120, out, 72);
+	SyncSizeAfterIllusion(static_cast<uint32_t>(emu->spawnid), static_cast<uint16_t>(emu->race), emu->size);
+}
+
+// The illusion handler sets the spawn's size to -1 and lets the client fall back
+// to its table, so a size 8 Champion of Innoruuk became an ordinary dark elf.
+void TrilogyClient::SyncSizeAfterIllusion(Mob* mob)
+{
+	if (!mob) return;
+	SyncSizeAfterIllusion(mob->GetID(), mob->GetRace(), mob->GetSize());
+}
+
+void TrilogyClient::SyncSizeAfterIllusion(uint32_t spawn_id, uint16_t race, float size)
+{
+	if (size <= 0.0f) return;
+
+	Trilogy::structs::SpawnAppearance_Struct out{};
+	out.spawn_id  = static_cast<int16_t>(TranslateId(spawn_id));
+	out.type      = static_cast<int16_t>(AppearanceType::Size);
+	out.parameter = TrilogyAppearance::WireSize(size);
+
+	// Either way the client now shows this size, so the Size packet the engine
+	// sends after most illusions is a replay for HandleOutgoingSpawnAppearance.
+	if (m_last_appearance.size() >= kMaxAppearanceCache) {
+		m_last_appearance.clear();
+	}
+	m_last_appearance[static_cast<uint16_t>(out.spawn_id)] = std::make_pair(out.type, out.parameter);
+
+	if (!TrilogyAppearance::NeedsSizeAfterIllusion(race, size)) return;
+
+	m_tzs->SendToSession(m_session_key, 0xf520,
+	                     reinterpret_cast<const uint8_t*>(&out),
+	                     static_cast<uint32_t>(sizeof(out)));
 }
 
 // ============================================================
@@ -3922,12 +3978,14 @@ void TrilogyClient::HandleOutgoingWearChange(const EQApplicationPacket* app)
 	// the cache is updated.
 	//
 	// Lossless: a suppressed packet by definition carries the same material
-	// the client already rendered from the prior reliable delivery.  Visual
+	// and tint the client already rendered from the prior reliable delivery.  Visual
 	// fidelity is preserved across all paths (spawn struct equipment[9],
 	// per-slot mutation, unequip→0 transitions, skeleton texture variants
 	// — all pass through correctly on the first change).
 	const uint16_t spawn_id_w = static_cast<uint16_t>(src->spawn_id);
 	const uint8_t slot       = static_cast<uint8_t>(src->wear_slot_id);
+	// The client's slot 9 is the face, not a material.
+	if (slot >= EQ::textures::materialCount) return;
 	// Weapon slots carry model numbers, which v29c takes as one byte (see
 	// TrilogyWeaponGraphic); armor slots carry materials and pass as before.
 	const bool weapon_slot =
@@ -3938,11 +3996,21 @@ void TrilogyClient::HandleOutgoingWearChange(const EQApplicationPacket* app)
 	const uint32_t cache_key =
 		(static_cast<uint32_t>(spawn_id_w) << 8) | static_cast<uint32_t>(slot);
 
+	// Strip the 0xFF000000 "no tint" sentinel that legacy items.color carries
+	// (see NormalizeTintColor).  Without this leather/chain gear renders
+	// pitch-black on v29c because the client applies the RGB unconditionally.
+	const uint32_t color = Trilogy::NormalizeTintColor(static_cast<uint32_t>(src->color.Color));
+	const uint32_t known_color = weapon_slot ? 0 : color;
+
+	// Under a creature texture the client ignores armor slots.
+	if (!weapon_slot && m_client_creature_look.count(spawn_id_w)) return;
+
 	auto it = m_client_known_material.find(cache_key);
-	if (it != m_client_known_material.end() && it->second == material) {
-		return; // client already rendered this exact material — no mutation, no emit
+	if (it != m_client_known_material.end() &&
+	    it->second.material == material && it->second.color == known_color) {
+		return; // client already rendered this exact look — no mutation, no emit
 	}
-	RecordKnownMaterial(spawn_id_w, slot, material);
+	RecordKnownMaterial(spawn_id_w, slot, material, known_color);
 
 	using TrilWC = Trilogy::structs::WearChange_Struct;
 	TrilWC wc{};
@@ -3950,11 +4018,7 @@ void TrilogyClient::HandleOutgoingWearChange(const EQApplicationPacket* app)
 	wc.wear_slot_id = static_cast<int8_t>(src->wear_slot_id);
 	wc.slot_graphic = static_cast<int8_t>(material);
 	wc.sub_op       = 0;
-	// Strip the 0xFF000000 "no tint" sentinel that legacy items.color carries
-	// (see NormalizeTintColor).  Without this leather/chain gear renders
-	// pitch-black on v29c because the client applies the RGB unconditionally.
-	wc.color        = static_cast<int32_t>(
-		Trilogy::NormalizeTintColor(static_cast<uint32_t>(src->color.Color)));
+	wc.color        = static_cast<int32_t>(color);
 	wc.wc_unknown3  = 0;
 	wc.flag         = 0;
 
@@ -4072,6 +4136,14 @@ void TrilogyClient::HandleOutgoingSpawnAppearance(const EQApplicationPacket* app
 	if (src->type == AppearanceType::GuildRank) {
 		out.parameter = Trilogy::structs::TranslateGuildRankToTrilogy(
 		    static_cast<uint8>(src->parameter), true);
+	}
+
+	// EQEmu cuts the fraction off a size (4.7 -> 4).  Round the real one.
+	if (src->type == AppearanceType::Size) {
+		Mob* sized = entity_list.GetMob(static_cast<uint16>(src->spawn_id));
+		if (sized && static_cast<uint32>(sized->GetSize()) == src->parameter) {
+			out.parameter = TrilogyAppearance::WireSize(sized->GetSize());
+		}
 	}
 
 	// Dedup: same (spawn_id, type, parameter) as the last one we already sent

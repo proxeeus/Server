@@ -280,7 +280,7 @@ private:
 	Timer                    m_check_rezzable_timer;
 	uint8                    m_killed_by_type;
 	bool                     m_is_rezzable;
-	EQ::TintProfile          m_item_tint;
+	EQ::TintProfile          m_item_tint{};
 	uint32                   m_remaining_rez_time;
 	bool                     m_is_owner_online;
 	std::vector<std::string> m_consented_player_names;

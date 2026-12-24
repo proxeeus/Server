@@ -1624,6 +1624,11 @@ static void TrilogyWireNameToEntityName(const char* wire, char* out, size_t out_
 // name (up to 29 chars before the target field at offset 30) without
 // truncating, letting a long name run into the bytes after name[16].
 // ============================================================
+uint8_t TrilogyWireFace(Mob* m)
+{
+	return m ? TrilogyAppearance::WireFace(IsPlayerRace(m->GetRace()), m->GetLuclinFace()) : 0;
+}
+
 // See trilogy_zone.h for the full rationale and kill-switch instructions.
 const char* TrilogyWireName(Mob* m)
 {
@@ -5886,12 +5891,7 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 		sp.light = static_cast<int8_t>(tc->GetEquipmentLightType());
 		strncpy(sp.name,    tc->GetCleanName(), sizeof(sp.name) - 1);
 		strncpy(sp.Surname, tc->GetLastName(),  sizeof(sp.Surname) - 1);
-		sp.unknown163[0] = static_cast<int8_t>(tc->GetHairColor());
-		sp.unknown163[1] = static_cast<int8_t>(tc->GetBeardColor());
-		sp.unknown163[2] = static_cast<int8_t>(tc->GetEyeColor1());
-		sp.unknown163[3] = static_cast<int8_t>(tc->GetEyeColor2());
-		sp.unknown163[4] = static_cast<int8_t>(tc->GetHairStyle());
-		sp.unknown163[6] = static_cast<int8_t>(tc->GetLuclinFace());
+		sp.face = static_cast<int8_t>(TrilogyWireFace(tc));
 		for (int mi = 0; mi < EQ::textures::materialCount; ++mi)
 			sp.equipment[mi] = static_cast<int8_t>(tc->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
 		// Weapon slots carry model numbers, which v29c takes as one byte.
@@ -5902,7 +5902,7 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 				Trilogy::NormalizeTintColor(tc->GetEquipmentColor(static_cast<uint8_t>(mi))));
 		// Seed v29c-client-known-material model from the spawn struct equipment.
 		if (s.trilogy_client) s.trilogy_client->SeedKnownMaterials(
-			static_cast<uint16_t>(sp.spawn_id), sp.equipment);
+			static_cast<uint16_t>(sp.spawn_id), sp);
 		// Record for ghost-spawn reconciliation in SendMobHeartbeat.  The
 		// reconcile pass skips s.player_spawn_id defensively, so this insert
 		// is informational only — kept for symmetry with the other emit sites.
@@ -6053,8 +6053,9 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 			    static_cast<int16_t>(npc->GetGender()),
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current texture/mode
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current helm
-			    static_cast<int16_t>(npc->GetLuclinFace()));
+			    static_cast<int16_t>(TrilogyWireFace(npc)));
 			SendApp(addr, port, s, 0x9120, il_buf, 72);
+			if (s.trilogy_client) s.trilogy_client->SyncSizeAfterIllusion(npc);
 
 			// Explicit OP_WearChange for the helm slot — v29c does not render the
 			// helm from the spawn struct's npc_helm_graphic field for player-race
@@ -6079,7 +6080,8 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 				        static_cast<uint32_t>(sizeof(wc)));
 				// Update v29c-client-known-material model: helm slot now reflects helmtex.
 				if (s.trilogy_client) s.trilogy_client->RecordKnownMaterial(
-					static_cast<uint16_t>(npc->GetID()), 0, helmtex);
+					static_cast<uint16_t>(npc->GetID()), 0, helmtex,
+					static_cast<uint32_t>(wc.color));
 			}
 		}
 
@@ -6094,23 +6096,17 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 			    static_cast<int16_t>(bot->GetGender()),
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current texture/mode
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current helm
-			    static_cast<int16_t>(bot->GetLuclinFace()));
+			    static_cast<int16_t>(TrilogyWireFace(bot)));
 			SendApp(addr, port, s, 0x9120, il_buf, 72);
+			if (s.trilogy_client) s.trilogy_client->SyncSizeAfterIllusion(bot);
 		}
 
 		// Other players.  They were the one player-race class missing from this
 		// loop, which is what made a real player's face default for anyone who
-		// zoned in after them: the face byte IS in the bulk spawn struct, but
-		// v29c does not apply it to entities delivered in the bulk 0x6121 --
-		// that is the whole reason this fixup pass exists for NPCs and bots.
-		//
-		// Only the bulk direction was broken, which is why the bug looked
-		// order-dependent: a player who spawns MID-session arrives as a single
-		// 0x6121 through SendPlayerSpawnPermanent, and a single spawn's face
-		// byte is honoured.  So whoever logged in first saw the second player
-		// correctly, and only the later arrival saw a default face -- with the
-		// asymmetry hidden entirely if the second character's face happens to
-		// be the default one anyway.
+		// zoned in after them: the spawn struct carried the face in byte 159,
+		// which v29c never reads as one.  It now goes in byte 90 (sp.face), so
+		// this whole pass should be redundant; it stays until faces have been
+		// checked in game without it.
 		for (const auto& kv : entity_list.GetClientList()) {
 			Client* other = kv.second;
 			if (!other || !other->InZone()) continue;
@@ -6122,8 +6118,9 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 			    static_cast<int16_t>(other->GetGender()),
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current texture/mode
 			    static_cast<int16_t>(-1),   // 0xFFFF: keep current helm
-			    static_cast<int16_t>(other->GetLuclinFace()));
+			    static_cast<int16_t>(TrilogyWireFace(other)));
 			SendApp(addr, port, s, 0x9120, il_buf, 72);
+			if (s.trilogy_client) s.trilogy_client->SyncSizeAfterIllusion(other);
 			LogInfo("[TrilogyFace] zone-in illusion | observer=[{}] target=[{}] "
 			        "race={} gender={} face={}",
 			        s.char_name, other->GetCleanName(),
@@ -6176,8 +6173,9 @@ void TrilogyZoneServer::HandleZoneInComplete(const std::string& addr, int port, 
 			    static_cast<int16_t>(corpse->GetGender()),
 			    static_cast<int16_t>(-1),
 			    static_cast<int16_t>(-1),
-			    static_cast<int16_t>(corpse->GetLuclinFace()));
+			    static_cast<int16_t>(TrilogyWireFace(corpse)));
 			SendApp(addr, port, s, 0x9120, il_buf, 72);
+			if (s.trilogy_client) s.trilogy_client->SyncSizeAfterIllusion(corpse);
 		}
 	}
 
@@ -14574,6 +14572,10 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		{
 			const uint8_t tex     = npc->GetTexture();
 			const uint8_t helmtex = npc->GetHelmTexture();
+			// Every race: some creature models have several faces (Coldain have
+			// four), and a model without the art keeps its own (0x406edc).
+			// The client uses the hair, beard and eye bytes only with Luclin models.
+			sp.face = static_cast<int8_t>(TrilogyWireFace(npc));
 			if (IsPlayerRace(npc->GetRace())) {
 				// Player-race NPCs always use player-equipment mode (0xFF) for the
 				// body so per-slot materials drive appearance.  Playerbots carry
@@ -14613,19 +14615,6 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 				// Weapon slots (Melee1, Melee2) — use equipped item material as-is
 				sp.equipment[EQ::textures::weaponPrimary]   = static_cast<int8_t>(TrilogyWeaponGraphic(npc, EQ::textures::weaponPrimary));
 				sp.equipment[EQ::textures::weaponSecondary] = static_cast<int8_t>(TrilogyWeaponGraphic(npc, EQ::textures::weaponSecondary));
-				// Face / hair appearance bytes — in Spawn_Struct these sit in unknown163[0..6],
-				// after name+Surname.  The client's spawn copy (0x4a39e3) reads spawn byte
-				// 154 -> actor +0x12c and 155-160 -> +0x12d..+0x132 (which byte is which
-				// appearance field is (not yet confirmed in the client)), but byte 153 is the
-				// HIGH byte of the int16 deity at 152.  CLIENT DISAGREES: unknown163[0] (hair
-				// colour) is written there, so any non-zero hair colour corrupts the deity.
-				sp.unknown163[0] = static_cast<int8_t>(npc->GetHairColor());
-				sp.unknown163[1] = static_cast<int8_t>(npc->GetBeardColor());
-				sp.unknown163[2] = static_cast<int8_t>(npc->GetEyeColor1());
-				sp.unknown163[3] = static_cast<int8_t>(npc->GetEyeColor2());
-				sp.unknown163[4] = static_cast<int8_t>(npc->GetHairStyle());
-				// unknown163[5] = wode / title (face overlay, barbarians only)
-				sp.unknown163[6] = static_cast<int8_t>(npc->GetLuclinFace());
 			} else {
 				// Creature NPCs (wolves, elementals, skeletons, …): uniform texture
 				sp.npc_armor_graphic = static_cast<int8_t>(tex);
@@ -14667,7 +14656,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 
 		// Seed v29c-client-known-material model from the spawn struct.
 		if (s.trilogy_client) s.trilogy_client->SeedKnownMaterials(
-			static_cast<uint16_t>(sp.spawn_id), sp.equipment);
+			static_cast<uint16_t>(sp.spawn_id), sp);
 		// Record for ghost-spawn reconciliation in SendMobHeartbeat, and seed
 		// last_broadcast so drift-refresh can catch never-in-cull mobs.
 		NoteKnownSpawnAt(SessionKey(addr, port), static_cast<uint16_t>(sp.spawn_id),
@@ -14720,14 +14709,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		sp.light = static_cast<int8_t>(bot->GetEquipmentLightType());
 		strncpy(sp.name,    TrilogyWireName(bot), sizeof(sp.name) - 1);
 		strncpy(sp.Surname, bot->GetLastName(),  sizeof(sp.Surname) - 1);
-		// Face / hair — unknown163[0..6]; see the NPC case above (CLIENT DISAGREES:
-		// [0] is the deity's high byte in 0x4a39e3)
-		sp.unknown163[0] = static_cast<int8_t>(bot->GetHairColor());
-		sp.unknown163[1] = static_cast<int8_t>(bot->GetBeardColor());
-		sp.unknown163[2] = static_cast<int8_t>(bot->GetEyeColor1());
-		sp.unknown163[3] = static_cast<int8_t>(bot->GetEyeColor2());
-		sp.unknown163[4] = static_cast<int8_t>(bot->GetHairStyle());
-		sp.unknown163[6] = static_cast<int8_t>(bot->GetLuclinFace());
+		sp.face = static_cast<int8_t>(TrilogyWireFace(bot));
 		// Equipment textures and armor tints
 		for (int mi = 0; mi < EQ::textures::weaponPrimary; ++mi) {
 			sp.equipment[mi]   = static_cast<int8_t>(bot->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
@@ -14739,7 +14721,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 
 		// Seed v29c-client-known-material model from the spawn struct.
 		if (s.trilogy_client) s.trilogy_client->SeedKnownMaterials(
-			static_cast<uint16_t>(sp.spawn_id), sp.equipment);
+			static_cast<uint16_t>(sp.spawn_id), sp);
 		// Record for ghost-spawn reconciliation in SendMobHeartbeat, and seed
 		// last_broadcast so drift-refresh can catch never-in-cull mobs.
 		NoteKnownSpawnAt(SessionKey(addr, port), static_cast<uint16_t>(sp.spawn_id),
@@ -14800,15 +14782,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		sp.light = static_cast<int8_t>(c->GetEquipmentLightType());
 		strncpy(sp.name,    c->GetCleanName(), sizeof(sp.name) - 1);
 		strncpy(sp.Surname, c->GetLastName(),  sizeof(sp.Surname) - 1);
-		// Face / hair — unknown163[0..6] (after name+Surname); see the NPC case above
-		// (CLIENT DISAGREES: [0] is the deity's high byte in 0x4a39e3)
-		sp.unknown163[0] = static_cast<int8_t>(c->GetHairColor());
-		sp.unknown163[1] = static_cast<int8_t>(c->GetBeardColor());
-		sp.unknown163[2] = static_cast<int8_t>(c->GetEyeColor1());
-		sp.unknown163[3] = static_cast<int8_t>(c->GetEyeColor2());
-		sp.unknown163[4] = static_cast<int8_t>(c->GetHairStyle());
-		// unknown163[5] = wode / title (face overlay, barbarians only)
-		sp.unknown163[6] = static_cast<int8_t>(c->GetLuclinFace());
+		sp.face = static_cast<int8_t>(TrilogyWireFace(c));
 		// Equipment textures and armor tints
 		for (int mi = 0; mi < EQ::textures::materialCount; ++mi) {
 			sp.equipment[mi] = static_cast<int8_t>(c->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
@@ -14827,7 +14801,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 
 		// Seed v29c-client-known-material model from the spawn struct.
 		if (s.trilogy_client) s.trilogy_client->SeedKnownMaterials(
-			static_cast<uint16_t>(sp.spawn_id), sp.equipment);
+			static_cast<uint16_t>(sp.spawn_id), sp);
 		// Record for ghost-spawn reconciliation in SendMobHeartbeat, and seed
 		// last_broadcast so drift-refresh can catch never-in-cull mobs.
 		NoteKnownSpawnAt(SessionKey(addr, port), static_cast<uint16_t>(sp.spawn_id),
@@ -14862,13 +14836,19 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		sp.cur_hp    = 0;
 		sp.GuildID   = static_cast<uint16_t>(0xFFFF);
 		sp.guildrank = static_cast<int8_t>(0xFF);
-		sp.unknown163[6] = static_cast<int8_t>(corpse->GetLuclinFace());
+		sp.face = static_cast<int8_t>(TrilogyWireFace(corpse));
 
 		if (IsPlayerRace(corpse->GetRace())) {
 			sp.npc_armor_graphic = static_cast<int8_t>(0xFF);
 			sp.npc_helm_graphic  = static_cast<int8_t>(0xFF);
 			for (int mi = 0; mi < EQ::textures::weaponPrimary; ++mi) {
-				sp.equipment[mi]   = static_cast<int8_t>(corpse->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
+				uint8_t mat = static_cast<uint8_t>(corpse->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
+				if (mat == 0 && corpse->IsNPCCorpse()) {
+					// Same fallback as the living NPC, or its corpse lies there naked.
+					const uint8_t fb = (mi == 0) ? corpse->GetHelmTexture() : corpse->GetTexture();
+					if (fb > 0 && fb < 0xFF) mat = fb;
+				}
+				sp.equipment[mi]   = static_cast<int8_t>(mat);
 				sp.equipcolors[mi] = static_cast<int32_t>(
 					Trilogy::NormalizeTintColor(corpse->GetEquipmentColor(static_cast<uint8_t>(mi))));
 			}
@@ -14889,6 +14869,16 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 			strncpy(sp.name, corpse->GetCleanName(), sizeof(sp.name) - 1);
 		}
 
+		if (corpse->IsPlayerBotCorpse()) {
+			LogInfo("[TrilogyZone] PlayerBot corpse [{}] id={} race={} face={} items={} materials={}/{}/{}/{}/{}/{}/{}",
+			        corpse->GetCleanName(), corpse->GetID(), corpse->GetRace(),
+			        static_cast<int>(sp.face), corpse->CountItems(),
+			        static_cast<uint8_t>(sp.equipment[0]), static_cast<uint8_t>(sp.equipment[1]),
+			        static_cast<uint8_t>(sp.equipment[2]), static_cast<uint8_t>(sp.equipment[3]),
+			        static_cast<uint8_t>(sp.equipment[4]), static_cast<uint8_t>(sp.equipment[5]),
+			        static_cast<uint8_t>(sp.equipment[6]));
+		}
+
 		if (sent < 5) {
 			LogInfo("[TrilogyZone] Corpse[{}] name='{}' id={} npc={} x={} y={} z={}",
 			        sent, corpse->GetCleanName(), corpse->GetID(), sp.NPC,
@@ -14897,7 +14887,7 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 
 		// Seed v29c-client-known-material model from the spawn struct.
 		if (s.trilogy_client) s.trilogy_client->SeedKnownMaterials(
-			static_cast<uint16_t>(sp.spawn_id), sp.equipment);
+			static_cast<uint16_t>(sp.spawn_id), sp);
 		// Record for ghost-spawn reconciliation in SendMobHeartbeat, and seed
 		// last_broadcast so drift-refresh can catch never-in-cull mobs.
 		NoteKnownSpawnAt(SessionKey(addr, port), static_cast<uint16_t>(sp.spawn_id),
@@ -14967,15 +14957,7 @@ void TrilogyZoneServer::SendPlayerSpawnPermanent(uint64_t session_key, Client* c
 	sp.light = static_cast<int8_t>(c->GetEquipmentLightType());
 	strncpy(sp.name,    c->GetCleanName(), sizeof(sp.name) - 1);
 	strncpy(sp.Surname, c->GetLastName(),  sizeof(sp.Surname) - 1);
-	// Face / hair — unknown163[0..6] (after name+Surname); see SendZoneSpawns' NPC case
-	// (CLIENT DISAGREES: [0] is the deity's high byte in 0x4a39e3)
-	sp.unknown163[0] = static_cast<int8_t>(c->GetHairColor());
-	sp.unknown163[1] = static_cast<int8_t>(c->GetBeardColor());
-	sp.unknown163[2] = static_cast<int8_t>(c->GetEyeColor1());
-	sp.unknown163[3] = static_cast<int8_t>(c->GetEyeColor2());
-	sp.unknown163[4] = static_cast<int8_t>(c->GetHairStyle());
-	// unknown163[5] = wode / title (face overlay, barbarians only)
-	sp.unknown163[6] = static_cast<int8_t>(c->GetLuclinFace());
+	sp.face = static_cast<int8_t>(TrilogyWireFace(c));
 	// Equipment textures and armor tints
 	for (int mi = 0; mi < EQ::textures::materialCount; ++mi) {
 		sp.equipment[mi] = static_cast<int8_t>(c->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
@@ -14991,7 +14973,7 @@ void TrilogyZoneServer::SendPlayerSpawnPermanent(uint64_t session_key, Client* c
 	// Seed v29c-client-known-material model from the spawn struct.
 	if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
 		sit->second.trilogy_client->SeedKnownMaterials(
-			static_cast<uint16_t>(sp.spawn_id), sp.equipment);
+			static_cast<uint16_t>(sp.spawn_id), sp);
 		// Record for ghost-spawn reconciliation in SendMobHeartbeat, and seed
 		// last_broadcast so drift-refresh can catch never-in-cull mobs.
 		NoteKnownSpawnAt(session_key, static_cast<uint16_t>(sp.spawn_id),
@@ -15015,11 +14997,8 @@ void TrilogyZoneServer::SendPlayerSpawnPermanent(uint64_t session_key, Client* c
 
 	// Follow-up Illusion, matching what every other player-race class gets
 	// after its spawn (NPCs and bots in the post-D820 loop, NPCs again in
-	// TrilogyClient::HandleNewSpawn).  A single-entry 0x6121 does appear to
-	// honour the struct's face byte, so this is belt-and-braces here rather
-	// than the fix itself -- but it costs one 72-byte packet per player spawn
-	// and removes the last path where a face depends on which delivery route
-	// the spawn happened to take.  Safe to send immediately: unlike the bulk
+	// TrilogyClient::HandleNewSpawn).  The spawn's own face byte (sp.face)
+	// should make it redundant.  Safe to send immediately: unlike the bulk
 	// zone-in case, the entity is already registered client-side by the time a
 	// single spawn lands, which is the condition the post-D820 deferral exists
 	// to satisfy.
@@ -15030,8 +15009,11 @@ void TrilogyZoneServer::SendPlayerSpawnPermanent(uint64_t session_key, Client* c
 		    static_cast<int16_t>(c->GetGender()),
 		    static_cast<int16_t>(-1),   // keep current texture/mode
 		    static_cast<int16_t>(-1),   // keep current helm
-		    static_cast<int16_t>(c->GetLuclinFace()));
+		    static_cast<int16_t>(TrilogyWireFace(c)));
 		SendToSession(session_key, 0x9120, il_buf, 72);
+		if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
+			sit->second.trilogy_client->SyncSizeAfterIllusion(c);
+		}
 		LogInfo("[TrilogyFace] mid-session illusion | target=[{}] race={} gender={} face={}",
 		        c->GetCleanName(), c->GetRace(), c->GetGender(),
 		        static_cast<int>(c->GetLuclinFace()));
@@ -15102,13 +15084,7 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 	sp.light = static_cast<int8_t>(npc->GetEquipmentLightType());
 	strncpy(sp.name,    TrilogyWireName(npc),  sizeof(sp.name) - 1);
 	strncpy(sp.Surname, npc->GetLastName(),    sizeof(sp.Surname) - 1);
-	// Face / hair bytes — same layout as player unknown163[0..6]
-	sp.unknown163[0] = static_cast<int8_t>(npc->GetHairColor());
-	sp.unknown163[1] = static_cast<int8_t>(npc->GetBeardColor());
-	sp.unknown163[2] = static_cast<int8_t>(npc->GetEyeColor1());
-	sp.unknown163[3] = static_cast<int8_t>(npc->GetEyeColor2());
-	sp.unknown163[4] = static_cast<int8_t>(npc->GetHairStyle());
-	sp.unknown163[6] = static_cast<int8_t>(npc->GetLuclinFace());
+	sp.face = static_cast<int8_t>(TrilogyWireFace(npc));
 	// Armor slots (player-race path)
 	for (int mi = 0; mi < EQ::textures::weaponPrimary; ++mi) {
 		sp.equipment[mi]   = static_cast<int8_t>(npc->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
@@ -15121,7 +15097,7 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 	// Seed v29c-client-known-material model from the spawn struct.
 	if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
 		sit->second.trilogy_client->SeedKnownMaterials(
-			static_cast<uint16_t>(sp.spawn_id), sp.equipment);
+			static_cast<uint16_t>(sp.spawn_id), sp);
 		// Record for ghost-spawn reconciliation in SendMobHeartbeat, and seed
 		// last_broadcast so drift-refresh can catch never-in-cull mobs.
 		NoteKnownSpawnAt(session_key, static_cast<uint16_t>(sp.spawn_id),
@@ -15144,7 +15120,7 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 	SendToSession(session_key, ZN_OP_ZoneSpawns, cbuf.data(), clen);
 
 	// Follow up with an Illusion packet (0x9120, 72-byte Zone format) to set
-	// face — Spawn_Struct does not carry face for NPCs in Trilogy.
+	// face.  The spawn carries it too (sp.face), so this should be redundant.
 	// texture/helm use 0xFFFF (-1), so
 	// the Illusion does not switch the client to a flat body-texture mode and
 	// hide the Playerbot's equipped armor.  The client's 0x9120 handler
@@ -15159,8 +15135,11 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 	    static_cast<int16_t>(npc->GetGender()),
 	    static_cast<int16_t>(-1),   // 0xFFFF: keep current texture/mode
 	    static_cast<int16_t>(-1),   // 0xFFFF: keep current helm
-	    static_cast<int16_t>(npc->GetLuclinFace()));
+	    static_cast<int16_t>(TrilogyWireFace(npc)));
 	SendToSession(session_key, 0x9120, il_buf, 72);
+	if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
+		sit->second.trilogy_client->SyncSizeAfterIllusion(npc);
+	}
 }
 
 // ============================================================
@@ -15196,13 +15175,19 @@ void TrilogyZoneServer::SendCorpseSpawnPermanent(uint64_t session_key, Corpse* c
 	sp.cur_hp    = 0;
 	sp.GuildID   = static_cast<uint16_t>(0xFFFF);
 	sp.guildrank = static_cast<int8_t>(0xFF);
-	sp.unknown163[6] = static_cast<int8_t>(corpse->GetLuclinFace());
+	sp.face = static_cast<int8_t>(TrilogyWireFace(corpse));
 
 	if (IsPlayerRace(corpse->GetRace())) {
 		sp.npc_armor_graphic = static_cast<int8_t>(0xFF);
 		sp.npc_helm_graphic  = static_cast<int8_t>(0xFF);
 		for (int mi = 0; mi < EQ::textures::weaponPrimary; ++mi) {
-			sp.equipment[mi]   = static_cast<int8_t>(corpse->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
+			uint8_t mat = static_cast<uint8_t>(corpse->GetEquipmentMaterial(static_cast<uint8_t>(mi)));
+			if (mat == 0 && corpse->IsNPCCorpse()) {
+				// Same fallback as the living NPC, or its corpse lies there naked.
+				const uint8_t fb = (mi == 0) ? corpse->GetHelmTexture() : corpse->GetTexture();
+				if (fb > 0 && fb < 0xFF) mat = fb;
+			}
+			sp.equipment[mi]   = static_cast<int8_t>(mat);
 			sp.equipcolors[mi] = static_cast<int32_t>(
 				Trilogy::NormalizeTintColor(corpse->GetEquipmentColor(static_cast<uint8_t>(mi))));
 		}
@@ -15226,7 +15211,7 @@ void TrilogyZoneServer::SendCorpseSpawnPermanent(uint64_t session_key, Corpse* c
 	// Seed v29c-client-known-material model from the spawn struct.
 	if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
 		sit->second.trilogy_client->SeedKnownMaterials(
-			static_cast<uint16_t>(sp.spawn_id), sp.equipment);
+			static_cast<uint16_t>(sp.spawn_id), sp);
 		// Record for ghost-spawn reconciliation in SendMobHeartbeat, and seed
 		// last_broadcast so drift-refresh can catch never-in-cull mobs.
 		NoteKnownSpawnAt(session_key, static_cast<uint16_t>(sp.spawn_id),
@@ -15263,8 +15248,11 @@ void TrilogyZoneServer::SendCorpseSpawnPermanent(uint64_t session_key, Corpse* c
 		    static_cast<int16_t>(corpse->GetGender()),
 		    static_cast<int16_t>(-1),
 		    static_cast<int16_t>(-1),
-		    static_cast<int16_t>(corpse->GetLuclinFace()));
+		    static_cast<int16_t>(TrilogyWireFace(corpse)));
 		SendToSession(session_key, 0x9120, il_buf, 72);
+		if (auto sit = m_sessions.find(session_key); sit != m_sessions.end() && sit->second.trilogy_client) {
+			sit->second.trilogy_client->SyncSizeAfterIllusion(corpse);
+		}
 	}
 }
 
@@ -18183,6 +18171,10 @@ void TrilogyZoneServer::HandleConnectedWearChange(const std::string& addr, int p
 	const uint8_t  material_slot = static_cast<uint8_t>(wc->wear_slot_id);
 	const uint32_t texture       = static_cast<uint32_t>(static_cast<uint8_t>(wc->slot_graphic));
 	const uint32_t color         = static_cast<uint32_t>(wc->color);
+
+	// When the client dresses itself again it starts with slot 9, its face
+	// (eqgame.exe 0x4d56b0).  That is not a material slot.
+	if (material_slot >= EQ::textures::materialCount) return;
 
 	s.trilogy_client->WearChange(material_slot, texture, color, 0);
 }

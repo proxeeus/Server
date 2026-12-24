@@ -337,34 +337,8 @@ Bot::Bot(
 						);
 					}
 
-					switch (spell.base_value[x1]) {
-					case OGRE:
-						SendAppearancePacket(AppearanceType::Size, 9);
-						break;
-					case TROLL:
-						SendAppearancePacket(AppearanceType::Size, 8);
-						break;
-					case VAHSHIR:
-					case BARBARIAN:
-						SendAppearancePacket(AppearanceType::Size, 7);
-						break;
-					case HALF_ELF:
-					case WOOD_ELF:
-					case DARK_ELF:
-					case FROGLOK:
-						SendAppearancePacket(AppearanceType::Size, 5);
-						break;
-					case DWARF:
-						SendAppearancePacket(AppearanceType::Size, 4);
-						break;
-					case HALFLING:
-					case GNOME:
-						SendAppearancePacket(AppearanceType::Size, 3);
-						break;
-					default:
-						SendAppearancePacket(AppearanceType::Size, 6);
-						break;
-					}
+					// SendIllusionPacket set the size of the new race.
+					SendAppearancePacket(AppearanceType::Size, static_cast<uint32>(GetSize()));
 					break;
 				}
 				case SE_Silence:
@@ -765,7 +739,7 @@ NPCType *Bot::CreateDefaultNPCTypeStructForBot(
 	strn0cpy(n->name, botName.c_str(), sizeof(n->name));
 	strn0cpy(n->lastname, botLastName.c_str(), sizeof(n->lastname));
 
-	n->size = 6.0f;
+	n->size = GetRaceGenderDefaultHeight(botRace, gender);
 	n->runspeed = 0.7f;
 	n->gender = gender;
 	n->race = botRace;

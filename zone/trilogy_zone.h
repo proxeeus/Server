@@ -68,6 +68,10 @@ class NPC;
 // =====================================================================
 const char* TrilogyWireName(Mob* m);
 
+// The face byte of every spawn and illusion packet, so that they always agree
+// and a mob keeps its face when the player zones (TrilogyAppearance::WireFace).
+uint8_t TrilogyWireFace(Mob* m);
+
 // The level at which a class may use a discipline in v29c, or 255 when the
 // class has no such discipline there.  The list is the client's own
 // (kTrilogyDisciplines, recovered from its /discipline parser); the level is
