@@ -30,6 +30,7 @@
 #include "../common/strings.h"
 
 #include <algorithm>
+#include <cctype>
 
 extern Zone* zone;
 
@@ -48,6 +49,7 @@ struct EventKind {
 };
 
 const EventKind kEvents[] = {
+	{BotEvents::Ring, "ring", RuleManager::Int__RingErrandSeconds, RuleManager::Int__RingSkipCost},
 	{BotEvents::Shawl, "shawl", RuleManager::Int__ShawlErrandSeconds, RuleManager::Int__ShawlSkipCost},
 };
 
@@ -82,6 +84,63 @@ uint32 SkipCostOf(uint8 event)
 bool Contains(const std::vector<uint32>& list, uint32 id)
 {
 	return std::find(list.begin(), list.end(), id) != list.end();
+}
+
+// "your ring", but not "your rings" or "your ringmail"
+bool Mentions(const std::string& said, const std::string& words)
+{
+	for (auto at = said.find(words); at != std::string::npos; at = said.find(words, at + 1)) {
+		const auto end = at + words.size();
+		if (end >= said.size() || !std::isalpha(static_cast<unsigned char>(said[end]))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// ---- The Ring War ----
+
+constexpr uint32      kSentryBadain   = 118067; // the one who takes the Declaration of War
+constexpr uint32      kRingTenMaster  = 118170; // runs the war in ring_war.lua
+constexpr uint32      kWarAldikar     = 118166; // in the Great Divide, from the council to the end
+constexpr uint32      kNarandisHead   = 1739;
+constexpr uint32      kShornHead      = 1741;
+constexpr uint32      kNinthRing      = 30369;
+constexpr int         kStartWarSignal = 1;      // to Sentry Badain
+
+// The bot whose war is going on in this zone; 0 = none, or one started by hand.
+uint32 WarBot()
+{
+	NPC* master = entity_list.GetNPCByNPCTypeID(kRingTenMaster);
+	return master ? Strings::ToUnsignedInt(master->GetEntityVariable("war_bot")) : 0;
+}
+
+// Sentry Badain leaves with every war and stays away for days.
+uint32 BadainAwaySeconds()
+{
+	if (entity_list.GetNPCByNPCTypeID(kSentryBadain)) {
+		return 0;
+	}
+
+	auto results = database.QueryDatabase(
+		fmt::format(
+			"SELECT MAX(r.`start` + r.`duration`) FROM `respawn_times` r JOIN `spawn2` s ON s.`id` = r.`id` "
+			"JOIN `spawnentry` e ON e.`spawngroupID` = s.`spawngroupID` WHERE e.`npcID` = {} AND r.`instance_id` = 0",
+			kSentryBadain
+		)
+	);
+	if (!results.Success() || !results.RowCount() || !results.begin()[0]) {
+		return 0;
+	}
+
+	const uint32 back = Strings::ToUnsignedInt(results.begin()[0]);
+	return back > Now() ? back - Now() : 0;
+}
+
+// In the bags, worn or on the cursor: what can be handed over.
+bool Carries(Client* c, uint32 item_id)
+{
+	return c->GetInv().HasItem(item_id, 0, invWhereWorn | invWherePersonal | invWhereCursor) != EQ::invslot::SLOT_INVALID;
 }
 
 } // namespace
@@ -266,7 +325,7 @@ void BotEvents::Advance(Bot* bot, Contract& contract, const EventDef& def, uint3
 	if (ready) {
 		contract.state = Ready;
 		LogInfo("[BotEvents] [{}] finished its errands for its [{}]", bot->GetCleanName(), WordOf(contract.event));
-		TellBoss(bot, def);
+		TellBoss(bot, contract.event, def);
 	}
 }
 
@@ -317,8 +376,13 @@ bool BotEvents::RestoreMissing(Bot* bot, uint8 event, const EventDef& def, const
 	return true;
 }
 
-void BotEvents::TellBoss(Bot* bot, const EventDef& def) const
+void BotEvents::TellBoss(Bot* bot, uint8 event, const EventDef& def) const
 {
+	if (event == Ring) {
+		TellWar(bot, def);
+		return;
+	}
+
 	Tell(
 		bot,
 		fmt::format(
@@ -340,9 +404,49 @@ void BotEvents::TellBoss(Bot* bot, const EventDef& def) const
 	);
 }
 
+// The ring needs no piece from a boss, but a war, and somebody has to start it.
+// boss_x and boss_y are where Sentry Badain stands.
+void BotEvents::TellWar(Bot* bot, const EventDef& def) const
+{
+	if (WarBot() == bot->GetBotID()) {
+		Tell(bot, fmt::format("The war for Thurgadin has begun, and it is mine. {} comes last, and I must be in that fight.", def.boss_name));
+		return;
+	}
+
+	Tell(bot, fmt::format("One task is left for my ring: the war for Thurgadin. I must start it, and be there when {} falls.", def.boss_name));
+
+	if (const uint32 away = BadainAwaySeconds()) {
+		Tell(bot, fmt::format("Only Sentry Badain can call the council of war, and he is away. He should be back in {}.", About(away)));
+		return;
+	}
+
+	Tell(
+		bot,
+		fmt::format(
+			"Take me to Sentry Badain in {}, at {}.{} Then say ^ring summon.",
+			def.boss_zone_name,
+			Spot(def.boss_x, def.boss_y),
+			WayFrom(bot->GetBotOwner(), def.boss_zone, def.boss_x, def.boss_y)
+		)
+	);
+}
+
 void BotEvents::TellTurnIn(Bot* bot, const Contract& contract, const EventDef& def) const
 {
 	const char* word = WordOf(contract.event);
+
+	if (NPC* aldikar = contract.event == Ring ? entity_list.GetNPCByNPCTypeID(kWarAldikar) : nullptr) {
+		Tell(
+			bot,
+			fmt::format(
+				"Take me to {}, here at {}. Then say ^{} finish. He won't stay long. After that he is in Icewell Keep.",
+				aldikar->GetCleanName(),
+				Spot(aldikar->GetX(), aldikar->GetY()),
+				word
+			)
+		);
+		return;
+	}
 
 	Tell(bot, fmt::format("I have everything for my {}. Take me to {}. Then say ^{} finish.", word, def.turnin_where, word));
 }
@@ -360,7 +464,28 @@ void BotEvents::Remind(Bot* bot, const Contract& contract, const EventDef& def, 
 	std::string text;
 	bool        here = false;
 
-	if (contract.state == Ready) {
+	if (contract.state == Ready && contract.event == Ring) {
+		if (WarBot() == contract.bot_id) {
+			return; // it is in the middle of it
+		}
+
+		here = entity_list.GetNPCByNPCTypeID(kSentryBadain) != nullptr;
+		if (here) {
+			text = fmt::format(
+				"The war for my ring starts here. Sentry Badain is at {}.{} Take me to him and say ^ring summon.",
+				Spot(def.boss_x, def.boss_y),
+				WayFrom(owner, def.boss_zone, def.boss_x, def.boss_y)
+			);
+		} else {
+			const uint32 away = called ? BadainAwaySeconds() : 0;
+			text = fmt::format(
+				"Don't forget my ring: we still have to win the war for Thurgadin. {}",
+				away ?
+					fmt::format("Sentry Badain should be back in {}.", About(away)) :
+					fmt::format("It begins at Sentry Badain, in {}.", def.boss_zone_name)
+			);
+		}
+	} else if (contract.state == Ready) {
 		here = def.boss_zone == zone->GetShortName();
 		text = here ?
 			fmt::format(
@@ -462,7 +587,7 @@ void BotEvents::Status(Client* c, Bot* bot, uint8 event)
 			break;
 		}
 		case Ready:
-			TellBoss(bot, *def);
+			TellBoss(bot, event, *def);
 			break;
 		case Killed:
 			TellTurnIn(bot, contract, *def);
@@ -635,15 +760,131 @@ void BotEvents::Pay(Client* c, Bot* bot, uint8 event, bool confirmed)
 
 	LogInfo("[BotEvents] [{}] skips the errands for its [{}] for [{}] platinum of [{}]", bot->GetCleanName(), word, platinum, c->GetCleanName());
 	Tell(bot, "Thank you! Other adventurers had what I needed, and now I have it.");
-	TellBoss(bot, *def);
+	TellBoss(bot, event, *def);
+}
+
+// The bot has the Declaration of War in its story only, so it hands nothing over.
+// The rest is the script's: the council, the orders for the owner, the war.
+void BotEvents::Summon(Client* c, Bot* bot, uint8 event)
+{
+	const auto* def = DefFor(event);
+
+	Contract contract;
+	if (event != Ring || !def || !LoadContract(bot->GetBotID(), event, contract) || contract.state != Ready) {
+		Status(c, bot, event);
+		return;
+	}
+
+	NPC* badain = entity_list.GetNPCByNPCTypeID(kSentryBadain);
+	if (!badain) {
+		if (WarBot() != contract.bot_id && entity_list.GetNPCByNPCTypeID(kWarAldikar)) {
+			Tell(bot, "This war is not mine. I have to start my own, when Sentry Badain is back.");
+		} else {
+			TellWar(bot, *def); // its own war, he is away, or this is another zone
+		}
+		return;
+	}
+
+	const float range = RuleI(Range, Say);
+	if (
+		Distance(glm::vec3(badain->GetPosition()), glm::vec3(c->GetPosition())) > range ||
+		Distance(glm::vec3(badain->GetPosition()), glm::vec3(bot->GetPosition())) > range
+	) {
+		Tell(
+			bot,
+			fmt::format(
+				"Not here. Take me to Sentry Badain, at {}.{}",
+				Spot(badain->GetX(), badain->GetY()),
+				WayFrom(c, def->boss_zone, badain->GetX(), badain->GetY())
+			)
+		);
+		return;
+	}
+
+	if (InFight(c) || badain->IsEngaged()) {
+		Tell(bot, "Not in the middle of a fight.");
+		return;
+	}
+
+	if (badain->EntityVariableExists("contract_bot")) {
+		return; // he has been told, and answers in a moment
+	}
+
+	badain->SetEntityVariable("contract_bot", std::to_string(contract.bot_id));
+	badain->SetEntityVariable("contract_owner", std::to_string(c->CharacterID()));
+	badain->SignalNPC(kStartWarSignal);
+
+	LogInfo("[BotEvents] [{}] starts the Ring War for [{}]", bot->GetCleanName(), c->GetCleanName());
+	Tell(bot, "I gave him the Declaration of War. Go with him to the council near Thurgadin, and Seneschal Aldikar will give you the orders.");
+	Tell(bot, "Hand the orders to Zrelik within 30 minutes and the war begins. If you don't, there is no war, and Badain is gone for days.");
+}
+
+// Narandi's head without its beard opens the items of the officers. The real quest
+// gives it together with the 10th ring, for the head and a ninth ring. An owner
+// without a ninth ring gets it here, for the head alone, after their bot's war.
+// Returns true if it had something to say.
+bool BotEvents::ShaveHead(Client* c, Bot* bot, NPC* aldikar) const
+{
+	if (aldikar->GetNPCTypeID() != kWarAldikar || WarBot() != bot->GetBotID()) {
+		return false;
+	}
+
+	if (PlayerOwnsAny(c, { kNinthRing })) { // never cost the player their own 10th ring
+		Tell(bot, "Hand him Narandi's head yourself, together with your ninth ring. Then you get your own Ring of Dain Frostreaver IV, and the shorn head.");
+		return true;
+	}
+
+	if (Carries(c, kShornHead)) {
+		Tell(bot, "Show the shorn head to every officer who is still alive. Each of them has something for you.");
+		return true;
+	}
+
+	if (!Carries(c, kNarandisHead)) {
+		Tell(bot, "If you have Narandi's head, bring it here and say ^ring finish again. The officers want to see it.");
+		return true;
+	}
+
+	const int heads = c->CountItem(kNarandisHead);
+	c->RemoveItem(kNarandisHead, 1);
+	if (c->CountItem(kNarandisHead) >= heads) { // behind something else on the cursor
+		Tell(bot, "Put Narandi's head into your bags first. Then say ^ring finish again.");
+		return true;
+	}
+	if (!c->SummonItem(kShornHead)) {
+		LogError("[BotEvents] [{}] could not get the shorn head; the head goes back", c->GetCleanName());
+		c->SummonItem(kNarandisHead);
+		Tell(bot, "Something went wrong with the head. Make room in your bags, and say ^ring finish again.");
+		return true;
+	}
+
+	LogInfo("[BotEvents] [{}] gets the shorn head from the war of [{}]", c->GetCleanName(), bot->GetCleanName());
+	aldikar->FaceTarget(c);
+	aldikar->Emote("%s", "unsheathes a knife, shaves the beard from Narandi's face and returns the head to you.");
+	Tell(bot, "Now show the shorn head to every officer who is still alive. Each of them has something for you.");
+	return true;
 }
 
 void BotEvents::Finish(Client* c, Bot* bot, uint8 event)
 {
 	const auto* def = DefFor(event);
 
+	// Near enough to be spoken to, by both. Every bot makes this trip, not only
+	// the first one of its owner.
+	auto near_us = [&](uint32 npc_type_id) -> NPC* {
+		const float range = RuleI(Range, Say);
+		NPC*        there = entity_list.GetNPCByNPCTypeID(npc_type_id);
+		return
+			there &&
+			Distance(glm::vec3(there->GetPosition()), glm::vec3(c->GetPosition())) <= range &&
+			Distance(glm::vec3(there->GetPosition()), glm::vec3(bot->GetPosition())) <= range ? there : nullptr;
+	};
+	NPC* war_aldikar = event == Ring ? near_us(kWarAldikar) : nullptr;
+
 	Contract contract;
 	if (!def || !LoadContract(bot->GetBotID(), event, contract) || contract.state != Killed) {
+		if (def && contract.state == Done && war_aldikar && !InFight(c) && ShaveHead(c, bot, war_aldikar)) {
+			return;
+		}
 		Status(c, bot, event);
 		return;
 	}
@@ -653,15 +894,13 @@ void BotEvents::Finish(Client* c, Bot* bot, uint8 event)
 		return;
 	}
 
-	// Every bot makes this trip, not only the first one of its owner.
-	const float range = RuleI(Range, Say);
-	NPC*        npc   = entity_list.GetNPCByNPCTypeID(def->turnin_npc_id);
-	if (
-		!npc ||
-		Distance(glm::vec3(npc->GetPosition()), glm::vec3(c->GetPosition())) > range ||
-		Distance(glm::vec3(npc->GetPosition()), glm::vec3(bot->GetPosition())) > range
-	) {
-		Tell(bot, fmt::format("Not here. Take me to {}.", def->turnin_where));
+	NPC* npc = war_aldikar ? war_aldikar : near_us(def->turnin_npc_id);
+	if (!npc) {
+		if (event == Ring && entity_list.GetNPCByNPCTypeID(kWarAldikar)) {
+			TellTurnIn(bot, contract, *def); // with his place in this zone
+		} else {
+			Tell(bot, fmt::format("Not here. Take me to {}.", def->turnin_where));
+		}
 		return;
 	}
 
@@ -695,6 +934,10 @@ void BotEvents::Finish(Client* c, Bot* bot, uint8 event)
 	}
 	Tell(bot, def->finish_text);
 	TellHowToEquip(bot, { { def->item_id, vault_id } });
+
+	if (war_aldikar) {
+		ShaveHead(c, bot, war_aldikar);
+	}
 }
 
 void BotEvents::List(Client* c, uint8 event)
@@ -733,7 +976,11 @@ void BotEvents::List(Client* c, uint8 event)
 				break;
 			}
 			case Ready:
-				where = def ? fmt::format("needs {}, in {}", def->boss_name, def->boss_zone_name) : "waits for its fight";
+				if (event == Ring) {
+					where = WarBot() == Strings::ToUnsignedInt(row[6]) ? "is in its war" : "needs its war: ^ring summon at Sentry Badain";
+				} else {
+					where = def ? fmt::format("needs {}, in {}", def->boss_name, def->boss_zone_name) : "waits for its fight";
+				}
 				break;
 			case Killed:
 				where = def ? fmt::format("can finish. Go to {}", def->turnin_where) : "can finish";
@@ -786,12 +1033,17 @@ void BotEvents::OnSay(Client* c, Bot* bot, const std::string& text)
 
 	for (const auto& kind : kEvents) {
 		const std::string word = kind.word;
-		if (!has({"your " + word, "your prayer " + word}) || bot->GetBotOwner() != c || !Available()) {
+		const bool about_it = kind.event == Ring ?
+			Mentions(said, "your ring") || Mentions(said, "your coldain ring") || Mentions(said, "your tenth ring") || Mentions(said, "your 10th ring") :
+			has({"your " + word, "your prayer " + word});
+		if (!about_it || bot->GetBotOwner() != c || !Available()) {
 			continue;
 		}
 
 		if (has({"pay", "buy", "skip"})) {
 			Pay(c, bot, kind.event, false);
+		} else if (kind.event == Ring && has({"summon", "the war"})) {
+			Summon(c, bot, kind.event);
 		} else if (has({"start", "work on", "earn"})) {
 			Start(c, bot, kind.event);
 		} else if (has({"finish", "complete"})) {
@@ -870,6 +1122,21 @@ void BotEvents::OnNPCDeath(NPC* npc)
 				took_part.push_back(b->GetBotID()); // on the winning side: checked below
 			}
 		}
+
+		// The war belongs to the bot that started it: no other bot counts.
+		const uint32 war_bot = event == Ring ? WarBot() : 0;
+		if (event == Ring) {
+			if (!war_bot) {
+				LogInfo("[BotEvents] [{}] died in a war that no bot had started", npc->GetCleanName());
+				return;
+			}
+			if (!Contains(took_part, war_bot)) {
+				WarWithoutItsBot(war_bot, npc);
+				return;
+			}
+			took_part = { war_bot };
+		}
+
 		if (took_part.empty()) {
 			return;
 		}
@@ -898,7 +1165,7 @@ void BotEvents::OnNPCDeath(NPC* npc)
 			const uint32      owner_id = Strings::ToUnsignedInt(row[1]);
 			const std::string name     = row[2];
 
-			if (!owners.count(owner_id)) {
+			if (event != Ring && !owners.count(owner_id)) { // whoever fought for Thurgadin, it was its war
 				continue;
 			}
 
@@ -927,7 +1194,7 @@ void BotEvents::OnNPCDeath(NPC* npc)
 
 			Contract contract;
 			if (bot && LoadContract(bot_id, event, contract)) {
-				Tell(bot, fmt::format("That is it, the {}!", def.piece));
+				Tell(bot, def.piece.empty() ? fmt::format("{} is dead! We have won!", def.boss_name) : fmt::format("That is it, the {}!", def.piece));
 				TellTurnIn(bot, contract, def);
 			} else if (owner) {
 				owner->Message(
@@ -942,6 +1209,27 @@ void BotEvents::OnNPCDeath(NPC* npc)
 		if (!given) {
 			LogInfo("[BotEvents] [{}] died, and it counts for none of the [{}] contracts waiting for it here", npc->GetCleanName(), results.RowCount());
 		}
+	}
+}
+
+// Narandi is dead, but the bot that started the war had no part in it. It is not
+// its war any more, and the contract stays open for the next one.
+void BotEvents::WarWithoutItsBot(uint32 bot_id, NPC* narandi) const
+{
+	if (NPC* master = entity_list.GetNPCByNPCTypeID(kRingTenMaster)) {
+		master->DeleteEntityVariable("war_bot");
+	}
+
+	LogInfo("[BotEvents] [{}] died, and the bot [{}] that started the war was not in the fight", narandi->GetCleanName(), bot_id);
+
+	Contract contract;
+	Client*  owner = LoadContract(bot_id, Ring, contract) ? entity_list.GetClientByCharID(contract.owner_id) : nullptr;
+	if (owner && contract.state == Ready) {
+		owner->Message(
+			Chat::Yellow,
+			"%s",
+			fmt::format("{} was not in the fight with {}. It needs another war for its ring.", database.botdb.GetBotNameByID(bot_id), narandi->GetCleanName()).c_str()
+		);
 	}
 }
 

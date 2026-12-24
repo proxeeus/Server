@@ -21,10 +21,11 @@
 #define EQEMU_BOT_EVENTS_H
 
 /*
- * Event contracts (^shawl) -- how a bot earns the reward of a long quest line
- * that is open to every class.
+ * Event contracts (^ring, ^shawl) -- how a bot earns the reward of a long quest
+ * line that is open to every class.
  *
- * Tables: utils/sql/git/bots/optional/2026_12_24_bots_event_contracts.sql.
+ * Tables: utils/sql/git/bots/optional/2026_12_24_bots_event_contracts.sql, and
+ * 2026_12_24_bots_event_ring.sql for the ring.
  *
  * Built like the epic contracts (bot_epics.h): errands in the bot's free time,
  * one fight, a quest NPC, the reward bound to the bot. The differences:
@@ -34,6 +35,13 @@
  *     loot. The mob belongs to the world, and so does what it drops.
  *   - no cooldown on the fight. One kill counts for one bot.
  *   - every bot finishes at the quest NPC, not only the first of its owner.
+ *
+ * The ring is won in the Ring War (quests: greatdivide/encounters/ring_war.lua),
+ * and only by the bot that started it. ^ring summon leaves the bot and its owner
+ * on Sentry Badain (contract_bot, contract_owner) and signals him. The script
+ * does what the hand-in of the Declaration of War does, and keeps the bot on
+ * ringtenmaster (war_bot) until the war is lost or the zone is reset. A war that
+ * a player starts by hand has no war_bot, and counts for no contract.
  */
 
 #include <map>
@@ -51,13 +59,15 @@ class BotEvents {
 public:
 	// `event` in the tables
 	enum Event : uint8 {
-		Shawl = 2, // the Runed Coldain Prayer Shawl; 1 is kept for the 10th Coldain ring
+		Ring  = 1, // the 10th Coldain ring
+		Shawl = 2, // the Runed Coldain Prayer Shawl
 	};
 
 	// The command of the event, on the owner's own bot
 	void Status(Client* c, Bot* bot, uint8 event);
 	void Start(Client* c, Bot* bot, uint8 event);
 	void Pay(Client* c, Bot* bot, uint8 event, bool confirmed); // skips the errands, never the fight
+	void Summon(Client* c, Bot* bot, uint8 event);              // the ring: starts the war
 	void Finish(Client* c, Bot* bot, uint8 event);
 	void List(Client* c, uint8 event);
 
@@ -124,7 +134,11 @@ private:
 	bool PlayerFinishedEvent(Client* c, uint8 event, const EventDef& def) const;
 	bool RestoreMissing(Bot* bot, uint8 event, const EventDef& def, const std::vector<BotContracts::HeldItem>& held);
 
-	void TellBoss(Bot* bot, const EventDef& def) const;
+	bool ShaveHead(Client* c, Bot* bot, NPC* aldikar) const;
+	void WarWithoutItsBot(uint32 bot_id, NPC* narandi) const;
+
+	void TellBoss(Bot* bot, uint8 event, const EventDef& def) const;
+	void TellWar(Bot* bot, const EventDef& def) const;
 	void TellTurnIn(Bot* bot, const Contract& contract, const EventDef& def) const;
 	void Remind(Bot* bot, const Contract& contract, const EventDef& def, bool called) const;
 
