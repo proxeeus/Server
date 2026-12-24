@@ -469,6 +469,11 @@ void Mob::WearChange(
 	uint32 hero_forge_model
 )
 {
+	// armor_tint has one entry per material slot; the slot can come from a client.
+	if (material_slot >= EQ::textures::materialCount) {
+		return;
+	}
+
 	armor_tint.Slot[material_slot].Color = color;
 
 	SetMobTextureProfile(material_slot, texture, color, hero_forge_model);

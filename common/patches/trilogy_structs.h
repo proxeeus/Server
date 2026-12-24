@@ -690,7 +690,7 @@ struct Spawn_Struct
 /*087*/	int8	s_unknown5_5;
 /*088*/	int8	npc_armor_graphic;	// 0xFF=Player, 0=none, 1=leather, 2=chain, 3=plate
 /*089*/	int8	npc_helm_graphic;
-/*090*/	int8	s_unknown5_8;
+/*090*/	int8	face;				// 0-9; 0x4a39e3 copies it to actor +0xa3
 /*091*/	int8	equipment[9];		// helm/chest/arm/bracer/hand/leg/boot/wpn1/wpn2
 /*100*/	char	name[30];
 /*130*/	char	Surname[20];

@@ -476,7 +476,7 @@ bool BotDatabase::SaveNewBot(Bot* b, uint32& bot_id)
 	e.level                  = b->GetLevel();
 	e.creation_day           = std::time(nullptr);
 	e.last_spawn             = std::time(nullptr);
-	e.size                   = b->GetSize();
+	e.size                   = b->GetBaseSize(); // not the size of an illusion
 	e.face                   = b->GetLuclinFace();
 	e.hair_color             = b->GetHairColor();
 	e.hair_style             = b->GetHairStyle();
@@ -551,7 +551,7 @@ bool BotDatabase::SaveBot(Bot* b)
 	e.level                  = b->GetLevel();
 	e.last_spawn             = std::time(nullptr);
 	e.time_spawned           = b->GetTotalPlayTime();
-	e.size                   = b->GetSize();
+	e.size                   = b->GetBaseSize(); // not the size of an illusion
 	e.face                   = b->GetLuclinFace();
 	e.hair_color             = b->GetHairColor();
 	e.hair_style             = b->GetHairStyle();

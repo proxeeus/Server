@@ -137,6 +137,17 @@ Corpse::Corpse(
 		m_item_list = *item_list;
 		item_list->clear();
 	}
+	// The body keeps its face for anyone who zones in later.
+	luclinface = npc->GetLuclinFace();
+
+	// So does a PlayerBot's gear.  Nobody can loot these corpses, so the look at
+	// the moment of death stays right for as long as the body lies there.
+	if (npc->IsPlayerBotNPC()) {
+		for (uint8 slot = EQ::textures::textureBegin; slot < EQ::textures::materialCount; ++slot) {
+			SetMobTextureProfile(slot, npc->GetEquipmentMaterial(slot), npc->GetEquipmentColor(slot));
+		}
+	}
+
 	SetCash(npc->GetCopper(), npc->GetSilver(), npc->GetGold(), npc->GetPlatinum());
 
 	npctype_id = npc_type_id;
@@ -2075,6 +2086,10 @@ uint32 Corpse::GetEquipmentColor(uint8 material_slot) const
 
 	if (material_slot > EQ::textures::LastTexture) {
 		return 0;
+	}
+
+	if (GetTextureProfileMaterial(material_slot)) {
+		return GetTextureProfileColor(material_slot);
 	}
 
 	item = database.GetItem(GetEquippedItemFromTextureSlot(material_slot));

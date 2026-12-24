@@ -168,6 +168,9 @@ NPC::NPC(const NPCType *npc_type_data, Spawn2 *in_respawn, const glm::vec4 &posi
 		size = 15;
 	}
 
+	// The size this NPC goes back to when an illusion ends.
+	base_size = size;
+
 	SetTaunting(false);
 	proximity            = nullptr;
 	m_loot_copper        = 0;

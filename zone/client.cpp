@@ -639,7 +639,7 @@ uint32 Client::InitTrilogyFields(uint32 char_id, uint32 acct_id, const char* acc
 	// appearance set from m_pp down onto the Mob, and Trilogy never runs it.
 	// Every one of these stayed at the constructor's 0 (client.cpp:122) for the
 	// session, so both Trilogy PC spawn builders — which do read them, via
-	// GetLuclinFace()/GetHairColor()/... into Spawn_Struct.unknown163[0..6] —
+	// GetLuclinFace()/GetHairColor()/... into Spawn_Struct.face (byte 90) —
 	// shipped a default-faced, default-haired character to every observer.
 	//
 	// race/base_race/gender/base_gender are NOT here: those arrive as

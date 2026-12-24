@@ -3707,10 +3707,40 @@ void Mob::SendIllusionPacket(const AppearanceStruct& a)
 		(a.race_id ? GetDefaultGender(a.race_id, a.gender_id) : GetBaseGender())
 	);
 
-	float new_size = a.size <= 0.0f ? GetRaceGenderDefaultHeight(race, gender) : a.size;
+	// A call that names no race, gender or texture takes an illusion off (a buff
+	// that fades): everything goes back to what this mob really looks like.
+	const bool is_revert = (
+		a.race_id == Race::Doug &&
+		a.gender_id == UINT8_MAX &&
+		a.texture == UINT8_MAX &&
+		a.helmet_texture == UINT8_MAX
+	);
+
+	// The size belongs to the race this mob is changing INTO.  Reading the old
+	// race here left a troll at bear size once its bear form wore off.
+	float new_size = a.size;
+	if (new_size <= 0.0f) {
+		if (is_revert && !IsClient() && GetBaseSize() > 0.0f) {
+			new_size = GetBaseSize();
+		} else if (new_race == race && !is_revert && GetSize() > 0.0f) {
+			new_size = GetSize(); // only features change: keep a custom size
+		} else {
+			new_size = GetRaceGenderDefaultHeight(new_race, new_gender);
+		}
+	}
 
 	uint8 new_texture        = a.texture == UINT8_MAX && !IsPlayerRace(a.race_id) ? GetTexture() : a.texture;
 	uint8 new_helmet_texture = a.helmet_texture == UINT8_MAX && !IsPlayerRace(race) ? GetHelmTexture() : a.helmet_texture;
+
+	// The illusion wrote its own textures over ours, so they can't be read back
+	// from this mob.  Bots spawn with 0 (Bot::Spawn): their body is worn armor.
+	if (is_revert && IsBot()) {
+		new_texture        = 0;
+		new_helmet_texture = 0;
+	} else if (is_revert && IsNPC()) {
+		new_texture        = CastToNPC()->GetBaseTexture();
+		new_helmet_texture = CastToNPC()->GetBaseHelmTexture();
+	}
 
 	uint8 new_hair       = a.hair == UINT8_MAX ? GetHairStyle() : a.hair;
 	uint8 new_hair_color = a.hair_color == UINT8_MAX ? GetHairColor() : a.hair_color;
@@ -3742,7 +3772,7 @@ void Mob::SendIllusionPacket(const AppearanceStruct& a)
 		new_hair             = CastToClient()->GetBaseHairStyle();
 		new_hair_color       = CastToClient()->GetBaseHairColor();
 		new_race             = CastToClient()->GetBaseRace();
-		new_size             = CastToClient()->GetSize();
+		new_size             = GetRaceGenderDefaultHeight(new_race, new_gender);
 		new_texture          = UINT8_MAX;
 	}
 	// Special check to avoid Plate Chest texture upon PlayerBot spawn
