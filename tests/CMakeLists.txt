@@ -19,6 +19,7 @@ SET(tests_headers
 	task_state_test.h
 	trilogy_appearance_test.h
 	trilogy_cursor_test.h
+	trilogy_rebind_test.h
 )
 
 ADD_EXECUTABLE(tests ${tests_sources} ${tests_headers})

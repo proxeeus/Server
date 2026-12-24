@@ -290,6 +290,7 @@ SET(zone_headers
     trap.h
     trilogy_appearance.h
     trilogy_cursor.h
+    trilogy_rebind.h
     trilogy_swings.h
     trilogy_zone.h
     water_map.h
