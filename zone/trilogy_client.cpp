@@ -4269,6 +4269,10 @@ static const char* TrilogySystemStringTemplate(uint32_t string_id)
 		// this template the player gets zero feedback and assumes the command is
 		// broken.
 		case 1143:  return "I'm sorry, I am busy right now.";                         // MERCHANT_BUSY
+		// A weapon that rolls its proc below the proc's required level
+		// (Mob::TryWeaponProc).  Without these the weapon just never seems to proc.
+		case 126:   return "Your will is not sufficient to command this weapon.";      // PROC_TOOLOW
+		case 127:   return "Your pet's will is not sufficient to command its weapon."; // PROC_PETTOOLOW
 		// Door / lockpick feedback — Doors::HandleClick paths.  All MessageString
 		// calls, so without these the v29c client gets zero text on every locked /
 		// picked / GM scenario (only the plain-text "This is locked..." at
