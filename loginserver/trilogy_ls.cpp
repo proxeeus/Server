@@ -47,6 +47,7 @@ typedef int SOCKET;
 #include "trilogy_ls.h"
 #include "../common/crc32.h"
 #include "../common/eqemu_logsys.h"
+#include "../common/patches/trilogy_net.h"
 #include "login_server.h"
 #include "encryption.h"
 #include "world_server.h"
@@ -476,11 +477,8 @@ void TrilogyLoginServer::OnOpcode(int sock, uint32_t ip, uint16_t port_ne,
 		char sid[16] = {};
 		snprintf(sid, sizeof(sid), "ls#%u", s.account_id);
 
-		uint8_t buf[21]{};
-		memcpy(buf,      sid,     strlen(sid));
-		memcpy(buf + 10, "unused", 6);
-		buf[17] = 4; buf[18] = 0; buf[19] = 0; buf[20] = 0;
-		SendApp(sock, ip, port_ne, s, LS_OP_SessionId, buf, 21);
+		const auto buf = TrilogyNet::SessionId(sid);
+		SendApp(sock, ip, port_ne, s, LS_OP_SessionId, buf.data(), static_cast<uint32_t>(buf.size()));
 		break;
 	}
 
@@ -568,11 +566,8 @@ void TrilogyLoginServer::OnOpcode(int sock, uint32_t ip, uint16_t port_ne,
 			snprintf(sid, sizeof(sid), "ls#%u", s.account_id);
 		else
 			strncpy(sid, "ls#0", sizeof(sid));
-		uint8_t buf[21]{};
-		memcpy(buf,      sid,     strlen(sid));
-		memcpy(buf + 10, "unused", 6);
-		buf[17] = 4;
-		SendApp(sock, ip, port_ne, s, LS_OP_SessionId, buf, 21);
+		const auto buf = TrilogyNet::SessionId(sid);
+		SendApp(sock, ip, port_ne, s, LS_OP_SessionId, buf.data(), static_cast<uint32_t>(buf.size()));
 		break;
 	}
 

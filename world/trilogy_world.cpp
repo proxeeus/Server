@@ -28,6 +28,7 @@
 #include "../common/deity.h"
 #include "../common/eqemu_logsys.h"
 #include "../common/eq_packet_structs.h"
+#include "../common/patches/trilogy_net.h"
 #include "../common/patches/trilogy_structs.h"
 #include "../common/patches/trilogy_weapon_models.h"
 #include "../common/strings.h"
@@ -176,16 +177,9 @@ void TrilogyWorldServer::OnDatagram(const std::string& addr, int port, Session& 
 	if (o + 2 > size - 4) return;
 	o += 2; // SEQ
 
-	// HDR1 ack fields.  Client parser 0x4f2990 (from 0x4f1a40): if 0x04 or 0x08
-	// is set, a 2-byte ack follows, then (hdr1 >> 4) ack-mask bytes — the same
-	// total as the 1/2/4/8 per-bit skips below.  CLIENT DISAGREES: 0x08 also
-	// carries the 2-byte ack (the client's ack writer 0x4f60a0 emits 0x08 + ack
-	// when its ack window is 9+ behind); this code skips nothing for 0x08.
-	if (hdr1 & HDR1_ARSP) { if (o + 2 > size - 4) return; o += 2; }
-	if (hdr1 & 0x10)       { if (o + 1 > size - 4) return; o += 1; }
-	if (hdr1 & 0x20)       { if (o + 2 > size - 4) return; o += 2; }
-	if (hdr1 & 0x40)       { if (o + 4 > size - 4) return; o += 4; }
-	if (hdr1 & 0x80)       { if (o + 8 > size - 4) return; o += 8; }
+	// HDR1 ack fields: world doesn't resend, so they are only skipped.
+	o += TrilogyNet::AckBytes(hdr1);
+	if (o > size - 4) return;
 
 	uint16_t cli_arq = 0;
 	bool     has_arq = (hdr0 & HDR0_ARQ) != 0;
@@ -2239,13 +2233,10 @@ void TrilogyWorldServer::SendApp(const std::string& addr, int port, Session& s,
 	bool first = !s.seq_sent;
 	s.seq_sent = true;
 
-	// EQNetwork fragments large packets.  The client's own sender (0x4f3570) splits when
-	// opcode+payload exceeds 512 bytes, into ceil((plen+2)/512) fragments of 512 with the
-	// opcode in fragment 0.  CLIENT DISAGREES on the edge: this code splits on plen >= 512
-	// (frags = plen >> 9), so a 511-byte payload goes out whole and plen % 512 == 511 leaves
-	// a 513-byte last chunk. Sending large packets unfragmented causes clients to show
-	// empty character select (CharSelect=1248 bytes) or miss opcodes entirely.
-	int frags = static_cast<int>(plen >> 9); // number of extra fragments (total = frags+1)
+	// EQNetwork fragments large packets, cut the way the client cuts its own (0x4f3570).
+	// Sending large packets unfragmented causes clients to show empty character select
+	// (CharSelect=1248 bytes) or miss opcodes entirely.
+	const int frags = TrilogyNet::ExtraFragments(plen); // total = frags+1
 
 	if (frags > 0) {
 		// Fragmented send: wire order per fragment (client parser 0x4f1a40, sender 0x4f3570):
@@ -2325,7 +2316,7 @@ void TrilogyWorldServer::SendApp(const std::string& addr, int port, Session& s,
 		return;
 	}
 
-	// Non-fragmented single-datagram send (plen <= 512 bytes)
+	// Non-fragmented single-datagram send (plen <= 510 bytes)
 	uint8_t buf[600];
 	int     o = 0;
 

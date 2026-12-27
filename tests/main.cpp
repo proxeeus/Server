@@ -41,6 +41,7 @@
 #include "guild_war_test.h"
 #include "soulmarks_test.h"
 #include "trilogy_motion_test.h"
+#include "trilogy_net_test.h"
 #include "trilogy_rebind_test.h"
 
 const EQEmuConfig *Config;
@@ -81,6 +82,7 @@ int main()
 		tests.add(new PopupTextTest());
 		tests.add(new GuildWarTest());
 		tests.add(new SoulmarksTest());
+		tests.add(new TrilogyNetTest());
 		tests.add(new TrilogyRebindTest());
 		tests.run(*output, true);
 	}

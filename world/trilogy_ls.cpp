@@ -47,6 +47,7 @@ typedef int SOCKET;
 #include "trilogy_ls.h"
 #include "../common/crc32.h"
 #include "../common/eqemu_logsys.h"
+#include "../common/patches/trilogy_net.h"
 #include "world_config.h"
 
 #include <cstdlib>
@@ -319,13 +320,8 @@ void TrilogyLoginServer::OnOpcode(int sock, uint32_t ip, uint16_t port_ne,
 		// Real DES auth and account lookup happen at port 9000 in
 		// HandleSendLoginInfoPacket via Trilogy::DecryptLoginBlock.
 		// SessionId "LS#1" satisfies the client without a real account ID.
-		uint8_t     buf[21]{};
-		const char* sid = "LS#1";
-		memcpy(buf,      sid,     strlen(sid)); // session_id[10]
-		memcpy(buf + 10, "unused", 6);          // unused[7]
-		// buf[17..20] = little-endian uint32 = 4
-		buf[17] = 4; buf[18] = 0; buf[19] = 0; buf[20] = 0;
-		SendApp(sock, ip, port_ne, s, LS_OP_SessionId, buf, 21);
+		const auto buf = TrilogyNet::SessionId("LS#1");
+		SendApp(sock, ip, port_ne, s, LS_OP_SessionId, buf.data(), static_cast<uint32_t>(buf.size()));
 		break;
 	}
 
@@ -368,12 +364,8 @@ void TrilogyLoginServer::OnOpcode(int sock, uint32_t ip, uint16_t port_ne,
 
 	case LS_OP_Unknown8E00: {
 		// Client re-requests session identity — send SessionId again
-		uint8_t     buf[21]{};
-		const char* sid = "LS#1";
-		memcpy(buf,      sid,     strlen(sid));
-		memcpy(buf + 10, "unused", 6);
-		buf[17] = 4;
-		SendApp(sock, ip, port_ne, s, LS_OP_SessionId, buf, 21);
+		const auto buf = TrilogyNet::SessionId("LS#1");
+		SendApp(sock, ip, port_ne, s, LS_OP_SessionId, buf.data(), static_cast<uint32_t>(buf.size()));
 		break;
 	}
 

@@ -8064,7 +8064,11 @@ void TrilogyClient::HandleOutgoingRezzRequest(const EQApplicationPacket* app)
 	out.y         = r_in->y;
 	out.x         = r_in->x;
 	out.z         = r_in->z;
-	out.fullGMRez = 0;
+	// How much experience the spell gives back, in percent.  When the rez goes
+	// through, 0x495d83 restores health and mana from 100 up and gives itself
+	// resurrection sickness below that; Client::OPRezzAnswer does the same.
+	out.restorePercent = IsValidSpell(r_in->spellid)
+		? static_cast<uint32_t>(std::max(0, spells[r_in->spellid].base_value[0])) : 0;
 	out.spellID   = static_cast<uint16_t>(r_in->spellid);
 
 	strn0cpy(out.targetName, r_in->your_name,   sizeof(out.targetName));
