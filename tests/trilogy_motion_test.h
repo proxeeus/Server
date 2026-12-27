@@ -17,6 +17,7 @@ public:
 	TrilogyMotionTest()
 	{
 		TEST_ADD(TrilogyMotionTest::ClientMovesAtPredictedSpeed);
+		TEST_ADD(TrilogyMotionTest::RunnerIsToldFromWalker);
 		TEST_ADD(TrilogyMotionTest::ServerSpeedsAreShowable);
 		TEST_ADD(TrilogyMotionTest::RowKeepsTheStride);
 		TEST_ADD(TrilogyMotionTest::StraightRunNeedsFewRows);
@@ -93,6 +94,24 @@ private:
 			}
 			TEST_ASSERT(std::fabs(c.y / (t / 1000.0f) - 25.6f) < 0.1f);
 		}
+	}
+
+	void RunnerIsToldFromWalker()
+	{
+		const auto running = [](float speed, int bonus) {
+			const float v = speed * TrilogyMotion::kAccel / (1.0f - TrilogyMotion::kFriction) * 16.0f;
+			return TrilogyMotion::IsRunning(static_cast<int8_t>(speed * 10.0f), 0, static_cast<int32_t>(v), bonus);
+		};
+		for (int bonus : { -40, 0, 30, 55, 65, 120 }) {
+			const float spells = TrilogyMotion::kPlayerRunSpeed * bonus / 100.0f;
+			TEST_ASSERT(running(TrilogyMotion::kPlayerRunSpeed + spells, bonus));
+			TEST_ASSERT(!running(TrilogyMotion::kPlayerWalkSpeed + spells, bonus));
+			TEST_ASSERT(!running(-TrilogyMotion::kPlayerWalkSpeed - spells, bonus));
+		}
+		// from the logs, both with Spirit of Wolf: a walk (byte 8), and just setting off
+		TEST_ASSERT(!TrilogyMotion::IsRunning(8, 0, 29, 55));
+		TEST_ASSERT(!TrilogyMotion::IsRunning(8, 10, 0, 55));
+		TEST_ASSERT(!TrilogyMotion::IsRunning(0, 0, 0, 0));
 	}
 
 	void ServerSpeedsAreShowable()

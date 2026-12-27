@@ -18,6 +18,7 @@
 
 #include "../common/global_define.h"
 #include "trilogy_client.h"
+#include "trilogy_motion.h"
 #include "trilogy_zone.h"
 #include "../common/eq_constants.h"
 #include "entity.h"
@@ -3123,6 +3124,22 @@ static uint64_t EraNowMs()
 	return static_cast<uint64_t>(
 		std::chrono::duration_cast<std::chrono::milliseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void TrilogyClient::InferRunMode(int8_t anim, int32_t dx, int32_t dy)
+{
+	if (m_run_mode_announced || GetRunMode() || IsAIControlled()) {
+		return;
+	}
+	if (!TrilogyMotion::IsRunning(anim, dx, dy, spellbonuses.movementspeed + itembonuses.movementspeed)) {
+		return;
+	}
+	// A swimmer's speed grows with the skill (0x4d6f06): walking or not.
+	if (zone->HasWaterMap() && zone->watermap->InLiquid(glm::vec3(GetPosition()))) {
+		return;
+	}
+	SetRunMode(true);
+	LogInfo("[TrilogyZone] SetRunMode: char={} mode=run (from its speed, byte {})", GetCleanName(), static_cast<int>(anim));
 }
 
 void TrilogyClient::AddFatigue(int amount)

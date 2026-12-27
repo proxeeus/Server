@@ -1028,8 +1028,8 @@ static constexpr uint8_t HDR1_ARSP     = 0x04;
 // does NOT visibly speed the player up locally (no v29c speed-update packet
 // exists; only the spawn struct walk/run floats and locally-applied buffs
 // drive the player's own animation rate). Wiring GM-speed is a follow-up.
-static constexpr float kTrilogyPlayerWalkSpeed = 0.46f;
-static constexpr float kTrilogyPlayerRunSpeed  = 0.70f;
+static constexpr float kTrilogyPlayerWalkSpeed = TrilogyMotion::kPlayerWalkSpeed;
+static constexpr float kTrilogyPlayerRunSpeed  = TrilogyMotion::kPlayerRunSpeed;
 
 // Full breath meter, in the v29c client's own units, for PlayerProfile.air_supply
 // (struct byte 2633).  Not a guess: this is the value the client reports for itself
@@ -8127,6 +8127,7 @@ void TrilogyZoneServer::HandleClientUpdate(const std::string& addr, int port, Se
 			ReadDeltaBitfield(&upd, self_dx, self_dy, self_dz);
 			s.trilogy_client->SetSelfReportedDelta(self_dx, self_dy, self_dz,
 			                                       self_report_ms);
+			s.trilogy_client->InferRunMode(upd.anim_type, self_dx, self_dy);
 		}
 
 		s.trilogy_client->TrilogyPositionUpdate(x, y, z, heading);
@@ -9180,6 +9181,8 @@ void TrilogyZoneServer::HandleZoneEntryResend(const std::string& addr, int port,
 // bytes, so this is a straight memcpy into the existing handler.  See the
 // constant for why it matters: without it Client::runmode is stuck false for
 // the whole session and the server models every v29c player as walking.
+// The client only sends CHANGES; until the first one in a zone,
+// TrilogyClient::InferRunMode goes by its speed.
 // ============================================================
 void TrilogyZoneServer::HandleSetRunMode(const std::string& addr, int port, Session& s,
                                          const uint8_t* payload, uint32_t plen)
@@ -9197,6 +9200,7 @@ void TrilogyZoneServer::HandleSetRunMode(const std::string& addr, int port, Sess
 	auto* app = new EQApplicationPacket(OP_SetRunMode, sizeof(::SetRunMode_Struct));
 	memcpy(app->pBuffer, payload, sizeof(::SetRunMode_Struct));
 	tc->Handle_OP_SetRunMode(app);
+	tc->NoteRunModeAnnounced();
 	delete app;
 
 	LogInfo("[TrilogyZone] SetRunMode: char={} mode={}",

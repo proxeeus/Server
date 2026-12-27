@@ -1709,6 +1709,7 @@ public:
 	void ClearXTargets();
 	bool GroupFollow(Client* inviter);
 	inline bool  GetRunMode() const { return runmode; }
+	inline void  SetRunMode(bool run) { runmode = run; }
 
 	virtual bool CheckWaterAutoFireLoS(Mob* m);
 
