@@ -376,6 +376,10 @@ public:
 
 	uint32				GetEquippedItemFromTextureSlot(uint8 material_slot) const;	// returns item id
 	uint32				GetEquipmentMaterial(uint8 material_slot) const;
+	// item id worn in an EQ::invslot equipment slot, 0 when empty
+	uint32				GetEquippedItemID(int slot) const {
+		return slot >= EQ::invslot::EQUIPMENT_BEGIN && slot <= EQ::invslot::EQUIPMENT_END ? equipment[slot] : 0;
+	}
 
 	void				NextGuardPosition();
 	void				SaveGuardSpot(bool ClearGuardSpot = false);

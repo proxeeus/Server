@@ -2264,6 +2264,38 @@ struct GMSurname_Struct
 /*094*/
 };
 
+// v29c OP_InspectRequest (0xb520) — client <-> server.
+//
+// eqgame.exe 0x4d9cac sends it on a right-click on a spawn of type 0 less than
+// 20 units away.  Sent on to a client (0x496743 jt[38]), it makes that client
+// answer with 0xb620, and print "%s is looking at your equipment..." when it
+// knows a spawn player_id other than itself (ShowInspectMessage in eqclient.ini
+// turns the line off).
+struct InspectRequest_Struct
+{
+/*000*/	uint32	target_id;			// who is inspected; the receiving client ignores it
+/*004*/	uint32	player_id;			// who inspects; echoed in the answer
+/*008*/
+};
+
+// v29c OP_InspectAnswer (0xb620) — client <-> server.
+//
+// Built by 0x496743 jt[38].  jt[39] copies 0x414 bytes and opens the window on
+// the spawn target_id, and on nothing when it does not know that id.  When
+// target_id is the client's own id the window shows, and edits, its own text.
+struct InspectAnswer_Struct
+{
+/*0000*/	uint32	requester_id;		// the request's player_id; never read on receipt
+/*0004*/	uint32	target_id;			// who is shown
+/*0008*/	char	item_names[22][32];	// client slots: 0 cursor (never drawn), 1-20 worn, 21 ammo
+/*0712*/	int16	item_icons[22];		// -1 = empty.  Any other number from 500 up is used
+										// UNCHECKED as an image index (0x441191, 0x44ca19)
+/*0756*/	char	text[256];			// the inspect text (0x46a491)
+/*1012*/	char	title[32];			// a line above the guild name, only set by the staff
+										// opcode 0xd420, which the server never sends
+/*1044*/
+};
+
 // v29c Resurrect_Struct — used bidirectionally.
 //   OP_RezzRequest  (0x2a21, server -> client): pops the resurrection window;
 //                   client responds with OP_RezzAnswer (accept/decline).
@@ -2532,6 +2564,15 @@ static_assert(offsetof(CastOn_Struct, instrument_mod) == 12,
 	"CastOn instrument_mod is read at +0x0C (eqgame.exe 0x4220e9)");
 static_assert(offsetof(CastOn_Struct, heading) == 20,
 	"CastOn heading is read at +0x14 (eqgame.exe 0x4207ed)");
+
+static_assert(sizeof(InspectRequest_Struct)   == 8,
+	"Trilogy InspectRequest_Struct must be 8 bytes");
+static_assert(sizeof(InspectAnswer_Struct)    == 1044,
+	"Trilogy InspectAnswer_Struct must be 1044 bytes");
+static_assert(offsetof(InspectAnswer_Struct, item_icons) == 0x2c8 &&
+              offsetof(InspectAnswer_Struct, text)       == 0x2f4 &&
+              offsetof(InspectAnswer_Struct, title)      == 0x3f4,
+	"Trilogy InspectAnswer_Struct must match eqgame.exe 0x496743 jt[38]");
 
 static_assert(sizeof(ZoneServerInfo_Struct)   == 130,
 	"Trilogy ZoneServerInfo_Struct must be 130 bytes");
