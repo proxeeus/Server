@@ -37,6 +37,7 @@
 #include "trilogy_inspect_test.h"
 #include "trilogy_loot_test.h"
 #include "boat_deck_test.h"
+#include "popup_text_test.h"
 #include "trilogy_motion_test.h"
 #include "trilogy_rebind_test.h"
 
@@ -75,6 +76,7 @@ int main()
 		tests.add(new TrilogyLootTest());
 		tests.add(new TrilogyMotionTest());
 		tests.add(new BoatDeckTest());
+		tests.add(new PopupTextTest());
 		tests.add(new TrilogyRebindTest());
 		tests.run(*output, true);
 	}

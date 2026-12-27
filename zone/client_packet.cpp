@@ -968,6 +968,7 @@ void Client::CompleteConnect()
 
 	RecordStats();
 	AutoGrantAAPoints();
+	LoadGMRestrictions();
 
 	// enforce some rules..
 	if (!CanEnterZone()) {
@@ -3587,6 +3588,10 @@ void Client::Handle_OP_AutoAttack(const EQApplicationPacket *app)
 		aa_los_them_mob            = nullptr;
 	}
 	else if (app->pBuffer[0] == 1) {
+		if (m_gm_no_attack) {
+			Message(Chat::Red, "A GM has forbidden you to attack.");
+			return;
+		}
 		auto_attack = true;
 		auto_fire   = false;
 		if (IsAIControlled()) {
@@ -6350,6 +6355,10 @@ void Client::Handle_OP_Emote(const EQApplicationPacket *app)
 	if (app->size != sizeof(Emote_Struct)) {
 		LogError("Received invalid sized OP_Emote: got [{}], expected [{}]", app->size, sizeof(Emote_Struct));
 		DumpPacket(app);
+		return;
+	}
+
+	if (m_gm_muted) {
 		return;
 	}
 

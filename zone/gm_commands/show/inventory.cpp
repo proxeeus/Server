@@ -100,6 +100,8 @@ void ShowInventory(Client *c, const Seperator *sep)
 		t = c->GetTarget()->CastToClient();
 	}
 
+	t->SyncCarriedItems();
+
 	const EQ::ItemInstance *inst_main = nullptr;
 	const EQ::ItemInstance *inst_sub  = nullptr;
 	const EQ::ItemInstance *inst_aug  = nullptr;

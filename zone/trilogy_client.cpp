@@ -1579,6 +1579,10 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		};
 		const uint32_t wire_slot = emu_to_wire(del->from_slot);
 
+		// Both client handlers know only worn and carried slots, 0-339.  For a bank
+		// slot they follow a pointer from an unrelated part of the profile.
+		if (wire_slot > 339u) break;
+
 		if (app->GetOpcode() == OP_MoveItem) {
 			Trilogy::structs::MoveItem_Struct mv{};
 			mv.from_slot       = wire_slot;
@@ -2121,6 +2125,9 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		// client stayed hidden while everyone else could see it, and `hidden`
 		// never cleared server-side either.
 		m_tzs->SendToSession(m_session_key, 0x5a21, nullptr, 0);
+		break;
+	case OP_OnLevelMessage:
+		PrintPopup(app);
 		break;
 	default:
 		// Opcodes without a Trilogy translation are silently dropped.

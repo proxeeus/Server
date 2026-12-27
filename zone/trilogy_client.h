@@ -157,6 +157,26 @@ public:
 	bool IsTrilogyClient() const override { return true; }
 	bool SendSensedTrap(float x, float y) override;
 
+	// GM tools; see trilogy_gm.cpp
+	void        SendGMRestrictions() override;
+	bool        SetSnooper(Client* gm) override;
+	std::string GetSnooper() const override { return m_snooper; }
+	void        HandleSnoopedChat(const uint8_t* payload, uint32_t plen);
+	void        SyncCarriedItems() override;
+	void        SendEmptySlot(int16 slot_id) override;
+	bool        SendSkillsOf(Client* other) override;
+	void        PrintPopup(const EQApplicationPacket* app);
+
+	// PvP offered by a quest: open the client's own "ARE YOU SURE" (0xcf21) and
+	// go PvP only when it answers Yes with the same packet.
+	void AskPVP() override;
+	void HandlePVPAnswer();
+
+	// The client reports its own death (0x4a20); `type` is what killed it.
+	void DieFromClient(Mob* killer, int32_t damage, uint8_t type);
+	// Lava, Drowning or Falling while such a death is being sent, else 0.
+	uint8_t EnvDeathType() const { return m_env_death; }
+
 	// Kick (override) — put the kick on the wire before flipping client_state.
 	//
 	// Client::Kick only sets CLIENT_KICKED.  That works for a Daybreak client
@@ -873,6 +893,8 @@ private:
 	// its local appearance byte is 102 and needs the 0xb020 release packet to
 	// be told the lock is over; see HandleOutgoingSpawnAppearance.
 	bool m_control_lost = false;
+
+	std::string m_snooper; // the GM who listens to this player's chat
 
 	// Last guild MOTD text delivered to this client.  Client::SendGuildMOTD is
 	// called on zone-in and on every guild refresh world pushes, most of which

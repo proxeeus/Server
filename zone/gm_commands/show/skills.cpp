@@ -8,6 +8,10 @@ void ShowSkills(Client *c, const Seperator *sep)
 		t = c->GetTarget()->CastToClient();
 	}
 
+	if (c->SendSkillsOf(t)) {
+		return;
+	}
+
 	std::string popup_table;
 
 	popup_table += DialogueWindow::TableRow(

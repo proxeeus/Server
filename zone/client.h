@@ -442,6 +442,25 @@ public:
 
 	bool GetRevoked() const { return revoked; }
 	void SetRevoked(bool rev) { revoked = rev; }
+
+	// A GM took a player's voice or weapons away.  Lasts until a GM gives them
+	// back, across zones and logins.
+	bool IsGMMuted() const { return m_gm_muted; }
+	bool IsGMNoAttack() const { return m_gm_no_attack; }
+	void SetGMMuted(bool on);
+	void SetGMNoAttack(bool on);
+	void LoadGMRestrictions();
+	virtual void SendGMRestrictions() {} // tell the client, where it knows them
+
+	// A GM listens to this player's chat (nullptr = stop).  False = can't.
+	virtual bool SetSnooper(Client* gm) { return false; }
+	virtual std::string GetSnooper() const { return {}; }
+
+	// Trilogy: m_inv goes stale as items move; read it again before showing or
+	// deleting everything.  SendEmptySlot makes the client drop what it has there.
+	virtual void SyncCarriedItems() {}
+	virtual void SendEmptySlot(int16 slot_id) {}
+	virtual bool SendSkillsOf(Client* other) { return false; }
 	inline uint32 GetIP() const { return ip; }
 	std::string GetIPString();
 	int GetIPExemption();
@@ -1990,6 +2009,8 @@ private:
 	bool medding;
 	uint16 horseId;
 	bool revoked;
+	bool m_gm_muted = false;
+	bool m_gm_no_attack = false;
 	uint16 pClientSideTarget;
 	uint32 weight;
 	bool berserk;

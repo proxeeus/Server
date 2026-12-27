@@ -189,6 +189,7 @@ public:
 
 	// The server told the client to empty its cursor (0x2c21 {0, -1}).
 	void OnServerClearedCursor(TrilogyClient* tc);
+	void ReloadCarriedItems(TrilogyClient* tc);
 	// DB slot of the item on this client's cursor, or -1.
 	int  HeldCursorDbSlot(TrilogyClient* tc);
 

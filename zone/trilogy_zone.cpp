@@ -792,6 +792,7 @@ static constexpr uint16_t ZN_OP_GMNameChange   = 0xcb20; // /name, 94 B both way
 static constexpr uint16_t ZN_OP_GMEmoteZone    = 0xe321; // /emotezone, 512 B text
 static constexpr uint16_t ZN_OP_GMDelCorpse    = 0xe921; // /delcorpse, 61 B {corpse[30]; gm[30]; ?}
 static constexpr uint16_t ZN_OP_GMToggle       = 0xde21; // /toggletell, 36 B, u32 on/off @0x20
+static constexpr uint16_t ZN_OP_SnoopedChat    = 0x3321; // a line of a snooped player's chat, both ways
 static constexpr uint16_t ZN_OP_GMApproval     = 0xef21; // /approval, 36 B; resent every zone-in — swallowed
 static constexpr uint16_t ZN_OP_GMNameApproval = 0x8c20; // GM-console name approval answer — no EQEmu queue, swallowed
 static constexpr uint16_t ZN_OP_MoveLog        = 0xe421; // /movelog yes, 0 B (server transfer) — swallowed
@@ -3788,6 +3789,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			HandleSurname(addr, port, s, payload, plen);
 		else if (opcode == ZN_OP_SocialText && s.trilogy_client)
 			HandleSocialText(addr, port, s, payload, plen);
+		else if (opcode == ZN_OP_SnoopedChat && s.trilogy_client)
+			s.trilogy_client->HandleSnoopedChat(payload, plen);
 		else if (opcode == ZN_OP_SocialAction && s.trilogy_client)
 			HandleSocialAction(addr, port, s, payload, plen);
 		else if (opcode == ZN_OP_RezzAnswer && s.trilogy_client)
@@ -11264,6 +11267,19 @@ void TrilogyZoneServer::OnServerClearedCursor(TrilogyClient* tc)
 	if (!tc) return;
 	if (Session* sp = FindSessionByEntityId(static_cast<uint16_t>(tc->GetID()))) sp->cursor_from_db = -1;
 	tc->OnClientCursorCleared();
+}
+
+// Bags, bank and cursor from the database; worn slots are kept in step already.
+void TrilogyZoneServer::ReloadCarriedItems(TrilogyClient* tc)
+{
+	Session* sp = tc ? FindSessionByEntityId(static_cast<uint16_t>(tc->GetID())) : nullptr;
+	if (!sp) return;
+	std::vector<int> slots{TrilogyCursor::kCursorSlot};
+	for (int i = 0; i < 8; ++i) {
+		slots.push_back(23 + i);
+		slots.push_back(2000 + i);
+	}
+	ResyncMInvForRefund(*sp, slots);
 }
 
 int TrilogyZoneServer::HeldToCursorFront(Session& s)
