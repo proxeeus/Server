@@ -27,6 +27,10 @@ constexpr float kDeltaToWire = 16.0f;           // ds:0x5356b4 = 1/16
 // Units a second per unit of server speed (MoveToCommand::Process).
 constexpr float kServerUps = 0.4f * 1.45f;
 
+// The client holds a spawn's middle this far above its feet, per unit of size
+// (0x4bc9ba), whatever its race; only boats and a few others differ.
+constexpr float kClientHeight = 0.2f * 3.125f;
+
 // Units a second the client walks a spawn per unit of the anim byte.
 constexpr float UpsPerByte(bool npc_wire_type)
 {
@@ -56,12 +60,14 @@ inline float HeadingRadians(int8_t wire_heading)
 	return static_cast<float>(static_cast<uint8_t>(wire_heading)) * 2.0f * (2.0f * 3.14159265f / 512.0f);
 }
 
-// The velocity a player-type spawn has at this anim byte, as the row's delta
-// word.  With 0 there, every row stops it dead and it has to pick up speed
-// again: 0.7 units lost at 60 frames a second, 1.4 at 30, on every row.
-inline void WalkDelta(int8_t wire_heading, int8_t anim, int32_t& dx, int32_t& dy)
+// The velocity a spawn has at this anim byte, as the row's delta word.  With 0
+// there, every row stops it dead and it has to pick up speed again: for a
+// player-type spawn 0.7 units lost at 60 frames a second, 1.4 at 30, on every
+// row; less for an NPC, whose lower friction gets it going sooner.
+inline void WalkDelta(int8_t wire_heading, int8_t anim, bool npc_wire_type, int32_t& dx, int32_t& dy)
 {
-	const float v = UpsPerByte(false) / kDtPerSec * anim * kDeltaToWire;
+	const float byte = npc_wire_type ? static_cast<float>(static_cast<uint8_t>(anim)) : static_cast<float>(anim);
+	const float v    = UpsPerByte(npc_wire_type) / kDtPerSec * byte * kDeltaToWire;
 	const float h = HeadingRadians(wire_heading);
 	dx = static_cast<int32_t>(std::lround(std::sin(h) * v));
 	dy = static_cast<int32_t>(std::lround(std::cos(h) * v));

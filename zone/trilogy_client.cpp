@@ -2878,12 +2878,14 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	// self-report is stale (a feared or charmed client is not reporting, so
 	// the getter returns zero).
 	//
-	// Deliberately NOT extended to NPCs: kVelocityWireScale stays 0 and the
-	// server-derived case stays off.  The difference is that this value is
-	// not derived — it is the client's own measurement of its own motion, so
-	// it cannot diverge in direction from what that client is actually
-	// doing, which is the failure the earlier NPC experiments hit.
-	TrilogyZoneServer::EncodeTrilogyDelta(&upd, rel_dx, rel_dy, rel_dz);
+	// An NPC gets the velocity the client walks it at.  Not part of the test
+	// above: it changes with every heading unit, and would lift the throttle.
+	if (m->IsNPC()) {
+		TrilogyZoneServer::EncodeWalkDelta(&upd, m);
+	}
+	else {
+		TrilogyZoneServer::EncodeTrilogyDelta(&upd, rel_dx, rel_dy, rel_dz);
+	}
 
 	// Dedup within the current Tick's flush window: if this spawn_id is
 	// already queued, replace its entry in place so only the freshest state

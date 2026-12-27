@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
 #include "water_map.h"
 #include "fastmath.h"
 #include "mob_movement_manager.h"
+#include "trilogy_motion.h"
 
 #include "../common/repositories/grid_repository.h"
 #include "../common/repositories/grid_entries_repository.h"
@@ -828,6 +829,32 @@ float Mob::GetFixedZ(const glm::vec3 &destination, int32 z_find_offset) {
 	}
 
 	return new_z;
+}
+
+float Mob::GroundedZ(int16 x, int16 y)
+{
+	if (!zone->HasMap() || GetIsBoat() || IsControllableBoat() || flymode == GravityBehavior::Flying ||
+	    (zone->HasWaterMap() && zone->watermap->InLiquid(glm::vec3(m_Position)))) {
+		return GetZ();
+	}
+
+	// Asked for on every pass of a turning or standing bot too: remember the answer.
+	if (x != m_grounded_x || y != m_grounded_y || std::abs(GetZ() - m_grounded_from) > 0.5f) {
+		const float ground = GetFixedZ(glm::vec3(x, y, GetZ()));
+
+		m_grounded_x    = x;
+		m_grounded_y    = y;
+		m_grounded_from = GetZ();
+		m_grounded_z    = GetZ(); // another floor, or none found: keep its own height
+		if (ground > BEST_Z_INVALID && std::abs(ground - GetZ()) <= kSameFloor) {
+			// GetZOffset is higher than the client's own for a few races (sand
+			// giants, rabbits, wurms): their feet would hang in the air.
+			const float size   = GetSize() > 0 ? GetSize() : GetDefaultRaceSize();
+			const float offset = GetZOffset();
+			m_grounded_z       = ground - offset + std::min(offset, size * TrilogyMotion::kClientHeight);
+		}
+	}
+	return m_grounded_z;
 }
 
 void Mob::FixZ(int32 z_find_offset /*= 5*/, bool fix_client_z /*= false*/) {

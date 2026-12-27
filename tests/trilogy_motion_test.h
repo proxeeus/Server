@@ -8,7 +8,7 @@
 #include <functional>
 
 // zone/trilogy_motion.h against a replay of the client's own step for a
-// player-type spawn: 0x4a3717 (row in), 0x4e12be (every frame), 0x4b41a6 (is it
+// spawn: 0x4a3717 (row in), 0x4e12be (every frame), 0x4b41a6 (is it
 // on the ground) and 0x415083 (lift it out of the ground).
 class TrilogyMotionTest : public Test::Suite {
 	typedef void (TrilogyMotionTest::*TestFunction)(void);
@@ -24,6 +24,8 @@ public:
 		TEST_ADD(TrilogyMotionTest::DownhillWalks);
 		TEST_ADD(TrilogyMotionTest::LeaderSpeedIsNotCut);
 		TEST_ADD(TrilogyMotionTest::LegsKeepThePlayersPace);
+		TEST_ADD(TrilogyMotionTest::NpcKeepsItsStride);
+		TEST_ADD(TrilogyMotionTest::NpcWalksOverHills);
 	}
 
 private:
@@ -31,6 +33,7 @@ private:
 
 	struct Client {
 		float x = 0, y = 0, z = 0, h = 0, speed = 0, vx = 0, vy = 0, vz = 0; // z: the feet
+		bool npc = false; // type-1 spawn
 		Ground ground = [](float, float) { return 0.0f; };
 
 		void Take(const TrilogyMotion::Row& r, float feet, bool with_delta)
@@ -39,10 +42,10 @@ private:
 			y = r.y;
 			z = feet;
 			h = TrilogyMotion::HeadingRadians(r.heading);
-			speed = r.anim * TrilogyMotion::kByteToSpeed;
+			speed = (npc ? static_cast<uint8_t>(r.anim) : r.anim) * TrilogyMotion::kByteToSpeed;
 			int32_t dx = 0, dy = 0;
 			if (with_delta) {
-				TrilogyMotion::WalkDelta(r.heading, r.anim, dx, dy);
+				TrilogyMotion::WalkDelta(r.heading, r.anim, npc, dx, dy);
 			}
 			vx = dx / 16.0f;
 			vy = dy / 16.0f;
@@ -54,7 +57,7 @@ private:
 			const float dt = std::min(ms * 0.02f, 3.0f);
 			vz -= 0.4f * dt;
 			const bool  walks = z + vz <= ground(x, y) + 0.501f;
-			const float f     = walks ? TrilogyMotion::kFriction : 0.99f;
+			const float f     = (walks ? TrilogyMotion::kFriction : 0.99f) * (npc && (vx != 0 || vy != 0) ? 0.5f : 1.0f);
 			const float a     = walks ? TrilogyMotion::kAccel : 0.0f;
 			vx = f * vx + a * speed * std::sin(h);
 			vy = f * vy + a * speed * std::cos(h);
@@ -70,13 +73,13 @@ private:
 		}
 	};
 
-	static TrilogyMotion::Row RowAt(float x, float y, float heading, int speed, uint64_t ms)
+	static TrilogyMotion::Row RowAt(float x, float y, float heading, int speed, uint64_t ms, bool npc = false)
 	{
 		TrilogyMotion::Row r;
 		r.x       = static_cast<int16_t>(std::lround(x));
 		r.y       = static_cast<int16_t>(std::lround(y));
 		r.heading = static_cast<int8_t>(static_cast<uint8_t>(std::lround(heading / 2.0f) & 0xff));
-		r.anim    = static_cast<int8_t>(std::lround(speed * TrilogyMotion::kServerUps / TrilogyMotion::UpsPerByte(false)));
+		r.anim    = static_cast<int8_t>(std::lround(speed * TrilogyMotion::kServerUps / TrilogyMotion::UpsPerByte(npc)));
 		r.sent_ms = ms;
 		return r;
 	}
@@ -219,6 +222,53 @@ private:
 		}
 		TEST_ASSERT(hangs[1] == 0);
 		TEST_ASSERT(hangs[0] > 50);
+	}
+
+	// An NPC goes on after a row as before it, at the predicted speed, up to a
+	// byte over 127 (read unsigned).
+	void NpcKeepsItsStride()
+	{
+		for (int speed : { 18, 50, 120, 520 }) {
+			for (float heading : { 0.0f, 50.0f, 200.0f, 390.0f }) {
+				Client c;
+				c.npc        = true;
+				const auto r = RowAt(100, 100, heading, speed, 1, true);
+				c.Take(r, 0, true);
+				const float steady = static_cast<uint8_t>(r.anim) * TrilogyMotion::UpsPerByte(true) * 0.016f;
+				for (int i = 0; i < 60; ++i) {
+					const float x = c.x, y = c.y;
+					c.Step(16.0f);
+					TEST_ASSERT(std::fabs(std::hypot(c.x - x, c.y - y) - steady) < steady * 0.05f);
+				}
+			}
+		}
+	}
+
+	// Feet on the ground at the row's own spot: an NPC never stands still on a
+	// slope.  Feet up on the straight line between two path points: it does.
+	void NpcWalksOverHills()
+	{
+		for (int speed : { 18, 50 }) {
+			int hangs[2] = { 0, 0 };
+			for (int now = 0; now < 2; ++now) {
+				Client c;
+				c.npc           = true;
+				c.ground        = [](float, float y) { return 20.0f * std::sin(y / 60.0f); };
+				const float ups = speed * TrilogyMotion::kServerUps;
+				for (uint64_t ms = 0; ms < 20000; ms += 16) {
+					const float y = ups * ms / 1000.0f;
+					if (ms % 512 == 0) {
+						const auto r = RowAt(0, y, 0, speed, ms + 1, true);
+						c.Take(r, now ? c.ground(0, r.y) : c.ground(0, y) + 2.0f, now);
+					}
+					const float before = c.y;
+					c.Step(16.0f);
+					hangs[now] += c.y - before < ups * 0.016f * 0.5f;
+				}
+			}
+			TEST_ASSERT(hangs[1] == 0);
+			TEST_ASSERT(hangs[0] > 50);
+		}
 	}
 };
 
