@@ -34,6 +34,7 @@
 #include "task_state_test.h"
 #include "trilogy_appearance_test.h"
 #include "trilogy_cursor_test.h"
+#include "trilogy_motion_test.h"
 #include "trilogy_rebind_test.h"
 
 const EQEmuConfig *Config;
@@ -67,6 +68,7 @@ int main()
 		tests.add(new TaskStateTest());
 		tests.add(new TrilogyAppearanceTest());
 		tests.add(new TrilogyCursorTest());
+		tests.add(new TrilogyMotionTest());
 		tests.add(new TrilogyRebindTest());
 		tests.run(*output, true);
 	}

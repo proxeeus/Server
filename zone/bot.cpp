@@ -34,8 +34,11 @@
 #include "../common/skill_caps.h"
 #include "../../common/repositories/bot_data_repository.h"
 #include "../common/features.h"
+#include "map.h"
+#include "trilogy_motion.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 
 // This constructor is used during the bot create command
@@ -2630,7 +2633,9 @@ void Bot::AI_Process()
 		// We can fight
 		if (atCombatRange) {
 
-			if (IsMoving()) {
+			// Not while it only turns to face the mob: a turn counts as moving,
+			// and stopping it left the bot half turned, to start over next tick.
+			if (IsMoving() && !turning) {
 				StopMoving(CalculateHeadingToTarget(tar->GetX(), tar->GetY()));
 				return;
 			}
@@ -2986,6 +2991,21 @@ bool Bot::TryMoveToCast(Client* leash_owner, float leash_distance)
 	return true;
 }
 
+float Bot::GroundedZ(int16 x, int16 y)
+{
+	// Asked for every row of a turning or standing bot too: remember the answer.
+	if (x != m_grounded_x || y != m_grounded_y || std::abs(GetZ() - m_grounded_from) > 0.5f) {
+		const float ground = GetFixedZ(glm::vec3(x, y, GetZ()));
+
+		m_grounded_x    = x;
+		m_grounded_y    = y;
+		m_grounded_from = GetZ();
+		// Another floor, or none found: keep its own height.
+		m_grounded_z    = ground > BEST_Z_INVALID && std::abs(ground - GetZ()) <= kSameFloor ? ground : GetZ();
+	}
+	return m_grounded_z;
+}
+
 bool Bot::TryNonCombatMovementChecks(Client* bot_owner, const Mob* follow_mob, glm::vec3& Goal) {// Non-engaged movement checks
 
 	// Walked away to make a cast: don't get pulled back before it lands.
@@ -3042,21 +3062,43 @@ bool Bot::TryNonCombatMovementChecks(Client* bot_owner, const Mob* follow_mob, g
 		// packet to every player in range (MoveToCommand::Process, "When speed
 		// changes") -- with 72 bots behind a running player, part of the ~25
 		// rows a second each bot was sent.
-		if (slot_moving && m_leader_ups > 0.0f) {
-			const float gap = std::sqrt(destination_distance);
-			if (gap <= 12.0f) {
-				const float  ups    = m_leader_ups + gap * 0.8f;
-				const int    pace   = std::max(2, static_cast<int>(std::lround(ups / 0.58f / 2.0f)) * 2);
-				const uint32 now    = Timer::GetCurrentTime();
-				const bool   lapsed = m_follow_pace <= 0 || now - m_follow_pace_ms >= 500;
-				if (lapsed || std::abs(pace - m_follow_pace) >= 4) {
-					m_follow_pace = pace;
-				}
-				m_follow_pace_ms = now;
+		//
+		// 2026-12-27: in the steps a v29c client can show (4.27 u/s, see
+		// TrilogyMotion::ClientSpeed): the leader's own step, one more when well
+		// behind the slot (two when far), one less when past it.  No more than
+		// that: the client moves the legs with the speed (0x490082, 1 + v/2).  The slot jumps
+		// ~7 units with every position the leader's client reports, so the
+		// margins are wide.  And it walks toward a spot in front of the slot:
+		// going for the slot itself it got there between two reports, stopped,
+		// and set off again.
+		const float leader_ups = slot_moving ? TacticsLeaderSpeed(follow_mob) : 0.0f;
+		bool        keep_going = false;
+		glm::vec3   walk_to    = Goal;
+		const bool  in_step    = leader_ups > 0.0f && !on_loot_spot && !settled;
+		if (in_step) {
+			const float facing = m_formation_facing * 3.14159265f / 256.0f;
+			const float behind = (Goal.x - GetX()) * std::sin(facing) + (Goal.y - GetY()) * std::cos(facing);
+			if (behind > 30.0f) {
+				m_follow_step = 2;
 			}
+			else if (behind > 9.0f) {
+				m_follow_step = behind > 20.0f ? std::max(m_follow_step, 1) : 1;
+			}
+			else if (behind < -4.0f) {
+				m_follow_step = -1;
+			}
+			else if ((m_follow_step > 0 && behind < 2.0f) || (m_follow_step < 0 && behind > 0.0f)) {
+				m_follow_step = 0;
+			}
+			m_follow_pace    = TrilogyMotion::SpeedForUps(leader_ups, m_follow_step);
+			m_follow_pace_ms = Timer::GetCurrentTime();
+
+			keep_going = behind > -8.0f; // far past it: wait there
+			walk_to    = m_formation_ahead;
 		}
 
-		if ((!bot_owner->GetBotPulling() || PULLING_BOT) && (destination_distance > arrive_distance)) {
+		const bool arrived = in_step ? !keep_going : destination_distance <= arrive_distance;
+		if ((!bot_owner->GetBotPulling() || PULLING_BOT) && !arrived) {
 
 			if (!IsRooted()) {
 				if (rest_timer.Enabled()) {
@@ -3068,7 +3110,7 @@ bool Bot::TryNonCombatMovementChecks(Client* bot_owner, const Mob* follow_mob, g
 					return true;
 				}
 
-				RunTo(Goal.x, Goal.y, Goal.z);
+				RunTo(walk_to.x, walk_to.y, walk_to.z);
 
 				return true;
 			}
@@ -3471,6 +3513,13 @@ void Bot::CheckCombatRange(Mob* tar, float tar_distance, bool& atCombatRange, co
 	float melee_distance = 0.0f;
 
 	CalcMeleeDistances(tar, p_item, s_item, behind_mob, backstab_weapon, melee_distance_max, melee_distance);
+
+	// Once it stands and fights, a mob that shifts a little is still in reach
+	// (squared distances: ~14% further, and never past real melee range).  With
+	// one limit for both, it set off and stopped again with every such step.
+	if (!IsMoving() || turning) {
+		melee_distance = std::max(melee_distance, std::min(melee_distance * 1.3f, melee_distance_max));
+	}
 
 	float caster_distance_max = GetBotCasterMaxRange(melee_distance_max, tar);
 

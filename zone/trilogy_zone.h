@@ -239,6 +239,9 @@ public:
 	// the client actually last received.
 	void NoteMobUpdateSent(uint64_t session_key, const void* spawn_position_update);
 
+	// Wire z for a row that puts this mob at whole-unit x/y (bots: on the ground there).
+	static int16_t GroundedWireZ(class Mob* m, int16_t x, int16_t y);
+
 private:
 	enum ZoneState : uint8_t {
 		CONNECTING1 = 1,  // waiting for OP_SetDataRate (0xe821)
@@ -419,9 +422,11 @@ private:
 			float    snap_sum = 0;  // how far each row moved it from where the client drew it
 			float    snap_max = 0;
 			float    side_sum = 0;  // ...of that, sideways to the way it was walking
+			int      anim_max = 0;  // fastest speed byte; the client's legs run at 1 + 0.107 x this (0x490082)
 		};
 		std::unordered_map<uint16_t, BotMoveTrace> bot_move_trace;
 		uint64_t                                   bot_move_trace_ms = 0;
+		uint64_t                                   last_bot_moves_ms = 0; // SendBotMoves
 
 		// Per-spawn rate limiter for the position-stale diagnostic
 		// (see SendMobHeartbeat tail).  A mob that stays desynced for minutes
@@ -767,6 +772,8 @@ private:
 	// Records a bot's row against the previous one sent to this session (the
 	// last_broadcast entry, before it is overwritten); logs per 5 s.
 	static void    TraceBotRow(Session& s, const void* spawn_position_update, uint64_t now_ms);
+	// Traces a row and makes it the last_broadcast entry.
+	static void    RecordRow(Session& s, const void* spawn_position_update, uint64_t now_ms);
 	// BWDiag: one datagram of `bytes` sent to s, under `opcode` (0 = ack/close).
 	static void    NoteBwSent(Session& s, uint16_t opcode, size_t bytes, bool resend = false);
 
@@ -1204,6 +1211,7 @@ private:
 	             const uint8_t* payload = nullptr, uint32_t plen = 0,
 	             bool ack_req = true);
 	void SendMobHeartbeat(const std::string& addr, int port, Session& s);
+	void SendBotMoves(const std::string& addr, int port, Session& s);
 	void SendAck(const std::string& addr, int port, Session& s);
 	void SendClose(const std::string& addr, int port, Session& s);
 

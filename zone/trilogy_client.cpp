@@ -2779,14 +2779,22 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	upd.heading  = TrilogyZoneServer::ToWireHeading(m->GetHeading());
 	upd.y_pos    = TrilogyZoneServer::ToWireCoord(m->GetY());
 	upd.x_pos    = TrilogyZoneServer::ToWireCoord(m->GetX());
-	upd.z_pos    = TrilogyZoneServer::ToWireCoord(m->GetZ() * 10.0f);
+	upd.z_pos    = TrilogyZoneServer::GroundedWireZ(m, upd.x_pos, upd.y_pos);
+
+	// A bot on the move: TrilogyZoneServer::SendBotMoves decides what to send,
+	// from what this client is drawing.  Here only its stops go out, so note that
+	// it moves (its next stop is then a change, never held by the interval below)
+	// and drop a stop still waiting: a bot given a new way did not stop.
+	if (m->IsBot() && p->animation != 0 && !m->turning) {
+		auto& cached  = m_movement_anim_cache[static_cast<uint16_t>(spawn_id)];
+		cached.anim   = TrilogyZoneServer::EncodeTrilogyAnim(m, m->CastToBot()->GetMoveSpeed());
+		cached.set_ms = now_ms;
+		std::erase_if(m_pending_mob_updates, [&](const auto& row) { return row.spawn_id == upd.spawn_id; });
+		return;
+	}
 
 	if (m->IsMoving() || p->animation != 0) {
-		// A bot's animation field was divided by 1.785714 for the newer
-		// clients (MobMovementManager::FillCommandStruct); EncodeTrilogyAnim
-		// works from the speed the server really moves it at.
-		const int speed = m->IsBot() ? static_cast<int>(std::lround(p->animation * 1.785714f)) : static_cast<int>(p->animation);
-		upd.anim_type = TrilogyZoneServer::EncodeTrilogyAnim(m, speed);
+		upd.anim_type = TrilogyZoneServer::EncodeTrilogyAnim(m, static_cast<int>(p->animation));
 	}
 
 	// Velocity hint, computed here rather than at the encode site below so a
@@ -2816,42 +2824,18 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	// wire units (~2.8°) keeps a chase's tiny re-paths inside the throttle;
 	// the heartbeat's dead-reckoning gate catches what that leaves.
 	//
-	// Bots need a wider margin (2026-12-22).  A bot following its player is
-	// handed a new MoveTo every 2 units the player moves (formation re-place)
-	// and has its speed set every tick (Bot::FollowPace), so the exact tests
-	// counted almost every tick as a transition: 72 bots behind a running
-	// player each went out ~25 times a second, 1,200 rows/s and ~18 KB/s of
-	// the ~24 KB/s the client's net meter showed (eqgame.exe 0x4e0af0's last
-	// number, bytes received per second).  The client walks a spawn along
-	// its heading at its anim speed between rows (0x4a3717), so for a bot
-	// only a start, a stop, a speed change of 25% or more, or a turn of ~10°
-	// (7 wire units) skips the 250 ms cap.  Smaller changes are compared
-	// against the last row SENT (the cache is only written below), so they
-	// add up and go out once they cross the margin or the interval ends.
-	const bool bot_row     = m->IsBot();
-	const int  turn_margin = bot_row ? 7 : 2;
+	// Bots on the move do not come this far: TrilogyZoneServer::SendBotMoves.
 	auto cache_it = m_movement_anim_cache.find(static_cast<uint16_t>(spawn_id));
 	auto heading_turned = [&](int8_t prev) {
 		int d = static_cast<int>(static_cast<uint8_t>(upd.heading)) -
 		        static_cast<int>(static_cast<uint8_t>(prev));
 		if (d >  128) d -= 256;
 		if (d < -128) d += 256;
-		return std::abs(d) >= turn_margin;
-	};
-	auto anim_changed = [&](int8_t prev) {
-		if (!bot_row) {
-			return prev != upd.anim_type;
-		}
-		const int a = prev;
-		const int b = upd.anim_type;
-		if ((a == 0) != (b == 0) || (a < 0) != (b < 0)) {
-			return true; // started, stopped or reversed
-		}
-		return std::abs(b - a) * 4 >= std::max(std::abs(a), std::abs(b));
+		return std::abs(d) >= 2;
 	};
 	const bool state_changed =
 		(cache_it == m_movement_anim_cache.end()) ||
-		anim_changed(cache_it->second.anim) ||
+		(cache_it->second.anim != upd.anim_type) ||
 		(cache_it->second.dx   != rel_dx) ||
 		(cache_it->second.dy   != rel_dy) ||
 		(cache_it->second.dz   != rel_dz) ||

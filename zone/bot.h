@@ -1234,10 +1234,20 @@ public:
 	//   clump on top of them, glances and look-arounds when idle, facing
 	//   whoever talks to us, a wave / cheer / bow when it fits
 	bool TacticsFormationSlot(const Mob* leader, glm::vec3& out);
+	float TacticsLeaderSpeed(const Mob* leader) const; // units a second, 0 = unknown
 	// MoveToCommand: a following bot near its slot moves at its leader's pace.
+	// Up to one client speed step (TrilogyMotion::ClientSpeed) over its own, or a
+	// bot as fast as its leader never closes a gap.
 	int FollowPace(int speed) const {
-		return m_follow_pace > 0 && Timer::GetCurrentTime() - m_follow_pace_ms < 500 ? std::min(speed, m_follow_pace) : speed;
+		return speed > 0 && m_follow_pace > 0 && Timer::GetCurrentTime() - m_follow_pace_ms < 500 ? std::min(speed + 7, m_follow_pace) : speed;
 	}
+	// The speed the movement commands move it at right now (BotMoveSpeed).
+	void  NoteMoveSpeed(int speed) { m_move_speed = speed; }
+	int   GetMoveSpeed() const { return m_move_speed; }
+	// Its height with its feet on the ground at a whole-unit x/y, where a v29c
+	// client puts it (TrilogyZoneServer::GroundedWireZ).
+	float GroundedZ(int16 x, int16 y);
+	static constexpr float kSameFloor = 3.0f; // ground further than this from it is another floor
 	bool TacticsIdleFidget(Mob* leader);
 	void TacticsSpokenTo(Client* who, const char* message);
 	void TacticsQueueGesture(uint8 anim, uint32 delay_ms, uint16 face_id);
@@ -1434,6 +1444,13 @@ private:
 	float     m_leader_ups           = 0.0f;            // ...and how fast it went since (units a second)
 	int       m_follow_pace          = 0;               // a following bot's speed cap, to keep pace with its leader...
 	uint32    m_follow_pace_ms       = 0;               // ...set this recently (it lapses on its own)
+	int       m_follow_step          = 0;               // ...this many client speed steps over the leader's
+	glm::vec3 m_formation_ahead      = glm::vec3(0.0f); // a spot in front of the slot, to walk toward while the leader moves
+	int       m_move_speed           = 0;               // GetMoveSpeed
+	int16     m_grounded_x           = 0;               // GroundedZ cache: asked for this spot...
+	int16     m_grounded_y           = 0;
+	float     m_grounded_from        = -1.0e6f;         // ...from this height...
+	float     m_grounded_z           = 0.0f;            // ...the answer
 	uint32    m_fidget_ms            = 0;   // next idle glance
 	int8      m_epic_use             = -1;  // ^epic use; -1 = not read yet
 	uint32    m_epic_click_ms        = 0;   // monk: next look at its epic
