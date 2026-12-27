@@ -5,6 +5,7 @@
 #include "position.h"
 #include "water_map.h"
 #include "bot.h"
+#include "trilogy_motion.h"
 #include "../common/eq_packet_structs.h"
 #include "../common/misc_functions.h"
 #include "../common/data_verification.h"
@@ -109,6 +110,19 @@ private:
 	bool            m_started;
 };
 
+// The speed a bot is really moved at: with its leader (Bot::FollowPace), and
+// only at a speed the v29c client can show it at.  Noted on the bot, for the
+// rows that show it (TrilogyZoneServer::SendBotMoves).
+static int BotMoveSpeed(Bot *bot, int speed)
+{
+	if (!bot->IsFeared()) {
+		speed = bot->FollowPace(speed);
+	}
+	speed = TrilogyMotion::ClientSpeed(speed);
+	bot->NoteMoveSpeed(speed);
+	return speed;
+}
+
 class MoveToCommand : public IMovementCommand {
 public:
 	MoveToCommand(float x, float y, float z, MobMovementMode mob_movement_mode)
@@ -156,8 +170,8 @@ public:
 		else {
 			current_speed = mob->GetWalkspeed();
 		}
-		if (mob->IsBot() && !mob->IsFeared()) {
-			current_speed = mob->CastToBot()->FollowPace(current_speed); // Bot::TryNonCombatMovementChecks: keeping pace with its leader
+		if (mob->IsBot()) {
+			current_speed = BotMoveSpeed(mob->CastToBot(), current_speed);
 		}
 
 		if (!m_started) {
@@ -176,7 +190,7 @@ public:
 		//When speed changes
 		if (current_speed != m_last_sent_speed) {
 			if (RuleB(Map, FixZWhenPathing)) {
-				mob->FixZ();
+				Ground(mob);
 			}
 
 			m_distance_moved_since_correction = 0.0;
@@ -189,7 +203,7 @@ public:
 		//If x seconds have passed without sending an update.
 		if (current_time - m_last_sent_time >= 5.0) {
 			if (RuleB(Map, FixZWhenPathing)) {
-				mob->FixZ();
+				Ground(mob);
 			}
 
 			m_distance_moved_since_correction = 0.0;
@@ -242,9 +256,9 @@ public:
 
 			if (RuleB(Map, FixZWhenPathing)) {
 				m_distance_moved_since_correction += distance_moved;
-				if (m_distance_moved_since_correction > (mob->IsEngaged() ? 1 : 10)) {
+				if (m_distance_moved_since_correction > (mob->IsEngaged() || mob->IsBot() ? 1 : 10)) {
 					m_distance_moved_since_correction = 0.0;
-					mob->FixZ();
+					Ground(mob);
 				}
 			}
 		}
@@ -258,6 +272,28 @@ public:
 	}
 
 protected:
+	// Puts the mob on the ground.  A step later its height came from the straight
+	// line between the two path points again, so on a hill it went back and forth
+	// between the two, and the client, sent the higher one, held the bot in the
+	// air: a spawn more than 0.5 up does not walk (eqgame.exe 0x4b41a6).  A bot's
+	// line now goes on from the ground it stands on.  More than a slope can do in
+	// a step is another floor -- the search starts ~8 above the feet, so a low
+	// ceiling, or a gap in a bridge: there the line is the better guess.
+	void Ground(Mob *mob)
+	{
+		const float before = mob->GetZ();
+		mob->FixZ();
+		if (!mob->IsBot()) {
+			return;
+		}
+		if (std::abs(mob->GetZ() - before) > Bot::kSameFloor) {
+			mob->SetPosition(mob->GetX(), mob->GetY(), before);
+			return;
+		}
+		m_total_h_dist = DistanceNoZ(mob->GetPosition(), glm::vec4(m_move_to_x, m_move_to_y, 0.0f, 0.0f));
+		m_total_v_dist = m_move_to_z - mob->GetZ();
+	}
+
 	double          m_distance_moved_since_correction;
 	double          m_move_to_x;
 	double          m_move_to_y;
@@ -317,6 +353,9 @@ public:
 		}
 		else {
 			current_speed = mob->GetWalkspeed();
+		}
+		if (mob->IsBot()) {
+			current_speed = BotMoveSpeed(mob->CastToBot(), current_speed);
 		}
 
 		if (!m_started) {
@@ -438,6 +477,9 @@ public:
 		}
 		else {
 			current_speed = mob->GetWalkspeed();
+		}
+		if (mob->IsBot()) {
+			current_speed = BotMoveSpeed(mob->CastToBot(), current_speed);
 		}
 
 		if (!m_started) {
@@ -699,6 +741,16 @@ struct MobMovementEntry {
 	uint32                                        StuckLoggedMs = 0; // last "no way to" line (HandleStuckBehavior)
 };
 
+// Drops what the mob was doing.  A turn dropped halfway never reached the line
+// that ends it (RotateToCommand::Process), so `turning` stayed on, and the
+// Trilogy heartbeat took the running mob for one turning on the spot: no rate
+// limit, a row -- a snap onto the grid -- for every unit it ran.
+static void DropCommands(MobMovementEntry &ent, Mob *who)
+{
+	ent.Commands.clear();
+	who->turning = false;
+}
+
 void AdjustRoute(std::list<IPathfinder::IPathNode> &nodes, Mob *who)
 {
 	if (!zone->HasMap() || !zone->HasWaterMap()) {
@@ -820,7 +872,7 @@ void MobMovementManager::Teleport(Mob *who, float x, float y, float z, float hea
 	auto iter = _impl->Entries.find(who);
 	auto &ent = (*iter);
 
-	ent.second.Commands.clear();
+	DropCommands(ent.second, who);
 
 	PushTeleportTo(ent.second, x, y, z, heading);
 }
@@ -843,7 +895,14 @@ void MobMovementManager::NavigateTo(Mob *who, float x, float y, float z, MobMove
 	auto &nav = ent.second.NavTo;
 
 	double current_time = static_cast<double>(Timer::GetCurrentTime()) / 1000.0;
-	if ((current_time - nav.last_set_time) > 0.5) {
+
+	// A bot about to reach the spot it was sent to gets the next one now: after
+	// a mob that moves, it ran to where the mob had been, stood there until the
+	// half second was over, and set off again.
+	const bool almost_there = who->IsBot() && who->IsMoving() && !who->turning &&
+		DistanceSquaredNoZ(glm::vec3(who->GetPosition()), glm::vec3(nav.navigate_to_x, nav.navigate_to_y, 0.0f)) < 36.0f;
+
+	if (almost_there || (current_time - nav.last_set_time) > 0.5) {
 		//Can potentially recalc
 
 		auto within        = IsPositionWithinSimpleCylinder(
@@ -855,7 +914,7 @@ void MobMovementManager::NavigateTo(Mob *who, float x, float y, float z, MobMove
 		auto heading_match = IsHeadingEqual(0.0, nav.navigate_to_heading);
 
 		if (false == within || false == heading_match || ent.second.Commands.size() == 0) {
-			ent.second.Commands.clear();
+			DropCommands(ent.second, who);
 
 			//Path is no longer valid, calculate a new path
 			UpdatePath(who, x, y, z, mode);
@@ -888,11 +947,11 @@ void MobMovementManager::StopNavigation(Mob *who)
 	}
 
 	if (!who->IsMoving()) {
-		ent.second.Commands.clear();
+		DropCommands(ent.second, who);
 		return;
 	}
 
-	ent.second.Commands.clear();
+	DropCommands(ent.second, who);
 	PushStopMoving(ent.second);
 }
 

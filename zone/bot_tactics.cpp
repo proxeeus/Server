@@ -28,6 +28,8 @@
 #include "map.h"
 #include "position.h"
 #include "raids.h"
+#include "trilogy_client.h"
+#include "trilogy_motion.h"
 #include "trilogy_zone.h"
 #include "water_map.h"
 #include "zone.h"
@@ -39,6 +41,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -8590,6 +8593,7 @@ constexpr float  kFormationBack     = 7.0f;   // the first row stands this far b
 constexpr float  kFormationRowStep  = 6.0f;   // ...each next row this much further...
 constexpr float  kFormationSideStep = 5.0f;   // ...bots in a row this far apart
 constexpr uint32 kFormationMaxWidth = 6;
+constexpr float  kFormationAhead    = 16.0f;  // on the move a bot walks toward a spot this far in front of its slot
 constexpr uint32 kFidgetMinMs       = 15000;  // an idle bot glances somewhere this often...
 constexpr uint32 kFidgetMaxMs       = 45000;  // ...at most this rarely
 
@@ -8852,8 +8856,34 @@ bool Bot::TacticsFormationSlot(const Mob* leader, glm::vec3& out)
 	m_formation_ok   = dz > -15.0f && dz < 15.0f;
 	m_formation_slot = glm::vec3(dest);
 
+	// The spot to walk toward while the leader is on the move: straight on from
+	// the slot, as far as nothing is in the way and the ground goes on.
+	const auto ahead  = TryMoveAlong(dest, kFormationAhead, 0.0f);
+	const float rise  = ahead.z - dest.z;
+	m_formation_ahead = rise > -8.0f && rise < 8.0f ? glm::vec3(ahead) : m_formation_slot;
+
 	out = m_formation_slot;
 	return m_formation_ok;
+}
+
+float Bot::TacticsLeaderSpeed(const Mob* leader) const
+{
+	// A v29c player's client reports how fast it goes.  Measured from its
+	// positions (m_leader_ups), which come in jumps of ~7 units, the speed was
+	// off by up to a third either way.
+	if (leader && leader->IsClient() && leader->CastToClient()->IsTrilogyClient()) {
+		const uint64_t now_ms = static_cast<uint64_t>(
+			std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count());
+		const auto* tc   = static_cast<const TrilogyClient*>(leader->CastToClient());
+		int8_t      anim = 0;
+		int32_t     dx, dy, dz;
+		if (tc->GetSelfReportedAnim(now_ms, anim) && anim != 0) {
+			tc->GetSelfReportedDelta(now_ms, dx, dy, dz);
+			return TrilogyMotion::ReportedUps(anim, dx, dy);
+		}
+	}
+	return m_leader_ups;
 }
 
 bool Bot::TacticsIdleFidget(Mob* leader)

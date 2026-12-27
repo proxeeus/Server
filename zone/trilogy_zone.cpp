@@ -19,12 +19,14 @@
 #include "../common/global_define.h"
 #include "trilogy_zone.h"
 #include "trilogy_client.h"
+#include "trilogy_motion.h"
 #include "trilogy_rebind.h"
 #include "entity.h"
 #include "object.h"
 #include "zonedb.h"
 #include "zone.h"
 #include "map.h"
+#include "water_map.h"
 #include "npc.h"
 #include "mob_movement_manager.h"
 #include "bot.h"
@@ -1398,15 +1400,8 @@ bool TrilogyZoneServer::IsNpcWireType(Mob* m)
 
 float TrilogyZoneServer::ClientDeadReckonSpeed(int8_t anim_type, bool npc_wire_type)
 {
-	static constexpr float kDtPerSec = 1000.0f * 0.02f; // ds:0x535130
-	static constexpr float kAccel    = 0.8f;            // ds:0x6b6410
-	static constexpr float kFriction = 0.625f;          // ds:0x6b640c
-	static constexpr float kAnimToSp = 0.1f;            // ds:0x5352ec
-	const float f     = npc_wire_type ? kFriction * 0.5f : kFriction;
-	const float speed = npc_wire_type
-	                        ? static_cast<float>(static_cast<uint8_t>(anim_type))
-	                        : static_cast<float>(anim_type);
-	return kDtPerSec * kAccel * kAnimToSp * speed / (1.0f - f);
+	return TrilogyMotion::UpsPerByte(npc_wire_type) *
+		(npc_wire_type ? static_cast<float>(static_cast<uint8_t>(anim_type)) : static_cast<float>(anim_type));
 }
 
 void TrilogyZoneServer::PredictClientPosition(int16_t x_pos, int16_t y_pos,
@@ -1415,17 +1410,7 @@ void TrilogyZoneServer::PredictClientPosition(int16_t x_pos, int16_t y_pos,
                                               uint64_t sent_ms, uint64_t now_ms,
                                               float& out_x, float& out_y)
 {
-	out_x = static_cast<float>(x_pos);
-	out_y = static_cast<float>(y_pos);
-	if (anim_type == 0 || now_ms <= sent_ms) return;
-	// The client stops stepping a spawn that has had no row for 12 s
-	// (main loop, 0x2ee1 test); the heartbeat never lets it get that old.
-	const float secs = static_cast<float>(std::min<uint64_t>(now_ms - sent_ms, 12000)) / 1000.0f;
-	const float dist = ClientDeadReckonSpeed(anim_type, npc_wire_type) * secs;
-	const float h    = static_cast<float>(static_cast<uint8_t>(heading)) * 2.0f
-	                   * (2.0f * 3.14159265f / 512.0f);
-	out_x += std::sin(h) * dist;
-	out_y += std::cos(h) * dist;
+	TrilogyMotion::Predict({ x_pos, y_pos, heading, anim_type, sent_ms }, npc_wire_type, now_ms, out_x, out_y);
 }
 
 // ============================================================
@@ -1465,6 +1450,7 @@ void TrilogyZoneServer::TraceBotRow(Session& s, const void* spawn_position_updat
 
 	auto& t = s.bot_move_trace[id];
 	++t.rows;
+	t.anim_max = std::max(t.anim_max, std::abs(static_cast<int>(upd->anim_type)));
 	const auto lb = s.last_broadcast.find(id);
 	if (lb != s.last_broadcast.end() && lb->second.sent_ms) {
 		const auto& o = lb->second;
@@ -1487,9 +1473,9 @@ void TrilogyZoneServer::TraceBotRow(Session& s, const void* spawn_position_updat
 		Mob* bm = entity_list.GetMob(bid);
 		if (!bm || b.rows < 2) continue;
 		LogInfo(
-			"[Trilogy bot-move] char=[{}] bot=[{}] rows={} stands={} starts={} snap_avg={:.1f} snap_max={:.1f} side_avg={:.1f}",
+			"[Trilogy bot-move] char=[{}] bot=[{}] rows={} stands={} starts={} snap_avg={:.1f} snap_max={:.1f} side_avg={:.1f} anim_max={}",
 			s.char_name, bm->GetCleanName(), b.rows, b.stands, b.starts,
-			b.snap_sum / b.rows, b.snap_max, b.side_sum / b.rows
+			b.snap_sum / b.rows, b.snap_max, b.side_sum / b.rows, b.anim_max
 		);
 	}
 	s.bot_move_trace.clear();
@@ -1499,12 +1485,17 @@ void TrilogyZoneServer::NoteMobUpdateSent(uint64_t session_key, const void* spaw
 {
 	auto it = m_sessions.find(session_key);
 	if (it == m_sessions.end() || !spawn_position_update) return;
-	const auto* upd =
-		static_cast<const Trilogy::structs::SpawnPositionUpdate_Struct*>(spawn_position_update);
-	TraceBotRow(it->second, upd, static_cast<uint64_t>(
+	RecordRow(it->second, spawn_position_update, static_cast<uint64_t>(
 		std::chrono::duration_cast<std::chrono::milliseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count()));
-	auto& lb = it->second.last_broadcast[static_cast<uint16_t>(upd->spawn_id)];
+}
+
+void TrilogyZoneServer::RecordRow(Session& s, const void* spawn_position_update, uint64_t now_ms)
+{
+	const auto* upd =
+		static_cast<const Trilogy::structs::SpawnPositionUpdate_Struct*>(spawn_position_update);
+	TraceBotRow(s, upd, now_ms);
+	auto& lb = s.last_broadcast[static_cast<uint16_t>(upd->spawn_id)];
 	lb.x_pos         = upd->x_pos;
 	lb.y_pos         = upd->y_pos;
 	lb.z_pos         = upd->z_pos;
@@ -1512,9 +1503,94 @@ void TrilogyZoneServer::NoteMobUpdateSent(uint64_t session_key, const void* spaw
 	lb.anim_type     = upd->anim_type;
 	lb.delta_heading = upd->delta_heading;
 	std::memcpy(&lb.delta_bits, reinterpret_cast<const uint8_t*>(upd) + 11, 4);
-	lb.sent_ms = static_cast<uint64_t>(
+	lb.sent_ms = now_ms;
+}
+
+int16_t TrilogyZoneServer::GroundedWireZ(Mob* m, int16_t x, int16_t y)
+{
+	// The client puts the spawn at the whole-unit x/y of its row.  On a slope the
+	// ground there is not the ground under the bot itself: with the bot's own
+	// height it could stand more than 0.5 in the air, and a spawn in the air
+	// does not walk (0x4b41a6, 0x4e12be) until it has fallen.
+	return ToWireCoord((m->IsBot() ? m->CastToBot()->GroundedZ(x, y) : m->GetZ()) * 10.0f);
+}
+
+// ============================================================
+// SendBotMoves -- the rows of bots on the move.
+//
+// One place decides, from what the client is drawing (TrilogyMotion).  Until
+// 2026-12-27 it was two: the event path sent a row for every movement command
+// (each path leg, each new goal) and the heartbeat one a second on top, whether
+// or not the client had the bot right already.  The heartbeat also knew the
+// speed only for 1.5 s after an event row; after that it guessed walk speed for
+// a bot not in a fight (half the real speed), and Bot::GetRunspeed() for one
+// that was, 1.79 times what the bot moves at (MoveToCommand reads it through
+// Mob, which Bot's non-const version does not override).
+// ============================================================
+void TrilogyZoneServer::SendBotMoves(const std::string& addr, int port, Session& s)
+{
+	if (!s.trilogy_client || s.trilogy_client->IsZoning()) return;
+
+	const uint64_t now_ms = static_cast<uint64_t>(
 		std::chrono::duration_cast<std::chrono::milliseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count());
+	static constexpr uint64_t kIntervalMs = 50;
+	if (now_ms - s.last_bot_moves_ms < kIntervalMs) return;
+	s.last_bot_moves_ms = now_ms;
+
+	static constexpr float   kCullSq     = 600.0f * 600.0f; // as SendMobHeartbeat
+	static constexpr int32_t kRowsPerPkt = 25;              // as SendMobHeartbeat
+	uint8_t pkt[4 + kRowsPerPkt * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct)];
+	int32_t n = 0;
+	auto flush = [&]() {
+		if (n == 0) return;
+		memcpy(pkt, &n, 4);
+		SendApp(addr, port, s, ZN_OP_MobUpdate,
+		        pkt, static_cast<uint32_t>(4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct)),
+		        /*ack_req=*/false);
+		n = 0;
+	};
+
+	for (Bot* bot : entity_list.GetBotList()) {
+		if (!bot || !bot->IsMoving() || bot->turning || bot->GetMoveSpeed() <= 0) continue;
+
+		const float x = bot->GetX(), y = bot->GetY();
+		const float dx = x - s.pos_x, dy = y - s.pos_y;
+		if (dx * dx + dy * dy > kCullSq) continue;
+
+		TrilogyMotion::Row row;
+		row.x       = ToWireCoord(x);
+		row.y       = ToWireCoord(y);
+		row.heading = ToWireHeading(bot->GetHeading());
+		row.anim    = EncodeTrilogyAnim(bot, bot->GetMoveSpeed());
+
+		TrilogyMotion::Row last;
+		const auto lb = s.last_broadcast.find(static_cast<uint16_t>(bot->GetID()));
+		if (lb != s.last_broadcast.end()) {
+			const auto& l = lb->second;
+			last = { l.x_pos, l.y_pos, l.heading, l.anim_type, l.sent_ms };
+		}
+
+		const bool in_liquid = zone->watermap && zone->watermap->InLiquid(glm::vec3(bot->GetPosition()));
+		if (!TrilogyMotion::NeedsRow(last, row, x, y, in_liquid, now_ms)) continue;
+
+		auto* upd = reinterpret_cast<Trilogy::structs::SpawnPositionUpdate_Struct*>(
+		                pkt + 4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct));
+		memset(upd, 0, sizeof(*upd));
+		upd->spawn_id  = static_cast<int16_t>(bot->GetID());
+		upd->heading   = row.heading;
+		upd->anim_type = row.anim;
+		upd->x_pos     = row.x;
+		upd->y_pos     = row.y;
+		upd->z_pos     = GroundedWireZ(bot, row.x, row.y);
+		int32_t vx = 0, vy = 0;
+		TrilogyMotion::WalkDelta(row.heading, row.anim, vx, vy);
+		WriteDeltaBitfield(upd, vx, vy, 0);
+
+		RecordRow(s, upd, now_ms);
+		if (++n == kRowsPerPkt) flush();
+	}
+	flush();
 }
 
 // ============================================================
@@ -3896,7 +3972,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					const bool tgt_npc_wire = IsNpcWireType(tgt_mob);
 					float shown_x, shown_y;
 					PredictClientPosition(lbt.x_pos, lbt.y_pos, lbt.heading,
-					                      tgt_npc_wire ? lbt.anim_type : static_cast<int8_t>(0),
+					                      tgt_npc_wire || (tgt_mob && tgt_mob->IsBot()) ? lbt.anim_type : static_cast<int8_t>(0),
 					                      tgt_npc_wire, lbt.sent_ms, now_ms_tgt,
 					                      shown_x, shown_y);
 					client_last_x = static_cast<int>(std::lround(shown_x));
@@ -15630,6 +15706,10 @@ void TrilogyZoneServer::Tick()
 			s.trilogy_client->FlushPendingMobUpdates();
 		}
 
+		// After the flush: a bot that stopped and set off again in this Tick ends
+		// up moving.
+		SendBotMoves(s.source_addr, s.source_port, s);
+
 		// Server-authoritative movement tick hook — currently only resets
 		// self-push transition state when IsAIControlled() flips off (so
 		// the next fear or charm re-logs its first push).  The actual
@@ -16740,13 +16820,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		float dy = bot->GetY() - s.pos_y;
 		float dist_sq = dx * dx + dy * dy;
 
-		// Moving-non-turning bots WITHIN cull range are handled exclusively
-		// by TrilogyClient::HandleClientUpdate (event-driven, batched into
-		// FlushPendingMobUpdates).  Without this skip, moving bots produce
-		// A120 traffic through BOTH paths — the dominant amplifier for the
-		// 17-30 KB/s spikes observed when a Trilogy player moves with a
-		// 70-bot raid follow (each bot fired A120 through both heartbeat
-		// and event-driven, effectively doubling wire cost per moving bot).
+		// Bots on the move are SendBotMoves' business, within the cull range.
 		//
 		// Turning bots MUST stay in heartbeat — RotateToCommand only fires
 		// two OP_ClientUpdates for an entire rotation (start + end), which
@@ -16759,22 +16833,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		// so once they age out of v29c's staleness window they stay invisible.
 		// Event-driven culls at 600u too, so out-of-range bots need heartbeat
 		// as their sole staleness-refresh path.
-		//
-		// ...but not by it alone. The event path sends a bot's move when a
-		// movement command starts (a new path leg), and v29c gets no velocity
-		// to carry it on between updates (kVelocityWireScale=0), so a bot on
-		// one long straight run stood still on screen for all of it: a monk
-		// running out to pull showed "stuck at camp" for 16.7 s while the
-		// server had it 95 away ([Trilogy desync-pos] in_cull=1 moving=1 on
-		// every bot of a Kael raid, 2026-10-24). A refresh at most every
-		// kMovingBotRefreshMs from here fills that in; the body's own throttle
-		// (2 s idle, 200 ms in combat) bounds it further.
-		static constexpr uint64_t kMovingBotRefreshMs = 1000;
-		if (bot->IsMoving() && !bot->turning && dist_sq <= CULL_RADIUS_SQ) {
-			const auto lb = s.last_broadcast.find(static_cast<uint16_t>(bot->GetID()));
-			if (lb != s.last_broadcast.end() && now_ms - lb->second.sent_ms < kMovingBotRefreshMs) {
-				continue;
-			}
+		if (bot->IsMoving() && !bot->turning && bot->GetMoveSpeed() > 0 && dist_sq <= CULL_RADIUS_SQ) {
+			continue;
 		}
 
 		if (!bot->IsMoving()) {
@@ -16793,29 +16853,12 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		upd->heading  = ToWireHeading(bot->GetHeading());
 		upd->y_pos    = ToWireCoord(bot->GetY());
 		upd->x_pos    = ToWireCoord(bot->GetX());
-		upd->z_pos    = ToWireCoord(bot->GetZ() * 10.0f);
+		upd->z_pos    = GroundedWireZ(bot, upd->x_pos, upd->y_pos);
 		// delta_heading stays 0 — v29c spin-stun semantics, not a smoothing hint.
 
 		if (bot->IsMoving()) {
-			// Prefer the MovementManager-cached anim (set by HandleClientUpdate
-			// from the bot's RunTo/WalkTo invocations).  Without this, a bot
-			// chasing its owner via RunTo gets overwritten with the walk byte
-			// here because IsEngaged() is false for the follow-owner path.
-			int8_t cached = s.trilogy_client
-			                    ? s.trilogy_client->GetRecentMovementAnim(
-			                          static_cast<uint16_t>(bot->GetID()), now_ms)
-			                    : static_cast<int8_t>(0);
-			if (cached != 0) {
-				upd->anim_type = cached;
-			} else if (bot->turning) {
-				// Rotation in place — see NPC block above for rationale.
-				upd->anim_type = 0;
-			} else {
-				const int eqemu_speed = bot->IsEngaged()
-				                            ? bot->GetRunspeed()
-				                            : bot->GetWalkspeed();
-				upd->anim_type = EncodeTrilogyAnim(bot, eqemu_speed);
-			}
+			// Rotation in place: no step — see NPC block above for rationale.
+			upd->anim_type = bot->turning ? 0 : EncodeTrilogyAnim(bot, bot->GetMoveSpeed());
 		}
 
 		if (!should_broadcast(upd, dist_sq, /*priority=*/bot->turning)) continue;
@@ -16966,7 +17009,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 			// the spawn type the prediction was derived for.
 			float shown_x, shown_y;
 			PredictClientPosition(last.x_pos, last.y_pos, last.heading,
-			                      IsNpcWireType(m) ? last.anim_type : static_cast<int8_t>(0),
+			                      IsNpcWireType(m) || m->IsBot() ? last.anim_type : static_cast<int8_t>(0),
 			                      IsNpcWireType(m), last.sent_ms, now_ms,
 			                      shown_x, shown_y);
 			int gap_x = cur_wire_x - static_cast<int>(std::lround(shown_x));
