@@ -166,6 +166,11 @@ public:
 	void        SendEmptySlot(int16 slot_id) override;
 	bool        SendSkillsOf(Client* other) override;
 	void        PrintPopup(const EQApplicationPacket* app);
+	void        SendBankItemsGone(const std::set<uint32>& refnums) override;
+
+	void HandleSoulmarks(uint16_t opcode, const uint8_t* payload, uint32_t plen); // trilogy_soulmarks.cpp
+
+	void HandleGuildWar(uint16_t opcode, const uint8_t* payload, uint32_t plen); // trilogy_guild_war.cpp
 
 	// PvP offered by a quest: open the client's own "ARE YOU SURE" (0xcf21) and
 	// go PvP only when it answers Yes with the same packet.
@@ -895,6 +900,12 @@ private:
 	bool m_control_lost = false;
 
 	std::string m_snooper; // the GM who listens to this player's chat
+
+	uint32 m_soulmark_account = 0; // whose soulmarks this GM has open
+
+	void AskGuildWar(bool war, const std::string& name, int days);
+	void AnswerGuildWar(bool war, int32_t result);
+	void SendGuildWar(uint16_t opcode, const char* sender, int32_t guild, int32_t days, int32_t result);
 
 	// Last guild MOTD text delivered to this client.  Client::SendGuildMOTD is
 	// called on zone-in and on every guild refresh world pushes, most of which

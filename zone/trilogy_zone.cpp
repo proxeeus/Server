@@ -373,8 +373,7 @@ static constexpr uint16_t ZN_OP_DuelFinished  = 0x5e21;
 //   0x0322 OP_GuildMOTD         548 B  name + guild id + text    client -> zone
 //   0x9521 OP_GuildLeader        var   bare null-terminated name
 //   0x1a21 OP_GuildDelete        var   payload unused
-//   0x6f21 OP_GuildWar           var   never implemented in this era
-//   0x9121 OP_GuildPeace         var   never implemented in this era
+//   0x6f21, 0x9121 ask for war / peace, 0x9321, 0x9421 the answers: 72 B, see guild_war.h
 //   0x2821 OP_GetGuildsList       4 B  guild id the client cannot resolve
 static constexpr uint16_t ZN_OP_GuildInvite       = 0x1721;
 static constexpr uint16_t ZN_OP_GuildInviteAccept = 0x1821;
@@ -384,6 +383,8 @@ static constexpr uint16_t ZN_OP_GuildLeader       = 0x9521;
 static constexpr uint16_t ZN_OP_GuildDelete       = 0x1a21;
 static constexpr uint16_t ZN_OP_GuildWar          = 0x6f21;
 static constexpr uint16_t ZN_OP_GuildPeace        = 0x9121;
+static constexpr uint16_t ZN_OP_GuildWarAnswer    = 0x9321;
+static constexpr uint16_t ZN_OP_GuildPeaceAnswer  = 0x9421;
 // Client -> zone, 4 B: "I have a guild id I cannot resolve, send me the table."
 // The client sends it (eqgame.exe 0x49286e, 4 bytes) with a spawn's guild id
 // when its guild lookup 0x4dfe8d returns -1; also seen live — it arrived with
@@ -663,6 +664,9 @@ static constexpr uint16_t ZN_OP_PetitionDelete      = 0xa021;
 static constexpr uint16_t ZN_OP_PetitionLogBug      = 0xa121;
 static constexpr uint16_t ZN_OP_PetitionLogFeedback = 0xa221;
 static constexpr uint16_t ZN_OP_PetitionLogGuide    = 0xa321;
+static constexpr uint16_t ZN_OP_SoulmarkLookup      = 0xd021; // the guide screen's soulmarks, soulmarks.h
+static constexpr uint16_t ZN_OP_SoulmarkSave        = 0xd121;
+static constexpr uint16_t ZN_OP_SoulmarkAdd         = 0xd221;
 static constexpr uint16_t ZN_OP_BugReport           = 0xb320;
 static constexpr uint16_t ZN_OP_Feedback            = 0x3c21;
 
@@ -795,6 +799,7 @@ static constexpr uint16_t ZN_OP_GMToggle       = 0xde21; // /toggletell, 36 B, u
 static constexpr uint16_t ZN_OP_SnoopedChat    = 0x3321; // a line of a snooped player's chat, both ways
 static constexpr uint16_t ZN_OP_GMApproval     = 0xef21; // /approval, 36 B; resent every zone-in — swallowed
 static constexpr uint16_t ZN_OP_GMNameApproval = 0x8c20; // GM-console name approval answer — no EQEmu queue, swallowed
+static constexpr uint16_t ZN_OP_BankItemGone   = 0xb621; // 36 B, the answer to our 0xb421 — swallowed
 static constexpr uint16_t ZN_OP_MoveLog        = 0xe421; // /movelog yes, 0 B (server transfer) — swallowed
 
 // Corpse recovery: /corpse, /searchcorpse and the drag-permission line.
@@ -3783,7 +3788,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		          opcode == ZN_OP_GMEmoteZone || opcode == ZN_OP_GMDelCorpse   ||
 		          opcode == ZN_OP_GMToggle    || opcode == ZN_OP_GMSurname     ||
 		          opcode == ZN_OP_GMApproval  || opcode == ZN_OP_GMNameApproval ||
-		          opcode == ZN_OP_MoveLog))
+		          opcode == ZN_OP_MoveLog     || opcode == ZN_OP_BankItemGone))
 			HandleGMToolPacket(addr, port, s, opcode, payload, plen);
 		else if (opcode == ZN_OP_Surname && s.trilogy_client)
 			HandleSurname(addr, port, s, payload, plen);
@@ -3879,6 +3884,14 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		{
 			HandlePetitionAdmin(addr, port, s, opcode, payload, plen);
 		}
+		else if (s.trilogy_client &&
+		         (opcode == ZN_OP_SoulmarkLookup || opcode == ZN_OP_SoulmarkSave ||
+		          opcode == ZN_OP_SoulmarkAdd))
+		{
+			if (s.trilogy_client->Admin() >= AccountStatus::QuestTroupe) {
+				s.trilogy_client->HandleSoulmarks(opcode, payload, plen);
+			}
+		}
 		else if (opcode == 0xd820) {
 			// OP_SendExpZonein arriving a second time, after the handshake has
 			// already finished.  CONNECTING5 answers the first one in
@@ -3908,10 +3921,15 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		         (opcode == ZN_OP_GuildInvite  || opcode == ZN_OP_GuildInviteAccept ||
 		          opcode == ZN_OP_GuildRemove  || opcode == ZN_OP_GuildMOTD ||
 		          opcode == ZN_OP_GuildLeader  || opcode == ZN_OP_GuildDelete ||
-		          opcode == ZN_OP_GuildWar     || opcode == ZN_OP_GuildPeace ||
 		          opcode == ZN_OP_GetGuildsList))
 		{
 			HandleGuildCommand(addr, port, s, opcode, payload, plen);
+		}
+		else if (s.trilogy_client &&
+		         (opcode == ZN_OP_GuildWar       || opcode == ZN_OP_GuildPeace ||
+		          opcode == ZN_OP_GuildWarAnswer || opcode == ZN_OP_GuildPeaceAnswer))
+		{
+			s.trilogy_client->HandleGuildWar(opcode, payload, plen);
 		}
 		else if (opcode == ZN_OP_CastSpell && s.trilogy_client)
 			HandleCastSpell(addr, port, s, payload, plen);
@@ -8986,6 +9004,8 @@ void TrilogyZoneServer::HandleGMToolPacket(const std::string& addr, int port, Se
 		// The console's answer to a 0x8c20 name-approval request we never send.
 	case ZN_OP_MoveLog:
 		// /movelog yes (server transfer) — nothing on this server.
+	case ZN_OP_BankItemGone:
+		// The client confirms a bank item it dropped because we said so.
 		return;
 	default:
 		break;
@@ -10913,19 +10933,6 @@ void TrilogyZoneServer::HandleGuildCommand(const std::string& addr, int port, Se
 		LogInfo("[TrilogyGuild] char={} requested guilds table (unresolved guild id {})",
 		        s.char_name, wanted);
 		SendGuildsList(SessionKey(addr, port));
-		break;
-	}
-
-	// ------------------------------------------------------------------
-	// Guild wars never shipped in this era.  We answer with a message (a
-	// server-side choice) rather than leaving the command silent, and a
-	// silent command reads as a broken client.
-	// ------------------------------------------------------------------
-	case ZN_OP_GuildWar:
-	case ZN_OP_GuildPeace: {
-		LogInfo("[TrilogyGuild] char={} {} - not implemented",
-		        s.char_name, opcode == ZN_OP_GuildWar ? "/guildwar" : "/guildpeace");
-		tc->Message(Chat::Red, "Guild wars are not implemented on this server.");
 		break;
 	}
 

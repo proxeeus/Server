@@ -24,6 +24,7 @@
 
 #include "client.h"
 #include "entity.h"
+#include "guild_war.h"
 #include "mob.h"
 
 #include "bot.h"
@@ -848,6 +849,8 @@ bool Mob::IsAttackAllowed(Mob *target, bool isSpellAttack)
 					c2->GetDuelTarget() == c1->GetID()
 				)
 					return true;
+				else if (!isSpellAttack && GuildWar::AtWar(c1->GuildID(), c2->GuildID()))
+					return true;	// weapons only, as in the 2001 client
 				else
 					return false;
 			}

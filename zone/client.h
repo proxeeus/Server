@@ -460,6 +460,7 @@ public:
 	// deleting everything.  SendEmptySlot makes the client drop what it has there.
 	virtual void SyncCarriedItems() {}
 	virtual void SendEmptySlot(int16 slot_id) {}
+	virtual void SendBankItemsGone(const std::set<uint32>& refnums) {}
 	virtual bool SendSkillsOf(Client* other) { return false; }
 	inline uint32 GetIP() const { return ip; }
 	std::string GetIPString();

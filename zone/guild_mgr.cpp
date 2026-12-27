@@ -21,6 +21,7 @@
 #include "string_ids.h"
 #include "client.h"
 #include "guild_mgr.h"
+#include "guild_war.h"
 #include "worldserver.h"
 #include "zonedb.h"
 #include "../common/emu_versions.h"
@@ -322,7 +323,7 @@ void ZoneGuildManager::ProcessWorldPacket(ServerPacket *pack)
 			}
 
 			if (s->relation_change) {
-				//unknown until we implement guild relations.
+				GuildWar::Reload(true);
 			}
 
 			break;
@@ -389,6 +390,8 @@ void ZoneGuildManager::ProcessWorldPacket(ServerPacket *pack)
 						 sizeof(ServerGuildID_Struct));
 				return;
 			}
+
+			GuildWar::Reload(true); // its wars are over
 
 			if (is_zone_loaded) {
 				ServerGuildID_Struct *s = (ServerGuildID_Struct *) pack->pBuffer;

@@ -160,6 +160,9 @@ SET(zone_sources
     trilogy_client.cpp
     trilogy_deck.cpp
     trilogy_gm.cpp
+    trilogy_guild_war.cpp
+    trilogy_soulmarks.cpp
+    guild_war.cpp
     trilogy_zone.cpp
     tradeskills.cpp
     trading.cpp
@@ -292,6 +295,8 @@ SET(zone_headers
     trap.h
     boat_deck.h
     popup_text.h
+    guild_war.h
+    soulmarks.h
     trilogy_appearance.h
     trilogy_cursor.h
     trilogy_inspect.h

@@ -22,6 +22,7 @@ constexpr uint16_t kSnoopOff    = 0x0221;
 constexpr uint16_t kSnoopedChat = 0x3321;
 constexpr uint16_t kSkillDump   = 0xe021;
 constexpr uint16_t kMoveItem    = 0x2c21;
+constexpr uint16_t kBankGone    = 0xb421;
 
 constexpr size_t kNameLen = 30;
 
@@ -97,6 +98,21 @@ void TrilogyClient::SendEmptySlot(int16 slot_id)
 	mv.to_slot         = 0xFFFFFFFFu;
 	mv.number_in_stack = 0u;
 	m_tzs->SendToSession(m_session_key, kMoveItem, reinterpret_cast<const uint8_t*>(&mv), sizeof(mv));
+}
+
+// 0x21b4 takes everything with this number out of the bank: 0 for bags and for
+// what was there at zone-in, the item's id for the rest.
+void TrilogyClient::SendBankItemsGone(const std::set<uint32>& refnums)
+{
+	struct {
+		char     name[32];
+		uint32_t refnum;
+	} out{};
+	strn0cpy(out.name, GetName(), sizeof(out.name));
+	for (const uint32 refnum : refnums) {
+		out.refnum = refnum;
+		m_tzs->SendToSession(m_session_key, kBankGone, reinterpret_cast<const uint8_t*>(&out), sizeof(out));
+	}
 }
 
 bool TrilogyClient::SendSkillsOf(Client* other)
