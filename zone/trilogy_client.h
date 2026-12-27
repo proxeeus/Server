@@ -1042,6 +1042,13 @@ public:
 		m_self_delta_set_ms = now_ms;
 	}
 
+	// Run or walk.  The client tells us only when the player switches
+	// (0x425d5a), and a zone starts every player as walking.  So one who zoned
+	// while running, or whose eqclient.ini has RunMode=TRUE, counted as walking
+	// until they next switched.  Until then, going faster than a walk is proof.
+	void InferRunMode(int8_t anim, int32_t dx, int32_t dy);
+	void NoteRunModeAnnounced() { m_run_mode_announced = true; }
+
 	bool GetSelfReportedDelta(uint64_t now_ms, int32_t& dx, int32_t& dy, int32_t& dz,
 	                          uint64_t max_age_ms = 1500) const {
 		dx = dy = dz = 0;
@@ -1055,6 +1062,7 @@ public:
 
 private:
 	bool     m_linkdead        = false;
+	bool     m_run_mode_announced = false;
 	int8_t   m_self_anim_type   = 0;
 	uint64_t m_self_anim_set_ms = 0;
 	uint64_t m_last_heading_change_ms = 0;

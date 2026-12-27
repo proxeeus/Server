@@ -78,6 +78,20 @@ inline float ReportedUps(int8_t anim, int32_t dx, int32_t dy)
 	return std::clamp(v, byte * UpsPerByte(false), (byte + 1.0f) * UpsPerByte(false));
 }
 
+// The speeds we give a v29c player in its spawn (its client moves at them).
+constexpr float kPlayerWalkSpeed = 0.46f;
+constexpr float kPlayerRunSpeed  = 0.70f;
+
+// Is it going faster than it can walk?  To either speed the client adds the
+// movement spells as a share of the RUN speed (0x420046): with Spirit of Wolf
+// (55) it walks at 0.845.  Backwards it always walks (0x4d6f08).  A "no" proves
+// nothing: an overloaded or badly hurt player runs slower (0x41bb36).
+inline bool IsRunning(int8_t anim, int32_t dx, int32_t dy, int movement_bonus)
+{
+	const float walk = kPlayerWalkSpeed + kPlayerRunSpeed * static_cast<float>(movement_bonus) / 100.0f;
+	return anim > 0 && ReportedUps(anim, dx, dy) * kByteToSpeed / UpsPerByte(false) > walk + 0.05f;
+}
+
 struct Row {
 	int16_t  x       = 0;
 	int16_t  y       = 0;
