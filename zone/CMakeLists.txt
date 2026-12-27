@@ -287,6 +287,7 @@ SET(zone_headers
     shared_task_zone_messaging.h
     spawn2.cpp
     spawn2.h
+    spawn_event_catch_up.h
     spawngroup.h
     string_ids.h
     task_client_state.h

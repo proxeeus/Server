@@ -40,6 +40,7 @@
 #include "popup_text_test.h"
 #include "guild_war_test.h"
 #include "soulmarks_test.h"
+#include "spawn_event_catch_up_test.h"
 #include "trilogy_motion_test.h"
 #include "trilogy_net_test.h"
 #include "trilogy_rebind_test.h"
@@ -82,6 +83,7 @@ int main()
 		tests.add(new PopupTextTest());
 		tests.add(new GuildWarTest());
 		tests.add(new SoulmarksTest());
+		tests.add(new SpawnEventCatchUpTest());
 		tests.add(new TrilogyNetTest());
 		tests.add(new TrilogyRebindTest());
 		tests.run(*output, true);

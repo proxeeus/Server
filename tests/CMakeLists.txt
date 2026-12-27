@@ -25,6 +25,7 @@ SET(tests_headers
 	popup_text_test.h
 	guild_war_test.h
 	soulmarks_test.h
+	spawn_event_catch_up_test.h
 	trilogy_motion_test.h
 	trilogy_net_test.h
 	trilogy_rebind_test.h
