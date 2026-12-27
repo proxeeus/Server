@@ -147,6 +147,7 @@ public:
 	SpawnConditionManager();
 
 	void Process();
+	void ZoneTimeReceived();
 	bool LoadSpawnConditions(const std::string& zone_short_name, uint32 instance_id);
 
 	int16 GetCondition(const std::string& zone_short_name, uint32 instance_id, uint16 condition);
@@ -164,7 +165,9 @@ protected:
 	bool LoadSpawnEvent(uint32 event_id, SpawnEvent& event, std::string& zone_short_name);
 	void UpdateSpawnCondition(const std::string& zone_short_name, uint32 instance_id, uint16 condition, int16 condition_value);
 	void FindNearestEvent();
+	void CatchUp();
 
+	bool  has_zone_time = false; // the world has sent the time at least once
 	Timer minute_timer;
 	TimeOfDay_Struct next_event;
 };
