@@ -1696,6 +1696,19 @@ void NPC::AI_DoMovement() {
 			 */
 			if (!GetWasSpawnedInWater()) {
 				m_roambox.dest_z = GetGroundZ(m_roambox.dest_x, m_roambox.dest_y);
+
+				/**
+				 * A box can reach past the edge of the zone's ground. There the NPC walked down to
+				 * BEST_Z_INVALID (a gray wolf in qeytoqrg, 2026-12-18). Some maps also have stray triangles
+				 * far below, at -32400 in tox and kithicor; GetFixedZ draws the same line. Pick another spot
+				 * the next time around, as with water below.
+				 */
+				if (m_roambox.dest_z < -2000) {
+					LogNPCRoamBoxDetail("[{}] | There is no ground at my destination [{}] [{}]", GetCleanName(), m_roambox.dest_x, m_roambox.dest_y);
+
+					return;
+				}
+
 				if (zone->HasMap() && zone->HasWaterMap()) {
 					auto position = glm::vec3(
 						m_roambox.dest_x,
