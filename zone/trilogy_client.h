@@ -341,6 +341,19 @@ public:
 	// is active.  Called from TrilogyZoneServer::Tick() each iteration.
 	void FlushDeferredMana();
 
+	// Tell the client which discipline is running (0xf221), and 0 when it ends.
+	// Called from TrilogyZoneServer::Tick() each iteration; sends on change.
+	void SyncDiscipline();
+
+	// Bring the client's rain or snow in line with the last OP_Weather.  Called
+	// from TrilogyZoneServer::Tick() each iteration as well.
+	void SyncWeather();
+	// What the zone-in weather packet showed: 0 clear, 1 rain, 2 snow.
+	void SetZoneInWeather(uint8_t kind) { m_weather_want = m_weather_shown = kind; }
+
+	// The player cancelled a cast or song: stop it and tell those nearby.
+	void StopCastForClient();
+
 	// Drain at most one queued OP_SpecialMesg per call, no faster than
 	// kTextDrainIntervalMs.  Called from TrilogyZoneServer::Tick() each
 	// iteration.  See m_pending_text_q comment in the header for why.
@@ -658,7 +671,6 @@ public:
 	// the EQEmu internal 64B-name form, then dispatch to the existing
 	// Client::Handle_OP_Group* implementations. Public so trilogy_zone's
 	// inbound dispatch can call them directly.
-	void HandleIncomingGroupInvite(const uint8_t* data, uint32_t len);
 	void HandleIncomingGroupInvite2(const uint8_t* data, uint32_t len);
 	void HandleIncomingGroupFollow(const uint8_t* data, uint32_t len);
 	void HandleIncomingGroupCancelInvite(const uint8_t* data, uint32_t len);
@@ -717,6 +729,19 @@ private:
 	// A regen-only mana update was held back while an input hold was active;
 	// FlushDeferredMana sends the current value once it clears.
 	bool m_deferred_mana = false;
+
+	// The discipline the client was last told about; it starts each zone at 0.
+	uint32_t m_sent_discipline = 0;
+
+	// Weather: 0 clear, 1 rain, 2 snow.
+	uint8_t m_weather_want  = 0;
+	uint8_t m_weather_shown = 0;
+	uint8_t m_weather_level = 0;
+	Timer   m_weather_wait{0};
+
+	// The spawn whose bolt was just sent, and when; see HandleAnimation.
+	uint32_t m_bolt_gesture_spawn = 0;
+	uint64_t m_bolt_gesture_ms    = 0;
 
 	// What is on the client's cursor and what is waiting for it.
 	TrilogyCursor::DeliveryQueue m_cursor_queue;

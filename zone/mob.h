@@ -1171,6 +1171,8 @@ public:
 	void ProjectileAttack();
 	inline bool HasProjectileAttack() const { return ActiveProjectileATK; }
 	inline void SetProjectileAttack(bool value) { ActiveProjectileATK = value; }
+	// Set only while TrySpellProjectile sends a bolt: Arrow_Struct has no spell id.
+	uint16 GetProjectileSpell() const { return m_projectile_spell; }
 	float GetRangeDistTargetSizeMod(Mob* other);
 	bool CanDoSpecialAttack(Mob *other);
 	bool Flurry(ExtraAttackOptions *opts);
@@ -1743,6 +1745,8 @@ protected:
 	uint32 bardsong_target_id;
 
 	bool ActiveProjectileATK;
+
+	uint16 m_projectile_spell = 0; // the bolt spell whose projectile packet is being sent
 	tProjatk ProjectileAtk[MAX_SPELL_PROJECTILE];
 
 	glm::vec3 m_RewindLocation;

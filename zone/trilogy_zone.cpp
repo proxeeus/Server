@@ -970,9 +970,8 @@ static constexpr uint16_t ZN_OP_TradeSkillCombine = 0x0521;
 // 0x3e20 is NOT a group opcode in the client: inbound it is a player-to-player
 // item gift (0x496743: "You received a %s from %s", item body @+0x44), and
 // 0x4cf46a sends it (strlen+0x48 B) to hand the cursor item over.
-// CLIENT DISAGREES: ZN_OP_GroupInvite below routes inbound 0x3e20 into
-// HandleIncomingGroupInvite.
-static constexpr uint16_t ZN_OP_GroupInvite        = 0x3e20; // see above: the client's item-gift opcode, not an invite
+// No player action starts that gift: only a spell effect does (0x420505), and
+// no spell has it.  Items change hands through the trade window (0xd120).
 static constexpr uint16_t ZN_OP_GroupInvite2       = 0x4020; // bidirectional: THE invite (91 B = 30 + 30 + 31)
 static constexpr uint16_t ZN_OP_GroupFollow        = 0x4220; // client -> zone: accept invite, GroupFollow_Struct (60B)
                                                             // NOT 0x3d20 — in the client 0x3d20 is the gift "hands are full" reply
@@ -3516,9 +3515,6 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				        s.char_id);
 			}
 		}
-		else if (opcode == ZN_OP_GroupInvite && s.trilogy_client) {
-			s.trilogy_client->HandleIncomingGroupInvite(payload, plen);
-		}
 		else if (opcode == ZN_OP_GroupInvite2 && s.trilogy_client) {
 			s.trilogy_client->HandleIncomingGroupInvite2(payload, plen);
 		}
@@ -3812,8 +3808,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			LogInfo("[TrilogyStopCast] char=[{}] plen={} casting_spell={} bardsong={}",
 			        s.char_name, plen, s.trilogy_client->CastingSpellID(),
 			        s.trilogy_client->HasActiveSong() ? 1 : 0);
-			EQApplicationPacket pkt(OP_ManaChange, 0);
-			s.trilogy_client->Handle_OP_ManaChange(&pkt);
+			s.trilogy_client->StopCastForClient();
 		}
 		else if (opcode == ZN_OP_MemorizeSpell && s.trilogy_client)
 			HandleMemorizeSpell(addr, port, s, payload, plen);
@@ -7721,11 +7716,15 @@ void TrilogyZoneServer::SendZoneEntrySpawn(const std::string& addr, int port, Se
 void TrilogyZoneServer::SendWeather(const std::string& addr, int port, Session& s)
 {
 	uint8_t buf[8] = {};
-	// Wire format matches Zone::weatherSend(): buf[0]=type-1, buf[4]=intensity; both 0=clear.
-	if (zone && zone->zone_weather > 0) {
-		buf[0] = static_cast<uint8_t>(zone->zone_weather - 1);
-		buf[4] = zone->weather_intensity;
+	// {type: 0 rain, 1 snow; intensity}, both 0 = clear.  #weather leaves the
+	// zone's intensity at 0, and the client only asks whether it is above 0.
+	uint8_t kind = 0;
+	if (zone && zone->zone_weather > EQ::constants::WeatherTypes::None) {
+		kind   = zone->zone_weather == EQ::constants::WeatherTypes::Raining ? 1 : 2;
+		buf[0] = kind - 1;
+		buf[4] = std::max<uint8_t>(1, zone->weather_intensity);
 	}
+	if (s.trilogy_client) s.trilogy_client->SetZoneInWeather(kind);
 	SendApp(addr, port, s, ZN_OP_Weather, buf, sizeof(buf));
 }
 
@@ -15548,6 +15547,8 @@ void TrilogyZoneServer::Tick()
 		if (s.trilogy_client) {
 			s.trilogy_client->FlushDeferredMana();
 			s.trilogy_client->SettleCursorDeliveries();
+			s.trilogy_client->SyncDiscipline();
+			s.trilogy_client->SyncWeather();
 		}
 
 		// Paced OP_SpecialMesg drain: see QueueTextPacket in trilogy_client.
@@ -18599,6 +18600,14 @@ uint8_t TrilogyEraDisciplineLevel(uint8_t class_id, uint16_t spell_id)
 		}
 	}
 	return 255;
+}
+
+uint8_t TrilogyDisciplineIndex(uint8_t class_id, uint16_t spell_id)
+{
+	for (const auto& e : kTrilogyDisciplines) {
+		if (e.class_id == class_id && e.spell_id == spell_id) return e.index;
+	}
+	return 0;
 }
 
 // Resolve the persistent-timer slot a discipline shares.  Every classic

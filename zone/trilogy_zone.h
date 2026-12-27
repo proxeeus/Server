@@ -87,6 +87,9 @@ uint8_t TrilogyWireHelm(Mob* m);
 // bots on the disciplines a v29c player of their class has.
 uint8_t TrilogyEraDisciplineLevel(uint8_t class_id, uint16_t spell_id);
 
+// The client's own number for a discipline, 0 if the class doesn't have it.
+uint8_t TrilogyDisciplineIndex(uint8_t class_id, uint16_t spell_id);
+
 class TrilogyZoneServer {
 public:
 	void SetSendFn(std::function<void(const std::string&, int, const void*, size_t)> fn);

@@ -143,8 +143,8 @@ A work in progress: expect some bugs.
 | ✅ Works | 🚧 Has gaps | ❌ Missing |
 |---|---|---|
 | Login, character creation and select, zoning | Guild messages | Guild wars |
-| Combat, skills, spells and buffs | Some skill result messages | Giving an item by hand to another player |
-| Groups, raids, chat, `/who`, inspect | | Many of the client's GM tools |
+| Combat, skills, spells and buffs | Some skill result messages | Many of the client's GM tools |
+| Groups, raids, chat, `/who`, inspect | | |
 | Inventory, loot, trade, merchants, bank, tradeskills | | |
 | Doors, corpses, duels, petitions, quests | | |
 

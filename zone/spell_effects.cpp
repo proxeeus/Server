@@ -9718,6 +9718,8 @@ bool Mob::TrySpellProjectile(Mob* spell_target, uint16 spell_id, float speed) {
 		SetProjectileAttack(true);
 	}
 
+	m_projectile_spell = spell_id;
+
 	//This will use the correct graphic as defined in the player_1 field of spells_new table. Found in UF+ spell files.
 	if (RuleB(Spells, UseLiveSpellProjectileGFX)) {
 		ProjectileAnimation(spell_target, 0, false, speed, 0.0f, 0.0f, arc, spells[spell_id].player_1);
@@ -9741,6 +9743,8 @@ bool Mob::TrySpellProjectile(Mob* spell_target, uint16 spell_id, float speed) {
 		else
 			ProjectileAnimation(spell_target, 0, 1, speed, 0.0f, 0.0f, arc);
 	}
+
+	m_projectile_spell = 0;
 
 	if (spells[spell_id].casting_animation == 64)
 		anim = 44; //Corrects for animation error.
