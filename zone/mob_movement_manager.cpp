@@ -256,7 +256,7 @@ public:
 
 			if (RuleB(Map, FixZWhenPathing)) {
 				m_distance_moved_since_correction += distance_moved;
-				if (m_distance_moved_since_correction > (mob->IsEngaged() || mob->IsBot() ? 1 : 10)) {
+				if (m_distance_moved_since_correction > (mob->IsEngaged() || mob->IsBot() ? 1 : 3)) {
 					m_distance_moved_since_correction = 0.0;
 					Ground(mob);
 				}
@@ -274,20 +274,21 @@ public:
 protected:
 	// Puts the mob on the ground.  A step later its height came from the straight
 	// line between the two path points again, so on a hill it went back and forth
-	// between the two, and the client, sent the higher one, held the bot in the
-	// air: a spawn more than 0.5 up does not walk (eqgame.exe 0x4b41a6).  A bot's
+	// between the two, and the client, sent the higher one, held the mob in the
+	// air: a spawn more than 0.5 up does not walk (eqgame.exe 0x4b41a6).  The
 	// line now goes on from the ground it stands on.  More than a slope can do in
 	// a step is another floor -- the search starts ~8 above the feet, so a low
-	// ceiling, or a gap in a bridge: there the line is the better guess.
+	// ceiling, or a gap in a bridge: there the line is the better guess.  (An NPC
+	// still takes that height too, as it always did: it may be a grid point that
+	// is off, which this puts right.)
 	void Ground(Mob *mob)
 	{
 		const float before = mob->GetZ();
 		mob->FixZ();
-		if (!mob->IsBot()) {
-			return;
-		}
-		if (std::abs(mob->GetZ() - before) > Bot::kSameFloor) {
-			mob->SetPosition(mob->GetX(), mob->GetY(), before);
+		if (std::abs(mob->GetZ() - before) > Mob::kSameFloor) {
+			if (mob->IsBot()) {
+				mob->SetPosition(mob->GetX(), mob->GetY(), before);
+			}
 			return;
 		}
 		m_total_h_dist = DistanceNoZ(mob->GetPosition(), glm::vec4(m_move_to_x, m_move_to_y, 0.0f, 0.0f));

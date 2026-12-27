@@ -1104,7 +1104,7 @@ static inline float ToTrilogySpeed(int eqemu_speed)
 // plus a 60x magnitude error on any axis that happens to be going the other
 // way, and it is the most likely explanation for the "strafing as if the
 // destination is evolving" that killed both earlier attempts at non-zero
-// deltas (see the kVelocityWireScale note below).  Those experiments were
+// deltas (June 2026, see EncodeWalkDelta).  Those experiments were
 // not wrong to want the field; they were writing it in the wrong width.
 static inline uint32_t PackDeltaField(int32_t v, int bits)
 {
@@ -1143,39 +1143,10 @@ static inline void ReadDeltaBitfield(const Trilogy::structs::SpawnPositionUpdate
 	dx = UnpackDeltaField(bits >> 22, 10);
 }
 
-// Server-side velocity (EQ-units/sec) → 10-bit wire delta value.
-//
-// FORCED TO 0 (2026-06-27), a server-side choice made after empirical failures
-// at scale=10 and scale=1: the server sends delta = 0 for every entity it
-// synthesises a velocity for.  (The client does read the field: 0x4a3717
-// unpacks the 32-bit word at +11 of each update row into three sign-extended
-// velocity components and scales them by ds:0x5356b4.)
-//
-// Both empirical iterations (scale=10 and scale=1) reproduced the same
-// "strafing as if destination is evolving" symptom — varying-direction
-// delta each heartbeat made the client extrapolate erratically in
-// directions that didn't match the path.  Magnitude shrank between
-// iterations but the directional confusion persisted.
-//
-// AMENDED 2026-09-06.  The conclusion drawn from those two runs — that the
-// problem is "the *fact* of non-zero delta rather than its size", and that
-// receivers do not trust the field — was almost certainly wrong, and the
-// reason is in WriteDeltaBitfield above: it was writing 10-bit values into
-// the 11-bit slots the client actually reads, so every NEGATIVE delta_x or
-// delta_y arrived sign-flipped and ~60x too large.  A synthesised velocity
-// whose sign inverts on half the compass IS "strafing in directions that
-// didn't match the path".  The field width was the bug; the scale never got
-// a fair test.
-//
-// This scale stays 0 regardless, because the server-derived case is still
-// the weak one: for an NPC we are guessing a velocity from pathing state,
-// and any divergence between that guess and the rendered heading shows up
-// as drift.  The observed-PC case does not have that problem and is now
-// wired separately — TrilogyClient::HandleClientUpdate relays the velocity
-// the moving client reported for ITSELF, verbatim, which cannot disagree
-// with what that client is doing.  Revisit this constant only with the
-// width fix in hand and a specific NPC symptom to chase.
-static constexpr float    kVelocityWireScale = 0.0f;
+// Velocity of the spawns the server moves: EncodeWalkDelta.  Two tries in June
+// 2026 made NPCs strafe and were put down to the field itself; the cause was
+// WriteDeltaBitfield, which then wrote 10-bit values into the 11-bit slots the
+// client reads, so every negative delta arrived sign-flipped and ~60x too large.
 static constexpr uint64_t kDeltaDebugMs      = 1000;   // 1 sec per log line
 
 // IMPORTANT: SpawnPositionUpdate_Struct::delta_heading is NOT an
@@ -1512,7 +1483,19 @@ int16_t TrilogyZoneServer::GroundedWireZ(Mob* m, int16_t x, int16_t y)
 	// ground there is not the ground under the bot itself: with the bot's own
 	// height it could stand more than 0.5 in the air, and a spawn in the air
 	// does not walk (0x4b41a6, 0x4e12be) until it has fallen.
-	return ToWireCoord((m->IsBot() ? m->CastToBot()->GroundedZ(x, y) : m->GetZ()) * 10.0f);
+	// An NPC only while it walks: standing, it may be on something that is not in
+	// the map file.
+	const bool grounded = m->IsBot() || (m->IsNPC() && m->IsMoving() && !m->turning);
+	return ToWireCoord((grounded ? m->GroundedZ(x, y) : m->GetZ()) * 10.0f);
+}
+
+void TrilogyZoneServer::EncodeWalkDelta(void* spawn_position_update, Mob* m)
+{
+	auto* upd = static_cast<Trilogy::structs::SpawnPositionUpdate_Struct*>(spawn_position_update);
+	if (upd->anim_type == 0 || m->GetIsBoat() || m->IsControllableBoat()) return;
+	int32_t dx = 0, dy = 0;
+	TrilogyMotion::WalkDelta(upd->heading, upd->anim_type, IsNpcWireType(m), dx, dy);
+	WriteDeltaBitfield(upd, dx, dy, 0);
 }
 
 // ============================================================
@@ -1583,9 +1566,7 @@ void TrilogyZoneServer::SendBotMoves(const std::string& addr, int port, Session&
 		upd->x_pos     = row.x;
 		upd->y_pos     = row.y;
 		upd->z_pos     = GroundedWireZ(bot, row.x, row.y);
-		int32_t vx = 0, vy = 0;
-		TrilogyMotion::WalkDelta(row.heading, row.anim, vx, vy);
-		WriteDeltaBitfield(upd, vx, vy, 0);
+		EncodeWalkDelta(upd, bot);
 
 		RecordRow(s, upd, now_ms);
 		if (++n == kRowsPerPkt) flush();
@@ -3972,7 +3953,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					const bool tgt_npc_wire = IsNpcWireType(tgt_mob);
 					float shown_x, shown_y;
 					PredictClientPosition(lbt.x_pos, lbt.y_pos, lbt.heading,
-					                      tgt_npc_wire || (tgt_mob && tgt_mob->IsBot()) ? lbt.anim_type : static_cast<int8_t>(0),
+					                      tgt_mob && (tgt_mob->IsNPC() || tgt_mob->IsBot()) ? lbt.anim_type : static_cast<int8_t>(0),
 					                      tgt_npc_wire, lbt.sent_ms, now_ms_tgt,
 					                      shown_x, shown_y);
 					client_last_x = static_cast<int>(std::lround(shown_x));
@@ -4010,12 +3991,13 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					upd.heading  = ToWireHeading(tgt_mob->GetHeading());
 					upd.y_pos    = ToWireCoord(tgt_mob->GetY());
 					upd.x_pos    = ToWireCoord(tgt_mob->GetX());
-					upd.z_pos    = ToWireCoord(tgt_mob->GetZ() * 10.0f);
+					upd.z_pos    = GroundedWireZ(tgt_mob, upd.x_pos, upd.y_pos);
 					if (tgt_mob->IsMoving()) {
 						const int eqemu_speed = tgt_mob->IsEngaged()
 						                            ? tgt_mob->GetRunspeed()
 						                            : tgt_mob->GetWalkspeed();
 						upd.anim_type = EncodeTrilogyAnim(tgt_mob, eqemu_speed);
+						EncodeWalkDelta(&upd, tgt_mob);
 					}
 
 					uint8_t buf[4 + sizeof(upd)];
@@ -4026,12 +4008,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					        buf, static_cast<uint32_t>(sizeof(buf)),
 					        /*ack_req=*/false);
 
-					lb_it_tgt->second.x_pos     = upd.x_pos;
-					lb_it_tgt->second.y_pos     = upd.y_pos;
-					lb_it_tgt->second.z_pos     = upd.z_pos;
-					lb_it_tgt->second.heading   = upd.heading;
-					lb_it_tgt->second.anim_type = upd.anim_type;
-					lb_it_tgt->second.sent_ms   = now_ms_tgt;
+					RecordRow(s, &upd, now_ms_tgt);
 
 					LogInfo("[Trilogy jit-refresh] sid={} name='{}' "
 					        "gap={} client_last=({},{}) → server=({:.1f},{:.1f})",
@@ -8012,12 +7989,7 @@ void TrilogyZoneServer::HandleClientUpdate(const std::string& addr, int port, Se
 	}
 
 	// Diagnostic: decode the v29c CLIENT's outgoing delta_x/y/z bitfield —
-	// this is our calibration anchor for kVelocityWireScale.  The v29c
-	// client computes these deltas from its own local player motion, so
-	// the values it sends while the player is running represent "what the
-	// client itself considers a sensible delta for that velocity."  Match
-	// our outbound encoding to this scale and NPC trajectory extrapolation
-	// will look right to the client.  Rate-limited per session.
+	// what the client itself takes for its speed.  Rate-limited per session.
 	{
 		uint64_t now_dbg = static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -16198,23 +16170,9 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	if (s.nearby_turning && throttle_ms > kTurningThrottleMs)
 		throttle_ms = kTurningThrottleMs;
 
-	// Moving-mob smoothing throttle: with kVelocityWireScale=0 (the
-	// v29c client receives no inter-entity delta_x/y/z and so
-	// cannot extrapolate motion between heartbeats), the rendered position
-	// of a moving NPC stays frozen between updates while the server-side
-	// position drifts forward.  At the default 250 ms throttle and ~12
-	// units/sec server motion that yields a ~3-unit position snap per
-	// heartbeat — visibly jagged on diagonal pathing.  Drop the throttle
-	// to kMovingThrottleMs when any in-range NPC/Bot is moving so each snap
-	// is ~0.6 units, below the visible-jaggedness threshold.  Bypass auto-
-	// clears once the scan finds no moving mobs (mob completes a path
-	// segment / arrives at waypoint), returning to the 250 ms idle rate.
-	//
-	// Bandwidth cost: ~20 Hz on the in-range moving subset only.  With
-	// typically 5-10 movers visible at ~26 B/mob/update, that's ~2.5-5 KB/s
-	// per player — well inside the headroom proven by the long-session BW
-	// logs (steady-state <1 kbps idle).  Symmetric in spirit and code to
-	// the turning bypass above.
+	// Moving-mob throttle.  Dates from when NPC rows carried no velocity and had
+	// to come 20 times a second; the client now walks an NPC on by itself, and
+	// the dead-reckoning gate below decides which rows it needs.
 	static constexpr uint32_t kMovingThrottleMs  = 2000;
 	static constexpr uint64_t kMovingScanCacheMs = 100;
 	if (s.trilogy_client && now_ms - s.last_moving_scan_ms >= kMovingScanCacheMs) {
@@ -16494,12 +16452,10 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		upd->heading  = ToWireHeading(npc->GetHeading());
 		upd->y_pos    = ToWireCoord(ny);
 		upd->x_pos    = ToWireCoord(nx);
-		upd->z_pos    = ToWireCoord(npc->GetZ() * 10.0f);
+		upd->z_pos    = GroundedWireZ(npc, upd->x_pos, upd->y_pos);
 		// delta_heading stays 0 — see ComputeTrilogyDeltaHeading comment for
 		// the v29c spin-stun semantics (it's NOT a smoothing hint).
 
-		// delta_x/delta_y stay 0 (server-side choice for NPCs); position snaps to
-		// server coords each tick without client-side dead-reckoning.
 		// anim_type>0 only when moving — stationary mobs send anim_type=0 which
 		// plays the idle/stand animation.  The periodic A120 refresh above keeps
 		// the staleness timer from firing even with anim_type=0.
@@ -16524,7 +16480,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 			                          static_cast<uint16_t>(npc->GetID()), now_ms,
 			                          /*max_age_ms=*/6000)
 			                    : static_cast<int8_t>(0);
-			// Speed selection for both anim byte and wire velocity delta.
+			// Speed selection for the anim byte (the velocity follows from it).
 			// Priority: fleeing/feared → GetFearSpeed() (HP-ratio scaled at
 			// mob.cpp:929-938: 1/3 walk at <5% HP, 1/2 walk at <15%,
 			// walk+1 at <25%, 82% at <50%, full fearspeed >=50%).  Engaged
@@ -16551,7 +16507,6 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				return n->GetWalkspeed();
 			};
 
-			int eqemu_speed_for_delta = 0;
 			if (npc->IsControllableBoat()) {
 				// A race-141 rowboat has no self-propulsion.  It moves only
 				// while a player is at the tiller, and that client is
@@ -16568,10 +16523,6 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				upd->anim_type = 0;
 			} else if (cached != 0) {
 				upd->anim_type = cached;
-				// Cached anim byte is wire-encoded and not directly reversible;
-				// re-derive server-side speed for the delta so wire velocity
-				// matches actual server motion (see pick_speed comment above).
-				eqemu_speed_for_delta = pick_speed(npc);
 			} else if (npc->turning) {
 				// RotateToCommand sets SetMoving(true) + turning=true and sends
 				// MovementManager OP_ClientUpdate with animation=0 (rotation in
@@ -16582,56 +16533,25 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				// place — the user-visible "rotation polluted by start walking
 				// animation" symptom.
 				upd->anim_type = 0;
-				// turning-in-place → no position translation, so delta stays 0.
 			} else {
-				const int eqemu_speed = pick_speed(npc);
-				upd->anim_type        = EncodeTrilogyAnim(npc, eqemu_speed);
-				eqemu_speed_for_delta = eqemu_speed;
+				upd->anim_type = EncodeTrilogyAnim(npc, pick_speed(npc));
 			}
 
-			// Velocity delta (option 3): give the v29c client a wire vector
-			// to extrapolate position along between heartbeat snaps.  Without
-			// this, the client only had heading + anim_type for between-update
-			// motion, and anim_type-driven extrapolation undershoots EQEmu's
-			// faster server speed → trajectory snap-forward each heartbeat.
-			//
-			// Derivation:
-			//   eq_per_sec  = current_speed × 0.58   (mob_movement_manager.cpp:208)
-			//   heading_rad = (GetHeading() / 512) × 2π   (EQEmu 0=N, 128=E, 256=S, 384=W)
-			//   v_x         = sin(heading_rad) × eq_per_sec
-			//   v_y         = cos(heading_rad) × eq_per_sec
-			//   wire_dx     = v_x × kVelocityWireScale  (clamped to ±511)
-			//
-			// Calibration: compare the inbound delta log (what the v29c
-			// player CLIENT sends for its own running motion) against the
-			// outbound delta log (what we send for the closest moving NPC
-			// here).  Adjust kVelocityWireScale until they line up in
-			// magnitude for matched speeds.
-			if (eqemu_speed_for_delta > 0) {
-				const float heading_rad = (npc->GetHeading() / 512.0f)
-				                          * 2.0f * 3.14159265f;
-				const float eq_per_sec  = eqemu_speed_for_delta * 0.58f;
-				const float vx          = std::sin(heading_rad) * eq_per_sec;
-				const float vy          = std::cos(heading_rad) * eq_per_sec;
-				const int32_t dx_wire   = static_cast<int32_t>(vx * kVelocityWireScale);
-				const int32_t dy_wire   = static_cast<int32_t>(vy * kVelocityWireScale);
-				WriteDeltaBitfield(upd, dx_wire, dy_wire, /*dz_wire=*/0);
+			// The velocity the client itself gives a spawn at this byte: without
+			// it, every row stopped the NPC and it had to get going again.
+			EncodeWalkDelta(upd, npc);
 
-				// Diagnostic: log the closest moving NPC at most once per
-				// kDeltaDebugMs so we can read the values without flooding.
-				if (now_ms - s.last_delta_dbg_out_ms >= kDeltaDebugMs &&
-				    dist_sq < 400.0f * 400.0f) {
-					s.last_delta_dbg_out_ms = now_ms;
-					LogInfo("[Trilogy/delta OUT] npc=[{}] speed_int={} eq/s={:.1f} "
-					        "heading={} anim={} dx={} dy={} scale={}",
-					        npc->GetCleanName(),
-					        eqemu_speed_for_delta,
-					        eq_per_sec,
-					        static_cast<int>(static_cast<uint8_t>(upd->heading)),
-					        static_cast<int>(upd->anim_type),
-					        dx_wire, dy_wire,
-					        kVelocityWireScale);
-				}
+			// One line per second for the closest moving NPC.
+			if (upd->anim_type != 0 && dist_sq < 400.0f * 400.0f &&
+			    now_ms - s.last_delta_dbg_out_ms >= kDeltaDebugMs) {
+				s.last_delta_dbg_out_ms = now_ms;
+				int32_t vx, vy, vz;
+				ReadDeltaBitfield(upd, vx, vy, vz);
+				LogInfo("[Trilogy/delta OUT] npc=[{}] heading={} anim={} dx={} dy={} z={:.1f} wire_z={:.1f}",
+				        npc->GetCleanName(),
+				        static_cast<int>(static_cast<uint8_t>(upd->heading)),
+				        static_cast<int>(static_cast<uint8_t>(upd->anim_type)),
+				        vx, vy, npc->GetZ(), upd->z_pos / 10.0f);
 			}
 		}
 
@@ -16645,13 +16565,11 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		// client side.  A row still goes out when the heading, the speed, the
 		// deltas or the height changed, when the predicted position is more
 		// than kDeadReckonTolXY off, or at the 5 s staleness refresh.
-		// Type-0 spawns (Playerbots) keep the old behaviour: their byte uses
-		// the legacy table and the prediction would not hold for them.
 		static constexpr float kDeadReckonTolXY = 2.0f;
 		// Wire z is ×10.  The client grounds NPCs itself (actor +0x88 = 1 by
 		// default, 0x4bcde8), so only a real height change needs a row.
 		static constexpr int   kDeadReckonTolZ  = 50;
-		if (!is_playerbot && npc->IsMoving() && !npc->turning && upd->anim_type != 0) {
+		if (npc->IsMoving() && !npc->turning && upd->anim_type != 0) {
 			const auto lb = s.last_broadcast.find(static_cast<uint16_t>(upd->spawn_id));
 			if (lb != s.last_broadcast.end()) {
 				const auto& last = lb->second;
@@ -16665,7 +16583,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				    std::abs(static_cast<int>(last.z_pos) - static_cast<int>(upd->z_pos)) <= kDeadReckonTolZ) {
 					float px, py;
 					PredictClientPosition(last.x_pos, last.y_pos, last.heading,
-					                      last.anim_type, /*npc_wire_type=*/true,
+					                      last.anim_type, /*npc_wire_type=*/!is_playerbot,
 					                      last.sent_ms, now_ms, px, py);
 					const float ex = px - nx;
 					const float ey = py - ny;
@@ -16787,12 +16705,10 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		// carrying an upward delta_z (13-18 raw, ~1 unit/tick).  With the
 		// delta dropped the observer had a bare Z step and nothing to
 		// interpolate, so the model arrived in the air already at the top of
-		// the arc.  See the kVelocityWireScale note.
+		// the arc.
 		//
-		// NPCs are untouched: this is the client's own measurement of its own
-		// motion, which cannot diverge in direction from what that client is
-		// doing.  A server-derived NPC velocity can, and that is the failure
-		// the earlier experiments hit.
+		// This is the client's own measurement of its own motion; an NPC gets the
+		// velocity its anim byte stands for (EncodeWalkDelta).
 		if (c->IsTrilogyClient()) {
 			int32_t sdx = 0, sdy = 0, sdz = 0;
 			static_cast<TrilogyClient*>(c)->GetSelfReportedDelta(now_ms, sdx, sdy, sdz);
@@ -17009,11 +16925,11 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 			// Gap to where the client is DRAWING the mob, not to the last row:
 			// a moving NPC is dead-reckoned between rows (and the heartbeat now
 			// deliberately sends few of them), so the last row alone would read
-			// as a desync on every straight walk.  Type-1 NPCs only — that is
-			// the spawn type the prediction was derived for.
+			// as a desync on every straight walk.  Not players: they report
+			// themselves.
 			float shown_x, shown_y;
 			PredictClientPosition(last.x_pos, last.y_pos, last.heading,
-			                      IsNpcWireType(m) || m->IsBot() ? last.anim_type : static_cast<int8_t>(0),
+			                      m->IsNPC() || m->IsBot() ? last.anim_type : static_cast<int8_t>(0),
 			                      IsNpcWireType(m), last.sent_ms, now_ms,
 			                      shown_x, shown_y);
 			int gap_x = cur_wire_x - static_cast<int>(std::lround(shown_x));
@@ -17042,12 +16958,13 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				upd.heading   = ToWireHeading(m->GetHeading());
 				upd.y_pos     = ToWireCoord(m->GetY());
 				upd.x_pos     = ToWireCoord(m->GetX());
-				upd.z_pos     = ToWireCoord(m->GetZ() * 10.0f);
+				upd.z_pos     = GroundedWireZ(m, upd.x_pos, upd.y_pos);
 				if (m->IsMoving()) {
 					const int eqemu_speed = m->IsEngaged()
 					                            ? m->GetRunspeed()
 					                            : m->GetWalkspeed();
 					upd.anim_type = EncodeTrilogyAnim(m, eqemu_speed);
+					EncodeWalkDelta(&upd, m);
 				}
 
 				uint8_t buf[4 + sizeof(upd)];
@@ -17058,12 +16975,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				        buf, static_cast<uint32_t>(sizeof(buf)),
 				        /*ack_req=*/false);
 
-				last.x_pos     = upd.x_pos;
-				last.y_pos     = upd.y_pos;
-				last.z_pos     = upd.z_pos;
-				last.heading   = upd.heading;
-				last.anim_type = upd.anim_type;
-				last.sent_ms   = now_ms;
+				RecordRow(s, &upd, now_ms);
 
 				LogInfo("[Trilogy drift-refresh] sid={} name='{}' "
 				        "server=({:.1f},{:.1f},{:.1f}) drift={} dist_to_player={:.1f}",

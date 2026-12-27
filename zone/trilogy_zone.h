@@ -239,8 +239,12 @@ public:
 	// the client actually last received.
 	void NoteMobUpdateSent(uint64_t session_key, const void* spawn_position_update);
 
-	// Wire z for a row that puts this mob at whole-unit x/y (bots: on the ground there).
+	// Wire z for a row that puts this mob at whole-unit x/y (bots, walking NPCs: on the ground there).
 	static int16_t GroundedWireZ(class Mob* m, int16_t x, int16_t y);
+
+	// Gives a row (heading and anim byte set) the velocity the client walks that
+	// spawn at.  Not boats: a hull at the tiller is moved by its pilot's client.
+	static void    EncodeWalkDelta(void* spawn_position_update, class Mob* m);
 
 private:
 	enum ZoneState : uint8_t {
@@ -339,9 +343,7 @@ private:
 		// throttle to kMovingThrottleMs so a walking/running mob gets ~20
 		// position updates/sec instead of 1-4, shrinking per-snap drift
 		// from ~3 units to ~0.6 units (below visible threshold).  Required
-		// because kVelocityWireScale=0 (a server-side setting) means the v29c
-		// client cannot extrapolate inter-heartbeat motion; without this,
-		// any diagonal pathing visibly micro-teleports.
+		// when NPC rows still came without a velocity.
 		uint64_t    last_moving_scan_ms  = 0;
 		bool        nearby_moving        = false;
 
@@ -357,8 +359,7 @@ private:
 
 		// Rate-limit timestamps for the velocity-delta calibration logs.
 		// Fired at 1 Hz per session — one line for incoming player F320
-		// (reference scale) and one for outbound NPC A120 (current setting).
-		// Compare the two and tune kVelocityWireScale in trilogy_zone.cpp.
+		// and one for outbound NPC A120.
 		uint64_t    last_delta_dbg_in_ms  = 0;
 		uint64_t    last_delta_dbg_out_ms = 0;
 

@@ -1267,6 +1267,10 @@ public:
 	float               GetDefaultRaceSize(int race_id = -1, int gender_id = -1) const;
 	void 				FixZ(int32 z_find_offset = 5, bool fix_client_z = false);
 	float				GetFixedZ(const glm::vec3 &destination, int32 z_find_offset = 5);
+	// Its height with its feet on the ground at a whole-unit x/y, where a v29c
+	// client puts it (TrilogyZoneServer::GroundedWireZ).
+	float				GroundedZ(int16 x, int16 y);
+	static constexpr float kSameFloor = 3.0f; // ground further than this from it is another floor
 	virtual int			GetStuckBehavior() const { return 0; }
 
 	void				NPCSpecialAttacks(const char* parse, int permtag, bool reset = true, bool remove = false);
@@ -1790,6 +1794,10 @@ protected:
 	bool degenerating_effects; // true if we have a buff that needs to be recalced every tick
 	bool spawned_in_water;
 	bool is_boat;
+	int16 m_grounded_x    = 0;       // GroundedZ cache: asked for this spot...
+	int16 m_grounded_y    = 0;
+	float m_grounded_from = -1.0e6f; // ...from this height...
+	float m_grounded_z    = 0.0f;    // ...the answer
 
 	CombatRecord m_combat_record{};
 

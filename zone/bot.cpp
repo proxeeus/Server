@@ -34,7 +34,6 @@
 #include "../common/skill_caps.h"
 #include "../../common/repositories/bot_data_repository.h"
 #include "../common/features.h"
-#include "map.h"
 #include "trilogy_motion.h"
 
 #include <algorithm>
@@ -2989,21 +2988,6 @@ bool Bot::TryMoveToCast(Client* leash_owner, float leash_distance)
 	}
 
 	return true;
-}
-
-float Bot::GroundedZ(int16 x, int16 y)
-{
-	// Asked for every row of a turning or standing bot too: remember the answer.
-	if (x != m_grounded_x || y != m_grounded_y || std::abs(GetZ() - m_grounded_from) > 0.5f) {
-		const float ground = GetFixedZ(glm::vec3(x, y, GetZ()));
-
-		m_grounded_x    = x;
-		m_grounded_y    = y;
-		m_grounded_from = GetZ();
-		// Another floor, or none found: keep its own height.
-		m_grounded_z    = ground > BEST_Z_INVALID && std::abs(ground - GetZ()) <= kSameFloor ? ground : GetZ();
-	}
-	return m_grounded_z;
 }
 
 bool Bot::TryNonCombatMovementChecks(Client* bot_owner, const Mob* follow_mob, glm::vec3& Goal) {// Non-engaged movement checks
