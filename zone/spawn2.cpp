@@ -1027,11 +1027,24 @@ bool SpawnConditionManager::LoadSpawnConditions(const std::string& zone_short_na
 		catch_up.push_back({ &e, !e.strict || is_strict });
 	}
 
+	std::map<uint16, int16> saved_values;
+	for (const auto& c : spawn_conditions) {
+		saved_values[c.first] = c.second.value;
+	}
+
 	//all events together, in time order: one by one, an older event could undo a newer one
 	SpawnEventCatchUp::Run(catch_up, tod, [this](SpawnEvent& e) {
 		LogSpawns("Catch up triggering on event [{}]", e.id);
 		ExecEvent(e, false);
 	});
+
+	//the trigger times below move on, so the next boot won't run these events again:
+	//without the new values in the DB, it would start from the old ones
+	for (const auto& c : spawn_conditions) {
+		if (c.second.value != saved_values[c.first]) {
+			UpdateSpawnCondition(zone_short_name, instance_id, c.first, c.second.value);
+		}
+	}
 
 	//only write out the events that actually ran
 	for (auto& e : catch_up) {
