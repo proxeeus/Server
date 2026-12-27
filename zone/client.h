@@ -502,6 +502,8 @@ public:
 	int32 LevelRegen();
 	void SetGM(bool toggle);
 	void SetPVP(bool toggle, bool message = true);
+	// A quest offers PvP.  Overridden where the client can ask the player first.
+	virtual void AskPVP() { SetPVP(true); }
 
 	inline bool GetPVP(bool inc_temp = true) const { return m_pp.pvp != 0 || (inc_temp && temp_pvp); }
 	inline bool GetGM() const { return m_pp.gm != 0; }

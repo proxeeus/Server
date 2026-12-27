@@ -484,7 +484,7 @@ public:
 	// to the stock Client::Handle_OP_EnvDamage so Trilogy gets the same GM /
 	// invulnerability / fall-into-water / EnvironmentDamageMulipliter /
 	// EVENT_ENVIRONMENTAL_DAMAGE / Death() behaviour as every other client.
-	void HandleEnvDamage(uint8_t dmgtype, int32_t damage);
+	void HandleEnvDamage(uint8_t dmgtype, int32_t damage, int16_t detail);
 
 	// ---- Bot ^invgive cursor materialization ----
 	// Bridge methods that delegate to TrilogyZoneServer.  See trilogy_zone.h
@@ -732,6 +732,10 @@ private:
 
 	// The discipline the client was last told about; it starts each zone at 0.
 	uint32_t m_sent_discipline = 0;
+
+	uint8_t  m_env_death    = 0;  // see EnvDeathType
+	uint64_t m_pvp_asked_ms = 0;  // when AskPVP opened the question, 0 = not open
+	int      m_sent_sky     = -1; // last sky type sent by OP_NewZone
 
 	// Weather: 0 clear, 1 rain, 2 snow.
 	uint8_t m_weather_want  = 0;

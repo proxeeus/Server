@@ -35,7 +35,11 @@ void command_kill(Client *c, const Seperator *sep)
 			);
 		}
 
-		t->Kill();
+		if (t->IsClient() && t->CastToClient()->IsTrilogyClient()) {
+			t->CastToClient()->GMKill(); // struck down by the gods, then dead
+		} else {
+			t->Kill();
+		}
 	}
 }
 

@@ -196,7 +196,8 @@ static constexpr uint16_t ZN_OP_Death          = 0x4a20; // client -> zone: Deat
 // never treat it as damage — it carries the same type and amount, so applying
 // both would charge the player twice.
 static constexpr uint16_t ZN_OP_EnvDamage      = 0x5820; // client -> zone: Action_Struct (28 bytes)
-static constexpr uint16_t ZN_OP_EnvDamage2     = 0x1e20; // client -> zone: 36 bytes, rebroadcast only
+static constexpr uint16_t ZN_OP_EnvDamage2     = 0x1e20; // client -> zone: 36 bytes, a copy of 0x5820
+static constexpr uint16_t ZN_OP_AskPVP         = 0xcf21; // zone -> client: PvP "ARE YOU SURE"; back on Yes, both empty
 static constexpr uint16_t ZN_OP_AutoAttack     = 0x5121; // client -> zone: 4 bytes, [0]=0 off / 1 on
 static constexpr uint16_t ZN_OP_AutoAttack2    = 0x6021; // client -> zone: same as above (dual-wield follow-up)
 static constexpr uint16_t ZN_OP_ClientTarget   = 0x6221; // client -> zone: ClientTarget_Struct (4 bytes)
@@ -3645,6 +3646,14 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 						s.trilogy_client->SetTarget(mob);
 						command_dispatch(s.trilogy_client, "#kill", false);
 						s.trilogy_client->SetTarget(old_target);
+					} else if (s.trilogy_client->GetGM()) {
+						// Not here: Handle_OP_GMKill asks the other zones.
+						EQApplicationPacket pkt(OP_GMKill, sizeof(::GMKill_Struct));
+						auto* gmk = reinterpret_cast<::GMKill_Struct*>(pkt.pBuffer);
+						strn0cpy(gmk->name, target, sizeof(gmk->name));
+						strn0cpy(gmk->gmname, s.trilogy_client->GetName(), sizeof(gmk->gmname));
+						s.trilogy_client->Handle_OP_GMKill(&pkt);
+						s.trilogy_client->Message(Chat::White, "'%s' is not in this zone, trying the others.", target);
 					} else {
 						s.trilogy_client->Message(Chat::Red, "Target '%s' not found in zone.", target);
 					}
@@ -4714,11 +4723,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				Mob* killer = nullptr;
 				if (td->killer_id != 0)
 					killer = entity_list.GetMob(static_cast<uint16_t>(td->killer_id));
-				s.trilogy_client->Death(killer,
-				                        static_cast<int64>(td->damage),
-				                        UINT16_MAX,
-				                        EQ::skills::SkillHandtoHand,
-				                        KilledByTypes::Killed_NPC);
+				s.trilogy_client->DieFromClient(killer, td->damage,
+				                                static_cast<uint8_t>(td->attack_skill));
 			}
 		}
 		else if (opcode == ZN_OP_EnvDamage && s.trilogy_client) {
@@ -4753,41 +4759,17 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					        damage, dmgtype, s.char_id);
 				}
 				else {
-					s.trilogy_client->HandleEnvDamage(dmgtype, damage);
+					s.trilogy_client->HandleEnvDamage(dmgtype, damage, ta->spell);
 				}
 			}
 		}
-		else if (opcode == ZN_OP_EnvDamage2 && s.trilogy_client) {
-			// The 36-byte sibling the client emits in the same call as 0x5820
-			// (eqgame.exe 0x4247f0 sends 0x1e20 first, then 0x5820).
-			// We relay it verbatim so bystanders see the hit (server-side
-			// choice) and never read a damage value out of it:
-			// it repeats the type and amount from 0x5820, so
-			// treating both as damage would charge the player twice.
-			//
-			// Relayed per-session rather than through entity_list because this is
-			// a raw v29c wire format with no modern opcode behind it — only other
-			// Trilogy clients can parse it.  We skip the sender:
-			// it generated the packet and renders its own hit locally, and the
-			// acknowledgement it actually waits for is the HP update that
-			// Handle_OP_EnvDamage already sent.
-			//
-			// The spawn id is overwritten with the sender's own rather than
-			// trusted, so a modified client cannot paint damage onto someone else.
-			if (plen >= 4) {
-				std::vector<uint8_t> relay(payload, payload + plen);
-				const uint32_t my_id = s.trilogy_client->GetID();
-				memcpy(relay.data(), &my_id, sizeof(my_id));
-
-				const uint64_t my_key = SessionKey(addr, port);
-				for (const auto& kv : m_sessions) {
-					if (kv.first == my_key || kv.second.state != CONNECTED) {
-						continue;
-					}
-					SendToSession(kv.first, ZN_OP_EnvDamage2,
-					              relay.data(), static_cast<uint32_t>(relay.size()));
-				}
-			}
+		else if (opcode == ZN_OP_EnvDamage2) {
+			// The 36-byte sibling the client sends just before 0x5820 (0x4247f0),
+			// with the same type and amount.  No client reads this opcode, so there
+			// is nothing to relay: HandleEnvDamage shows the hit to others.
+		}
+		else if (opcode == ZN_OP_AskPVP && s.trilogy_client) {
+			s.trilogy_client->HandlePVPAnswer();
 		}
 		else if (opcode == 0x2e20) {
 			// ── DIAGNOSTIC (CLIENTBANK): decode the client's OWN uploaded PlayerProfile ──
@@ -7831,6 +7813,7 @@ void TrilogyZoneServer::SendNewZone(const std::string& addr, int port, Session& 
 		nz.fog_maxclip[3] = Strings::ToFloat(row[20]);
 
 		nz.sky       = static_cast<int8_t>(Strings::ToInt(row[21]));
+		if (zone) nz.sky = static_cast<int8_t>(zone->newzone_data.sky); // as it is now, #set zone sky included
 		nz.safe_x    = Strings::ToFloat(row[22]);
 		nz.safe_y    = Strings::ToFloat(row[23]);
 		nz.safe_z    = Strings::ToFloat(row[24]);

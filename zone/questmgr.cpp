@@ -1679,7 +1679,11 @@ void QuestManager::pvp(const char *mode) {
 		return;
 	}
 
-	initiator->SetPVP(Strings::ToBool(mode));
+	if (Strings::ToBool(mode)) {
+		initiator->AskPVP();
+	} else {
+		initiator->SetPVP(false);
+	}
 }
 
 void QuestManager::movepc(int zone_id, float x, float y, float z, float heading) {
