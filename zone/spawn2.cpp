@@ -22,6 +22,7 @@
 #include "client.h"
 #include "entity.h"
 #include "spawn2.h"
+#include "spawn_event_catch_up.h"
 #include "spawngroup.h"
 #include "worldserver.h"
 #include "zone.h"
@@ -979,6 +980,8 @@ bool SpawnConditionManager::LoadSpawnConditions(const std::string& zone_short_na
 	TimeOfDay_Struct tod{};
 	zone->zone_time.GetCurrentEQTimeOfDay(&tod);
 
+	std::vector<SpawnEventCatchUp::Entry<SpawnEvent>> catch_up;
+
 	for (auto& e : spawn_events) {
 		bool is_strict = false;
 
@@ -1021,23 +1024,32 @@ bool SpawnConditionManager::LoadSpawnConditions(const std::string& zone_short_na
 			continue;
 		}
 
-		bool ran = false;
-		while (EQTime::IsTimeBefore(&tod, &e.next)) {
-			LogSpawns("Catch up triggering on event [{}]", e.id);
-			//this event has been triggered.
-			//execute the event
-			if (!e.strict || is_strict) {
-				ExecEvent(e, false);
-			}
+		catch_up.push_back({ &e, !e.strict || is_strict });
+	}
 
-			//add the period of the event to the trigger time
-			EQTime::AddMinutes(e.period, &e.next);
-			ran = true;
+	std::map<uint16, int16> saved_values;
+	for (const auto& c : spawn_conditions) {
+		saved_values[c.first] = c.second.value;
+	}
+
+	//all events together, in time order: one by one, an older event could undo a newer one
+	SpawnEventCatchUp::Run(catch_up, tod, [this](SpawnEvent& e) {
+		LogSpawns("Catch up triggering on event [{}]", e.id);
+		ExecEvent(e, false);
+	});
+
+	//the trigger times below move on, so the next boot won't run these events again:
+	//without the new values in the DB, it would start from the old ones
+	for (const auto& c : spawn_conditions) {
+		if (c.second.value != saved_values[c.first]) {
+			UpdateSpawnCondition(zone_short_name, instance_id, c.first, c.second.value);
 		}
+	}
 
-		//only write it out if the event actually ran
-		if (ran) {
-			UpdateSpawnEvent(e);
+	//only write out the events that actually ran
+	for (auto& e : catch_up) {
+		if (e.ran) {
+			UpdateSpawnEvent(*e.event);
 		}
 	}
 
