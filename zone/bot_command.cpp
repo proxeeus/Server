@@ -1156,8 +1156,8 @@ int bot_command_init(void)
 		bot_command_add("food", "Orders a bot to summon food", 0, bot_command_summon_food) ||
 		bot_command_add("ultravision", "Orders a bot to cast an ultravision spell", 0, bot_command_ultravision) ||
 		bot_command_add("memblur", "Orders an Enchanter bot to cast Memory Blur on your target.", 0, bot_command_memblur) ||
-		bot_command_add("guildinvite", "Invites a Bot to your guild (purely cosmetic).", 0, bot_command_guildinvite) ||
-		bot_command_add("guildremove", "Kicks a Bot from your guild (purely cosmetic).", 0, bot_command_guildremove) ||
+		bot_command_add("guildinvite", "Takes your targeted bot into your guild; ^guildinvite all takes every bot you own", 0, bot_command_guildinvite) ||
+		bot_command_add("guildremove", "Removes your targeted bot from its guild; ^guildremove all removes every bot you own", 0, bot_command_guildremove) ||
 		bot_command_add("createraid", "Creates a raid with the specified name and invites all bots in your bot army.", 0, bot_command_create_raid) ||
 		bot_command_add("disbandraid", "Leaves your bot raid and ends it (v29c has no raid window), then camps your bots. ^disbandraid keep leaves them up.", AccountStatus::Player, bot_command_disband_raid) ||
 		bot_command_add("raidgroup", "Moves you into raid group 1-12 (v29c has no raid window); a bot swaps out if it is full. Group spells and songs only reach your own group.", AccountStatus::Player, bot_command_raid_group) ||

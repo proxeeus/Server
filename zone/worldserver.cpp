@@ -4474,6 +4474,29 @@ bool WorldServer::SendChannelMessage(Client* from, const char* to, uint8 chan_nu
 	return ret;
 }
 
+bool WorldServer::SendGuildMessageFromName(const char* from, uint32 guild_id, uint8 language, const std::string& message)
+{
+	if (!Connected()) {
+		return false;
+	}
+
+	auto pack = new ServerPacket(ServerOP_ChannelMessage, sizeof(ServerChannelMessage_Struct) + message.size() + 1);
+	auto scm  = (ServerChannelMessage_Struct*) pack->pBuffer;
+
+	strn0cpy(scm->from, from, sizeof(scm->from));
+	scm->fromadmin  = AccountStatus::Player;
+	scm->noreply    = true;
+	scm->chan_num   = ChatChannel_Guild;
+	scm->guilddbid  = guild_id;
+	scm->language   = language;
+	scm->lang_skill = Language::MaxValue;
+	memcpy(scm->message, message.c_str(), message.size() + 1);
+
+	const bool sent = SendPacket(pack);
+	safe_delete(pack);
+	return sent;
+}
+
 bool WorldServer::SendEmoteMessage(const char* to, uint32 to_guilddbid, uint32 type, const char* message, ...) {
 	va_list argptr;
 	char buffer[4096] = { 0 };

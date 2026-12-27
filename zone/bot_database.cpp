@@ -2651,6 +2651,17 @@ int BotDatabase::LoadBotGuild(uint32 bot_id)
 	return guild_id;
 }
 
+bool BotDatabase::SaveBotGuild(uint32 bot_id, uint32 guild_id)
+{
+	if (!bot_id || !guild_id) {
+		return false;
+	}
+
+	return database.QueryDatabase(
+		fmt::format("REPLACE INTO `bot_guilds` (`bot_id`, `guild_id`) VALUES ({}, {})", bot_id, guild_id)
+	).Success();
+}
+
 bool BotDatabase::DeleteBotGuild(uint32 bot_id)
 {
 	if (!bot_id)

@@ -187,6 +187,7 @@ public:
 	const uint16 GetBotRaceByID(const uint32 bot_id);
 	const int GetBotExtraHasteByID(const uint32 bot_id);
 	int LoadBotGuild(const uint32 bot_id);
+	bool SaveBotGuild(uint32 bot_id, uint32 guild_id);
 	bool DeleteBotGuild(const uint32 bot_id);
 	bool AddBotToRaidRoster(uint32 owner_id, uint32 bot_id);
 	bool RemoveBotFromRaidRoster(uint32 owner_id, uint32 bot_id);

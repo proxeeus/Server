@@ -14728,11 +14728,11 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		sp.race      = static_cast<int8_t>(npc->GetRace());
 		// Playerbots appear as player characters (blue nameplate, client behaviour)
 		sp.NPC       = (npc->GetNPCTypeID() == static_cast<uint32_t>(RuleI(PlayerBots, PlayerBotId))) ? 0 : 1;
-		// Cosmetic guild tag for Playerbots: mirrors NPC::FillSpawnStruct.
-		// GetPlayerBotGuildId returns 0xFFFFFFFF when the bot rolls "no guild",
-		// which truncates to 0xFFFF — the Trilogy "no guild" sentinel.
-		if (sp.NPC == 0 && RuleB(PlayerBots, PlayerBotsCanBeGuilded)) {
-			sp.GuildID = static_cast<uint16_t>(database.GetPlayerBotGuildId());
+		// Cosmetic guild tag for Playerbots, the same one for every client and
+		// every zone-in.  0xFFFFFFFF ("no guild") truncates to 0xFFFF, the
+		// Trilogy "no guild" sentinel.
+		if (sp.NPC == 0) {
+			sp.GuildID = static_cast<uint16_t>(npc->GetPlayerBotGuildTag());
 		} else {
 			sp.GuildID = static_cast<uint16_t>(0xFFFF);
 		}
@@ -15239,11 +15239,7 @@ void TrilogyZoneServer::SendPlayerbotSpawnPermanent(uint64_t session_key, NPC* n
 		    static_cast<uint8_t>(npc->CastToBot()->GuildRank()),
 		    npc->CastToBot()->IsInAGuild());
 	} else {
-		if (RuleB(PlayerBots, PlayerBotsCanBeGuilded)) {
-			sp.GuildID = static_cast<uint16_t>(database.GetPlayerBotGuildId());
-		} else {
-			sp.GuildID = static_cast<uint16_t>(0xFFFF);
-		}
+		sp.GuildID = static_cast<uint16_t>(npc->GetPlayerBotGuildTag());
 		sp.guildrank = static_cast<int8_t>(0xFF);
 	}
 	sp.race      = static_cast<int8_t>(npc->GetRace());

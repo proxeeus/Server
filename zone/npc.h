@@ -576,6 +576,7 @@ public:
 	// illusion, level or appearance packets for an entity no client has yet.
 	// Sets base_* too, so an illusion that fades reverts to the PlayerBot's
 	// rolled race instead of the npc_types placeholder.
+	uint32 GetPlayerBotGuildTag();
 	void ApplyPlayerBotProfile(
 		uint8 new_level,
 		uint8 new_class,
@@ -706,6 +707,8 @@ protected:
 
 	uint16	skills[EQ::skills::HIGHEST_SKILL + 1];
 
+	uint32	m_playerbot_guild_tag    = 0xFFFFFFFF; // see GetPlayerBotGuildTag
+	bool	m_playerbot_guild_rolled = false;
 	uint32	equipment[EQ::invslot::EQUIPMENT_COUNT];	//this is an array of item IDs
 
 	uint32	herosforgemodel;			//this is the Hero Forge Armor Model (i.e 63 or 84 or 203)

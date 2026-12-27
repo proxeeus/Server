@@ -23,6 +23,7 @@
 #include "quest_parser_collection.h"
 #include "lua_parser.h"
 #include "playerbot_chat.h"
+#include "guild_mgr.h"
 #include "bot_epics.h"
 #include "bot_events.h"
 #include "bot_tactics.h"
@@ -167,6 +168,9 @@ Bot::Bot(
 
 	_guildRank = 0;
 	_guildId = database.botdb.LoadBotGuild(botID);
+	if (IsInAGuild()) {
+		_guildRank = GUILD_MEMBER;
+	}
 	_lastTotalPlayTime = totalPlayTime;
 	_startTotalPlayTime = time(&_startTotalPlayTime);
 	_lastZoneId = lastZoneId;
@@ -450,6 +454,47 @@ Bot::Bot(
 	cur_end = max_end;
 
 	SetExtraHaste(database.botdb.GetBotExtraHasteByID(GetBotID()), false);
+}
+
+// In or out of a guild, for good and at once: the row is written first, then
+// everybody in the zone sees the tag change without the bot being respawned.
+void Bot::SetGuild(uint32 guild_id)
+{
+	const bool in = guild_id != GUILD_NONE && guild_id != 0;
+	const bool ok = in
+		? database.botdb.SaveBotGuild(GetBotID(), guild_id)
+		: database.botdb.DeleteBotGuild(GetBotID());
+	if (!ok) {
+		LogError("Could not save the guild of bot [{}] ({})", GetCleanName(), GetBotID());
+		return;
+	}
+
+	_guildId   = in ? guild_id : GUILD_NONE;
+	_guildRank = in ? GUILD_MEMBER : GUILD_RANK_NONE;
+	SendAppearancePacket(AppearanceType::GuildID, _guildId, true);
+	SendAppearancePacket(AppearanceType::GuildRank, _guildRank, true);
+}
+
+void Bot::JoinOwnersGuild(Client* owner)
+{
+	if (!owner || GetBotOwnerCharacterID() != owner->CharacterID()) {
+		if (owner) {
+			owner->Message(Chat::White, "%s belongs to somebody else.", GetCleanName());
+		}
+		return;
+	}
+	if (IsInGuild(owner->GuildID())) {
+		owner->Message(Chat::White, "%s is already in your guild.", GetCleanName());
+		return;
+	}
+	if (IsInAGuild() && guild_mgr.GuildExists(GuildID())) {
+		owner->Message(Chat::White, "%s is in another guild. Use ^guildremove first.", GetCleanName());
+		return;
+	}
+
+	SetGuild(owner->GuildID());
+	owner->Message(Chat::White, "%s joined %s.", GetCleanName(), guild_mgr.GetGuildName(GuildID()));
+	playerbot_chat.NotifyGuildJoin(this);
 }
 
 Bot::~Bot() {

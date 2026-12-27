@@ -33,6 +33,8 @@ public:
 
 	void Connect();
 	bool SendPacket(ServerPacket* pack);
+	// Guild chat from somebody who is not a Client (a bot).
+	bool SendGuildMessageFromName(const char* from, uint32 guild_id, uint8 language, const std::string& message);
 	std::string GetIP() const;
 	uint16 GetPort() const;
 	bool Connected() const;
