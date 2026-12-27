@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <stdio.h>
 #include <vector>
@@ -203,6 +205,22 @@ IPathfinder::IPath PathfinderNavmesh::FindPath(const glm::vec3 &start, const glm
 			if (opts.smooth_path) {
 				IPath Route;
 
+				//Where on the path each point is. A route can cross over itself on another floor (stairs,
+				//bridges), a straight stretch of it can't: the height is only looked up along its own stretch.
+				int path_index[max_polys] = { 0 };
+				for (int i = 0, at = 0; i < n_straight_polys; ++i) {
+					if (!straight_path_polys[i]) {
+						at = npoly - 1; //the last point has no polygon
+					}
+					else {
+						auto found = std::find(path + at, path + npoly, straight_path_polys[i]);
+						if (found != path + npoly) {
+							at = static_cast<int>(found - path);
+						}
+					}
+					path_index[i] = at;
+				}
+
 				//Add the first point
 				{
 					auto &flag = straight_path_flags[0];
@@ -215,7 +233,7 @@ IPathfinder::IPath PathfinderNavmesh::FindPath(const glm::vec3 &start, const glm
 						auto &p = straight_path[0];
 
 						float h = 0.0f;
-						if (dtStatusSucceed(GetPolyHeightOnPath(path, npoly, p, &h))) {
+						if (dtStatusSucceed(GetPolyHeightOnPath(path, path_index[0] + 1, p, &h))) {
 							p.y = h + opts.offset;
 						}
 
@@ -264,7 +282,7 @@ IPathfinder::IPath PathfinderNavmesh::FindPath(const glm::vec3 &start, const glm
 							}
 
 							float h = 0.0f;
-							if (dtStatusSucceed(GetPolyHeightOnPath(path, npoly, current_pt, &h))) {
+							if (dtStatusSucceed(GetPolyHeightOnPath(path + path_index[i], path_index[i + 1] - path_index[i] + 1, current_pt, &h))) {
 								current_pt.y = h + opts.offset;
 							}
 
@@ -504,60 +522,33 @@ void PathfinderNavmesh::ShowPath(Client * c, const glm::vec3 &start, const glm::
 	}
 }
 
-dtStatus PathfinderNavmesh::GetPolyHeightNoConnections(dtPolyRef ref, const float *pos, float *height) const
-{
-	auto *m_nav = m_impl->nav_mesh;
-
-	if (!m_nav) {
-		return DT_FAILURE;
-	}
-
-	const dtMeshTile* tile = 0;
-	const dtPoly* poly = 0;
-	if (dtStatusFailed(m_nav->getTileAndPolyByRef(ref, &tile, &poly))) {
-		return DT_FAILURE | DT_INVALID_PARAM;
-	}
-
-	if (poly->getType() != DT_POLYTYPE_OFFMESH_CONNECTION) {
-		const unsigned int ip = (unsigned int)(poly - tile->polys);
-		const dtPolyDetail* pd = &tile->detailMeshes[ip];
-		for (int j = 0; j < pd->triCount; ++j)
-		{
-			const unsigned char* t = &tile->detailTris[(pd->triBase + j) * 4];
-			const float* v[3];
-			for (int k = 0; k < 3; ++k)
-			{
-				if (t[k] < poly->vertCount)
-					v[k] = &tile->verts[poly->verts[t[k]] * 3];
-				else
-					v[k] = &tile->detailVerts[(pd->vertBase + (t[k] - poly->vertCount)) * 3];
-			}
-			float h;
-			if (dtClosestHeightPointTriangle(pos, v[0], v[1], v[2], h))
-			{
-				if (height)
-					*height = h;
-				return DT_SUCCESS;
-			}
-		}
-	}
-
-	return DT_FAILURE | DT_INVALID_PARAM;
-}
-
 dtStatus PathfinderNavmesh::GetPolyHeightOnPath(const dtPolyRef *path, const int path_len, const glm::vec3 &pos, float *h) const
 {
 	if (!path || !path_len) {
 		return DT_FAILURE;
 	}
 
-	for (int i = 0; i < path_len; ++i) {
-		dtPolyRef ref = path[i];
+	//The points are often right on an edge, where rounding can put them just outside of every polygon.
+	const float max_distance = 0.5f * 0.5f;
+	bool found = false;
 
-		if (dtStatusSucceed(GetPolyHeightNoConnections(ref, &pos[0], h))) {
-			return DT_SUCCESS;
+	for (int i = 0; i < path_len; ++i) {
+		glm::vec3 closest;
+		bool over_poly = false;
+
+		if (dtStatusFailed(m_impl->query->closestPointOnPoly(path[i], &pos[0], &closest[0], &over_poly))) {
+			continue;
+		}
+
+		if (dtVdist2DSqr(&pos[0], &closest[0]) > max_distance) {
+			continue;
+		}
+
+		if (!found || std::abs(closest.y - pos.y) < std::abs(*h - pos.y)) {
+			*h = closest.y;
+			found = true;
 		}
 	}
 
-	return DT_FAILURE;
+	return found ? DT_SUCCESS : DT_FAILURE;
 }
