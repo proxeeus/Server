@@ -223,6 +223,8 @@ public:
 	// halves the friction of moving type-1 spawns only, so the byte→speed
 	// factor differs from players, bots and Playerbots (type 0).
 	static bool    IsNpcWireType(class Mob* m);
+	// Server speed of an NPC on the move.
+	static int     MovingSpeed(class Mob* m);
 	// Units per second the client moves a spawn for a given anim byte.
 	static float   ClientDeadReckonSpeed(int8_t anim_type, bool npc_wire_type);
 	// Where the client is drawing a spawn `now_ms`, extrapolated from the

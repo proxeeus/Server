@@ -88,6 +88,13 @@ inline float ReportedUps(int8_t anim, int32_t dx, int32_t dy)
 constexpr float kPlayerWalkSpeed = 0.46f;
 constexpr float kPlayerRunSpeed  = 0.70f;
 
+// The server speed that is as fast as a player at one of these (0x4d6f06: the
+// client moves at them as they are, 0.70 = 29.9 units a second).
+inline int ServerSpeed(float player_speed)
+{
+	return static_cast<int>(std::lround(player_speed / kByteToSpeed * UpsPerByte(false) / kServerUps));
+}
+
 // Is it going faster than it can walk?  To either speed the client adds the
 // movement spells as a share of the RUN speed (0x420046): with Spirit of Wolf
 // (55) it walks at 0.845.  Backwards it always walks (0x4d6f08).  A "no" proves

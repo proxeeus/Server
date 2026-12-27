@@ -25,6 +25,7 @@ public:
 		TEST_ADD(TrilogyMotionTest::DownhillWalks);
 		TEST_ADD(TrilogyMotionTest::LeaderSpeedIsNotCut);
 		TEST_ADD(TrilogyMotionTest::LegsKeepThePlayersPace);
+		TEST_ADD(TrilogyMotionTest::PlayerBotsRunLikePlayers);
 		TEST_ADD(TrilogyMotionTest::NpcKeepsItsStride);
 		TEST_ADD(TrilogyMotionTest::NpcWalksOverHills);
 	}
@@ -241,6 +242,24 @@ private:
 		}
 		TEST_ASSERT(hangs[1] == 0);
 		TEST_ASSERT(hangs[0] > 50);
+	}
+
+	// PlayerBots get a player's speeds: as fast as one on the client's screen,
+	// little enough off to need no more rows, and with running legs (the client:
+	// if the row's speed is above the spawn's walk speed).
+	void PlayerBotsRunLikePlayers()
+	{
+		const float player = 29.87f; // 0.70, 0x4d6f06
+		const int   run    = TrilogyMotion::ServerSpeed(TrilogyMotion::kPlayerRunSpeed);
+		TEST_ASSERT(std::fabs(run * TrilogyMotion::kServerUps - player) * 5.0f < TrilogyMotion::kDriftUnits);
+		for (int spell : { 0, 30, 55, 65 }) {
+			const auto  row  = RowAt(0, 0, 0, run + run * spell / 100, 1);
+			const float real = player * (1.0f + spell / 100.0f);
+			TEST_ASSERT(row.anim * TrilogyMotion::kByteToSpeed > TrilogyMotion::kPlayerWalkSpeed);
+			TEST_ASSERT(std::fabs(row.anim * TrilogyMotion::UpsPerByte(false) - real) <= TrilogyMotion::UpsPerByte(false) / 2.0f + 0.5f);
+		}
+		// as they were: byte 4, slower than a player's walk
+		TEST_ASSERT(RowAt(0, 0, 0, 28, 1).anim * TrilogyMotion::kByteToSpeed < TrilogyMotion::kPlayerWalkSpeed);
 	}
 
 	// An NPC goes on after a row as before it, at the predicted speed, up to a

@@ -507,9 +507,6 @@ bool PlayerBotNative::OnSpawn(NPC *npc)
 
 	npc->ApplyPlayerBotProfile(p.level, p.class_, p.race, p.gender, p.face, p.size, p.name.c_str(), p.sitting);
 
-	if (!p.is_static) {
-		npc->SetRunning(true);
-	}
 	if (p.npc_faction_id >= 0) {
 		npc->SetNPCFactionID(p.npc_faction_id);
 	}
