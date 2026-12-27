@@ -467,6 +467,17 @@ private:
 		// hull it never took control of.
 		uint16_t driving_boat_id = 0;
 
+		// What this client was told about bots and pets on a ferry, by spawn
+		// id (SendDeckRows).
+		struct DeckRow {
+			uint32_t seq     = 0; // the place it was told, BoatDeck::Ride::seq
+			int      again   = 0; // times to repeat that place: rows can get lost
+			int8_t   heading = 0;
+			bool     off     = false; // it left the deck
+			uint64_t sent_ms = 0;
+		};
+		std::unordered_map<uint16_t, DeckRow> deck_rows;
+
 		// Rate limiter for [TrilogyBoat] steer — boat-owned position updates
 		// arrive at the same ~4 Hz the player's own do.
 		uint64_t last_boat_log_ms = 0;
@@ -1184,6 +1195,7 @@ private:
 	             bool ack_req = true);
 	void SendMobHeartbeat(const std::string& addr, int port, Session& s);
 	void SendBotMoves(const std::string& addr, int port, Session& s);
+	void SendDeckRows(const std::string& addr, int port, Session& s);
 	void SendAck(const std::string& addr, int port, Session& s);
 	void SendClose(const std::string& addr, int port, Session& s);
 

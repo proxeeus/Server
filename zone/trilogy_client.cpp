@@ -2850,6 +2850,8 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 	}
 	if (dist_sq_client_update > kCullSq) return;
 
+	if (m->IsOnDeck()) return; // on a ferry: TrilogyZoneServer::SendDeckRows
+
 	// Per-mob throttle.  EXPERIMENT 2026-06-27: dropped 2000 → 250 ms now
 	// that SendMobHeartbeat skips moving NPCs entirely.  The previous
 	// wobble at sub-second rates came from heartbeat firing delta=0

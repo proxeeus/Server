@@ -1479,6 +1479,9 @@ void Mob::AI_Process() {
 				// we're a pet, do as we're told
 				switch (pStandingPetOrder) {
 					case SPO_Follow: {
+						if (IsOnDeck()) {
+							break; // carried along (trilogy_deck.cpp)
+						}
 
 						Mob *owner = GetOwner();
 						if (owner == nullptr) {

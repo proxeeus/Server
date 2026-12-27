@@ -1529,7 +1529,7 @@ void TrilogyZoneServer::SendBotMoves(const std::string& addr, int port, Session&
 	};
 
 	for (Bot* bot : entity_list.GetBotList()) {
-		if (!bot || !bot->IsMoving() || bot->turning || bot->GetMoveSpeed() <= 0) continue;
+		if (!bot || !bot->IsMoving() || bot->turning || bot->IsOnDeck() || bot->GetMoveSpeed() <= 0) continue;
 
 		const float x = bot->GetX(), y = bot->GetY();
 		const float dx = x - s.pos_x, dy = y - s.pos_y;
@@ -1564,6 +1564,110 @@ void TrilogyZoneServer::SendBotMoves(const std::string& addr, int port, Session&
 
 		RecordRow(s, upd, now_ms);
 		if (++n == kRowsPerPkt) flush();
+	}
+	flush();
+}
+
+// ============================================================
+// SendDeckRows -- the rows of bots and pets on a ferry (trilogy_deck.cpp).
+//
+// The client carries them itself.  A row with anim 0 for a player-type spawn
+// that stands on a boat only turns it (0x4a3717 returns before the position), so
+// a new place goes out as two rows: anim 1, which puts it there, and anim 0,
+// which stops it again before the next frame.  Pets are type 1: every row puts
+// them somewhere, so they get few.
+//
+// Sent right after the client reported its own position: under way its boat is
+// up to a second away from the server's (~100 units), and that report is the
+// only thing that says where the deck is for this client.
+// ============================================================
+void TrilogyZoneServer::SendDeckRows(const std::string& addr, int port, Session& s)
+{
+	TrilogyClient* me = s.trilogy_client;
+	if (!me || me->IsZoning()) return;
+
+	const uint64_t now_ms = static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+	static constexpr int      kRepeat      = 3;
+	static constexpr uint64_t kRefreshMs   = 3000; // the client stops looking after a spawn at 12 s (0x40c30a)
+	static constexpr float    kCullSq      = 600.0f * 600.0f; // as SendMobHeartbeat
+	static constexpr int32_t  kRowsPerPkt  = 24;   // even: the two rows of a place stay together
+
+	uint8_t pkt[4 + kRowsPerPkt * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct)];
+	int32_t n = 0;
+	auto flush = [&]() {
+		if (n == 0) return;
+		memcpy(pkt, &n, 4);
+		SendApp(addr, port, s, ZN_OP_MobUpdate,
+		        pkt, static_cast<uint32_t>(4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct)),
+		        /*ack_req=*/false);
+		n = 0;
+	};
+	auto add = [&](Mob* m, const BoatDeck::Point& p, bool place) {
+		if (n + 2 > kRowsPerPkt) flush();
+		for (int8_t anim : { static_cast<int8_t>(1), static_cast<int8_t>(0) }) {
+			if (anim != 0 && !place) continue;
+			auto* upd = reinterpret_cast<Trilogy::structs::SpawnPositionUpdate_Struct*>(
+			                pkt + 4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct));
+			memset(upd, 0, sizeof(*upd));
+			upd->spawn_id  = static_cast<int16_t>(m->GetID());
+			upd->anim_type = anim;
+			upd->heading   = ToWireHeading(m->GetHeading());
+			upd->x_pos     = ToWireCoord(p.x);
+			upd->y_pos     = ToWireCoord(p.y);
+			upd->z_pos     = ToWireCoord(p.z * 10.0f);
+			RecordRow(s, upd, now_ms);
+			++n;
+		}
+	};
+
+	for (const auto& kv : entity_list.GetMobList()) {
+		Mob* m = kv.second;
+		if (!m || !m->IsOnDeck()) continue;
+
+		const auto& ride = m->GetDeckRide();
+		const float dx = m->GetX() - s.pos_x, dy = m->GetY() - s.pos_y;
+		if (dx * dx + dy * dy > kCullSq) continue;
+
+		auto& row = s.deck_rows[static_cast<uint16_t>(m->GetID())];
+		if (row.seq != ride.seq) {
+			row.seq   = ride.seq;
+			row.again = kRepeat;
+			row.off   = false;
+		}
+		const int8_t heading = ToWireHeading(m->GetHeading());
+		if (row.again == 0 && row.heading == heading && now_ms - row.sent_ms < kRefreshMs) continue;
+
+		const bool same_boat = me->GetDeckBoatID() != 0 && me->GetDeckBoatID() == ride.boat_id;
+		add(m, same_boat ? me->DeckPlaceNow(ride) : BoatDeck::Point{ m->GetX(), m->GetY(), m->GetZ() },
+		    row.again > 0 && m->IsBot());
+		row.heading = heading;
+		row.sent_ms = now_ms;
+		if (row.again > 0) --row.again;
+	}
+
+	// Off the deck: the client still has it there and would ignore the row of a
+	// bot that stands.  One on the move gets rows that count (SendBotMoves).
+	for (auto it = s.deck_rows.begin(); it != s.deck_rows.end();) {
+		Mob* m = entity_list.GetMob(it->first);
+		if (m && m->IsOnDeck()) {
+			++it;
+			continue;
+		}
+		auto& row = it->second;
+		if (!row.off) {
+			row.off   = true;
+			row.again = kRepeat;
+		}
+		if (!m || m->IsMoving() || row.again == 0) {
+			it = s.deck_rows.erase(it);
+			continue;
+		}
+		const int16_t x = ToWireCoord(m->GetX()), y = ToWireCoord(m->GetY());
+		add(m, { m->GetX(), m->GetY(), GroundedWireZ(m, x, y) / 10.0f }, m->IsBot());
+		--row.again;
+		++it;
 	}
 	flush();
 }
@@ -4017,6 +4121,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				static constexpr int kJitRefreshThresholdUnits = 20;
 				if (tgt_mob && lb_it_tgt != s.last_broadcast.end() &&
 				    static_cast<uint16_t>(tgt32) != s.driving_boat_id &&
+				    !tgt_mob->IsOnDeck() &&
 				    client_gap >= kJitRefreshThresholdUnits) {
 					Trilogy::structs::SpawnPositionUpdate_Struct upd{};
 					upd.spawn_id = static_cast<int16_t>(tgt32);
@@ -4926,6 +5031,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			memcpy(wire_name, payload, ncopy);
 			wire_name[ncopy] = '\0';
 			LogInfo("[TrilogyBoat] board char=[{}] name='{}'", s.char_name, wire_name);
+			s.trilogy_client->NoteBoardBoat(wire_name);
 		}
 		else if (opcode == ZN_OP_LeaveBoat && s.trilogy_client) {
 			// Stepping off.  Empty payload — the client does not say which hull,
@@ -4936,6 +5042,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			// release if the boat is actually attacking us (SetTarget is doing
 			// double duty as a hate target there), matching the stock
 			// OP_LeaveBoat guard.
+			s.trilogy_client->NoteLeaveBoat();
 			if (s.driving_boat_id != 0) {
 				Mob* boat = entity_list.GetMob(s.driving_boat_id);
 				if (boat != nullptr && boat->GetTarget() == s.trilogy_client &&
@@ -8113,6 +8220,8 @@ void TrilogyZoneServer::HandleClientUpdate(const std::string& addr, int port, Se
 		}
 
 		s.trilogy_client->TrilogyPositionUpdate(x, y, z, heading);
+		s.trilogy_client->NoteDeckPosition(upd.anim_type);
+		SendDeckRows(addr, port, s);
 
 		// Flush deferred bank-bag-content per-item packets now that the 3D world is up.
 		// These were stashed by SendInventoryItems (CONNECTING3) because sending them
@@ -15554,6 +15663,9 @@ void TrilogyZoneServer::Tick()
 
 		// After the flush: a bot that stopped and set off again in this Tick ends
 		// up moving.
+		if (s.trilogy_client) {
+			s.trilogy_client->ProcessDeck();
+		}
 		SendBotMoves(s.source_addr, s.source_port, s);
 
 		// Server-authoritative movement tick hook — currently only resets
@@ -16311,6 +16423,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		if (s.driving_boat_id != 0 &&
 		    npc->GetID() == s.driving_boat_id) continue;
 
+		if (npc->IsOnDeck()) continue; // a pet on a ferry: SendDeckRows
+
 		auto* upd = reinterpret_cast<Trilogy::structs::SpawnPositionUpdate_Struct*>(
 		                pkt + 4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct));
 		memset(upd, 0, sizeof(*upd));
@@ -16598,7 +16712,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	// Without this loop, Bot positions freeze at zone-in and the v29c staleness
 	// timer eventually drops them entirely from the client's render.
 	for (Bot* bot : entity_list.GetBotList()) {
-		if (!bot) continue;
+		if (!bot || bot->IsOnDeck()) continue; // on a ferry: SendDeckRows
 
 		float dx = bot->GetX() - s.pos_x;
 		float dy = bot->GetY() - s.pos_y;
@@ -16779,6 +16893,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				ghosts.push_back(spawn_id);
 				continue;
 			}
+			if (m->IsOnDeck()) continue; // SendDeckRows
 
 			auto lb_it = s.last_broadcast.find(spawn_id);
 			if (lb_it == s.last_broadcast.end()) continue;

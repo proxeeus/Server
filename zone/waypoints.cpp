@@ -834,7 +834,7 @@ float Mob::GetFixedZ(const glm::vec3 &destination, int32 z_find_offset) {
 
 float Mob::GroundedZ(int16 x, int16 y)
 {
-	if (!zone->HasMap() || GetIsBoat() || IsControllableBoat() || flymode == GravityBehavior::Flying ||
+	if (!zone->HasMap() || GetIsBoat() || IsControllableBoat() || IsOnDeck() || flymode == GravityBehavior::Flying ||
 	    (zone->HasWaterMap() && zone->watermap->InLiquid(glm::vec3(m_Position)))) {
 		return GetZ();
 	}
@@ -863,7 +863,7 @@ void Mob::FixZ(int32 z_find_offset /*= 5*/, bool fix_client_z /*= false*/) {
 		return;
 	}
 
-	if (GetIsBoat()) {
+	if (GetIsBoat() || IsOnDeck()) {
 		return;
 	}
 

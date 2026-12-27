@@ -1083,6 +1083,16 @@ public:
 	void InferRunMode(int8_t anim, int32_t dx, int32_t dy);
 	void NoteRunModeAnnounced() { m_run_mode_announced = true; }
 
+	// Our bots and pets on a ferry with us (trilogy_deck.cpp)
+	void NoteBoardBoat(const std::string& wire_name);
+	void NoteLeaveBoat();
+	void NoteDeckPosition(int8_t anim); // after every position our client reports
+	void ProcessDeck();                 // every Tick
+	uint16 GetDeckBoatID() const { return m_deck_boat_id; }
+	// Where our client has this place on our boat right now: under way its boat
+	// is up to a second away from the server's, but we stand on it.
+	BoatDeck::Point DeckPlaceNow(const BoatDeck::Ride& ride) const;
+
 	bool GetSelfReportedDelta(uint64_t now_ms, int32_t& dx, int32_t& dy, int32_t& dz,
 	                          uint64_t max_age_ms = 1500) const {
 		dx = dy = dz = 0;
@@ -1097,6 +1107,31 @@ public:
 private:
 	bool     m_linkdead        = false;
 	bool     m_run_mode_announced = false;
+
+	// What our client told us since we came into this zone.  It says so when it
+	// steps on or off a boat, but not again after a crossing.
+	enum class DeckSays : uint8 { Nothing, Aboard, Ashore };
+	DeckSays    m_deck_says       = DeckSays::Nothing;
+	std::string m_deck_boat_name;                 // the boat it named
+	uint16      m_deck_boat_id    = 0;            // the ferry we are on, 0 = none
+	uint32      m_deck_since_ms   = 0;            // ...since
+	uint32      m_deck_rest_ms    = 0;            // ...it lies still since, 0 = under way
+	bool        m_deck_settled    = false;        // ...and this stop's places are given out
+	uint32      m_deck_still_ms   = 0;            // we stand still since
+	uint32      m_deck_level_ms   = 0;            // our height has not changed since
+	uint32      m_deck_ground_ms  = 0;            // ground of the zone under our feet since, 0 = none
+	glm::vec3   m_deck_last       = glm::vec3(0.0f); // our last reported position
+	uint32      m_deck_tick_ms    = 0;
+	uint32      m_deck_check_ms   = 0;
+	BoatDeck::Spot              m_deck_at;        // our own place, taken while the boat lay still...
+	bool                        m_deck_at_ok = false; // ...and we have not walked since
+	std::vector<BoatDeck::Spot> m_deck_spots;     // where we have stood on it
+
+	bool DeckBoatAtRest(uint32 now) const { return m_deck_rest_ms && now - m_deck_rest_ms >= 1500; }
+	Mob* FindDeckBoat(Mob* current, uint32 now);
+	std::vector<Mob*> DeckParty();
+	bool MayRideDeck(Mob* m);
+	void LeaveDeckAll(Mob* boat);
 	int8_t   m_self_anim_type   = 0;
 	uint64_t m_self_anim_set_ms = 0;
 	uint64_t m_last_heading_change_ms = 0;
