@@ -1889,6 +1889,9 @@ void Mob::CastedSpellFinished(uint16 spell_id, uint32 target_id, CastingSlot slo
 
 				// bard components are requirements for a certain instrument type, not a specific item
 				if(bard_song_mode) {
+					// v29c 0x423edb: no instrument needed while Puretone (4586) runs.
+					if (c->IsTrilogyClient() && FindBuff(4586)) continue;
+
 					bool HasInstrument = true;
 					int InstComponent = spells[spell_id].no_expend_reagent[0];
 

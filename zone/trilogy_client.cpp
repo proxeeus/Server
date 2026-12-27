@@ -948,6 +948,22 @@ bool TrilogyClient::IsCombatEventCloseToObserver(uint16_t source_id, uint16_t ta
 	return within(source_id) || within(target_id);
 }
 
+// What the client plays on the caster for a bolt (0x4a3c49, type 9).
+static constexpr int kBoltGesture = 44;
+
+// The spell whose bolt the client should draw for this one: the same, or the
+// nearest it has when its spdat.eff lacks the spell.  0 = not a bolt.
+static uint16 ClientBoltSpell(uint16 spell_id)
+{
+	if (!IsValidSpell(spell_id)) return 0;
+	if (!Trilogy::structs::ClientLacksSpell(spell_id)) return spell_id;
+	switch (spells[spell_id].resist_type) {
+		case RESIST_FIRE: return 70; // Lava Bolt
+		case RESIST_COLD: return 54; // Frost Bolt
+		default:          return 38; // Lightning Bolt
+	}
+}
+
 // ============================================================
 // TranslateAndSend — dispatch by EQEmu internal opcode
 // ============================================================
@@ -983,10 +999,14 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		}
 		break;
 	case OP_Weather:
-		// Wire format is already correct (Zone::weatherSend writes raw bytes
-		// matching the Trilogy 8-byte layout); forward as-is.
-		if (app->size == 8)
-			m_tzs->SendToSession(m_session_key, 0x3621, app->pBuffer, 8);
+		// {type, intensity}.  Zone::weatherSend and quests send snow as type 1,
+		// #weather as type 2; the client only knows 1 (0x40c30a).
+		if (app->size == 8) {
+			const uint8_t level = app->pBuffer[4];
+			m_weather_want  = level == 0 ? 0 : (app->pBuffer[0] == 0 ? 1 : 2);
+			m_weather_level = level;
+			SyncWeather();
+		}
 		break;
 	case OP_PetitionUpdate:
 		// GM petition queue, one row per packet.  The modern struct is wider
@@ -1677,7 +1697,52 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		// Source animation 9 = archery shoot pose (not yet confirmed in the
 		// client: its own shot sends 0x4b422a(type) here, 7 for a bow or 0x11).
 		p.sourceAnimation = 9;
+		// A thrown weapon the way the client builds one (0x4ac67c): type 7, which
+		// plays the one-hand swing instead of the bow shot (0x4a3c49), slower
+		// than an arrow, level, and spinning.
+		if (a->skill == EQ::skills::SkillThrowing ||
+		    a->item_type == EQ::item::ItemTypeSmallThrowing ||
+		    a->item_type == EQ::item::ItemTypeLargeThrowing) {
+			p.projectileType  = 7;
+			p.sourceAnimation = 0x33;
+			p.velocity        = 2.5f;
+			p.tilt            = 0.0f;
+			p.arc             = 0.0f;
+			p.pitch           = -20.0f;
+		}
 		strncpy(p.texture, a->model_name, sizeof(p.texture) - 1);
+
+		// A bolt spell the way the client builds one (0x4ac67c): type 9 and the
+		// spell id.  PLAYER_1 is a model with nothing to see; the bolt is the
+		// flight stage of the spell's record in spells.eff, which the client ties
+		// to it (0x4ad1a4), fire or ice.  It starts at half the caster's height.
+		Mob* const   shooter = entity_list.GetMob(static_cast<uint16_t>(a->source_id));
+		const uint16 bolt    = ClientBoltSpell(shooter ? shooter->GetProjectileSpell() : 0);
+		if (bolt) {
+			p.projectileType  = 9;
+			p.sourceAnimation = static_cast<int8_t>(0xe7);
+			p.spellID         = bolt;
+			p.z              += shooter->GetSize() * 0.26f;
+			p.tilt            = 0.0f;
+			p.arc             = 0.0f;
+			memset(p.texture, 0, sizeof(p.texture));
+			strncpy(p.texture, "PLAYER_1", sizeof(p.texture) - 1);
+
+			// The client makes the caster's gesture from this packet, so the
+			// OP_Animation the server sends right behind it would be a second one.
+			m_bolt_gesture_spawn = static_cast<uint32_t>(p.sourceID);
+			m_bolt_gesture_ms    = SwingClock();
+			m_swings.React(
+				m_bolt_gesture_spawn, Trilogy::Swings::Reaction::Landing, kBoltGesture,
+				AnimLength(static_cast<uint16_t>(a->source_id), kBoltGesture), m_bolt_gesture_ms, false,
+				[this, p] {
+					m_tzs->SendToSession(m_session_key, 0x4520,
+					                     reinterpret_cast<const uint8_t*>(&p),
+					                     static_cast<uint32_t>(sizeof(p)));
+				}
+			);
+			break;
+		}
 
 		m_tzs->SendToSession(m_session_key, 0x4520,
 		                     reinterpret_cast<const uint8_t*>(&p),
@@ -4414,6 +4479,7 @@ static const char* TrilogySystemStringTemplate(uint32_t string_id)
 		case 12686: return "Your song ends abruptly.";                                // SONG_ENDS_ABRUPTLY
 		case 12687: return "Your song ends.";                                         // SONG_ENDS
 		case 12688: return "%1's song ends.";                                         // SONG_ENDS_OTHER
+		case 12689: return "%1's song ends abruptly.";                                // SONG_ENDS_ABRUPTLY_OTHER
 		// Additional spell feedback — resist-immunity messages, insufficient mana,
 		// spell-needs-target, and other common caster feedback.
 		case 241:   return "Your target is immune to the stun portion of this effect."; // IMMUNE_STUN
@@ -6698,6 +6764,16 @@ void TrilogyClient::HandleAnimation(const EQApplicationPacket* app)
 	if (!IsCombatEventCloseToObserver(emu->spawnid, 0))
 		return;
 
+	// The gesture of a bolt whose projectile packet has just gone out: the
+	// client makes it by itself.
+	if (m_bolt_gesture_spawn) {
+		const bool same = emu->action == kBoltGesture &&
+			static_cast<uint32_t>(TranslateId(emu->spawnid)) == m_bolt_gesture_spawn &&
+			SwingClock() - m_bolt_gesture_ms < 50;
+		m_bolt_gesture_spawn = 0;
+		if (same) return;
+	}
+
 	// SendDueSwings puts it on the wire this Tick, or when the spawn's swing
 	// before it has ended.
 	m_swings.Add(TranslateId(emu->spawnid), emu->action, AnimLength(emu->spawnid, emu->action), SwingClock());
@@ -6897,6 +6973,73 @@ bool TrilogyClient::InputHoldActive() const
 		looting = c && c->IsBeingLootedBy(const_cast<TrilogyClient*>(this));
 	}
 	return IsCasting() || looting || m_tzs->IsSessionTrading(m_session_key);
+}
+
+// The client keeps the number of the running discipline on its own actor
+// (+0x2dc) and uses it for three things: Resistant raises the resists it shows
+// (0x41a7a0 and four like it), Puretone lets a bard sing without the instrument
+// (0x423edb), and Unholy Aura and Puretone raise what it works out for Harm
+// Touch and Denon's Desperate Dirge (0x420505).
+void TrilogyClient::SyncDiscipline()
+{
+	if (m_is_zoning) return;
+
+	uint32_t running = 0;
+	for (int i = 0; i < GetMaxTotalSlots() && running == 0; ++i) {
+		if (IsValidSpell(buffs[i].spellid))
+			running = TrilogyDisciplineIndex(GetClass(), buffs[i].spellid);
+	}
+
+	if (running == m_sent_discipline) return;
+	m_sent_discipline = running;
+	m_tzs->SendToSession(m_session_key, 0xf221,
+	                     reinterpret_cast<const uint8_t*>(&running), sizeof(running));
+	LogInfo("[TrilogyClient] discipline [{}] sent to {}", running, GetName());
+}
+
+// The client fades rain and snow out separately, each with its own "off"
+// packet, and keeps only the last weather packet of a frame (0x40c30a).  So
+// stop what is showing first, and start the next kind once it has faded.
+void TrilogyClient::SyncWeather()
+{
+	if (m_is_zoning || m_weather_want == m_weather_shown) return;
+	if (m_weather_wait.Enabled() && !m_weather_wait.Check(false)) return;
+	m_weather_wait.Disable();
+
+	uint8_t out[8] = {};
+	if (m_weather_shown != 0) {
+		out[0] = m_weather_shown == 2 ? 1 : 0;
+		m_weather_shown = 0;
+		m_weather_wait.Start(10000);
+	}
+	else {
+		out[0] = m_weather_want == 2 ? 1 : 0;
+		out[4] = m_weather_level;
+		m_weather_shown = m_weather_want;
+	}
+	m_tzs->SendToSession(m_session_key, 0x3621, out, sizeof(out));
+}
+
+// /stopsong or a cancelled cast (0x7f21 from the client).  Mob::InterruptSpell
+// tells everyone about a cancelled cast, but says nothing about a song that was
+// already playing.  The client writes that line itself for others to see
+// (0x4279b4 sends it as 0x21d3), so send it from here.
+void TrilogyClient::StopCastForClient()
+{
+	const bool playing = HasActiveSong();
+
+	EQApplicationPacket stop(OP_ManaChange, 0);
+	Handle_OP_ManaChange(&stop);
+	if (!playing) return;
+
+	const char* name = GetCleanName();
+	EQApplicationPacket out(OP_InterruptCast,
+	                        static_cast<uint32>(sizeof(InterruptCast_Struct) + strlen(name) + 1));
+	auto* ic = reinterpret_cast<InterruptCast_Struct*>(out.pBuffer);
+	ic->messageid = SONG_ENDS_OTHER;
+	ic->spawnid   = GetID();
+	strcpy(ic->message, name);
+	entity_list.QueueCloseClients(this, &out, true, RuleI(Range, SongMessages), nullptr, true, FilterPCSpells);
 }
 
 void TrilogyClient::FlushDeferredMana()
@@ -8224,27 +8367,6 @@ void TrilogyClient::HandleOutgoingGroupUpdate(const EQApplicationPacket* app)
 // original sender semantics: invite carries (invitee, inviter), follow
 // carries (leader, invited), cancel carries (leader, leaver, action).
 // ============================================================
-
-void TrilogyClient::HandleIncomingGroupInvite(const uint8_t* data, uint32_t len)
-{
-	LogInfo("[Trilogy][Group] <- OP_GroupInvite (0x3e20) raw len={} bytes=[{}]",
-	        len, HexDumpBytes(data, len));
-	if (!data || len < sizeof(Trilogy::structs::GroupInvite_Struct)) {
-		LogInfo("[Trilogy][Group] <- OP_GroupInvite (0x3e20) dropped (len={})", len);
-		return;
-	}
-	const auto* wire = reinterpret_cast<const Trilogy::structs::GroupInvite_Struct*>(data);
-
-	EQApplicationPacket pkt(OP_GroupInvite, sizeof(::GroupInvite_Struct));
-	auto* gi = reinterpret_cast<::GroupInvite_Struct*>(pkt.pBuffer);
-	memset(gi, 0, sizeof(::GroupInvite_Struct));
-	strn0cpy(gi->invitee_name, wire->invitee_name, sizeof(gi->invitee_name));
-	strn0cpy(gi->inviter_name, wire->inviter_name, sizeof(gi->inviter_name));
-
-	LogInfo("[Trilogy][Group] <- OP_GroupInvite (0x3e20) invitee=[{}] inviter=[{}]",
-	         gi->invitee_name, gi->inviter_name);
-	Handle_OP_GroupInvite(&pkt);
-}
 
 void TrilogyClient::HandleIncomingGroupInvite2(const uint8_t* data, uint32_t len)
 {
