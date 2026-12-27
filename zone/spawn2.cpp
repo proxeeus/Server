@@ -692,7 +692,7 @@ SpawnConditionManager::SpawnConditionManager()
 }
 
 void SpawnConditionManager::Process() {
-	if(spawn_events.empty())
+	if(spawn_events.empty() || !has_zone_time)
 		return;
 
 	if(minute_timer.Check()) {
@@ -973,9 +973,25 @@ bool SpawnConditionManager::LoadSpawnConditions(const std::string& zone_short_na
 		);
 	}
 
-	//now we need to catch up on events that happened while we were away
-	//and use them to alter just the condition variables.
+	//A booting zone doesn't have the time yet, its clock says 3100. ZoneTimeReceived() catches up then.
+	if (has_zone_time) {
+		CatchUp();
+	}
 
+	return true;
+}
+
+//The world has sent the time: when the zone boots, and whenever a GM changes it.
+void SpawnConditionManager::ZoneTimeReceived()
+{
+	has_zone_time = true;
+	CatchUp();
+}
+
+//Runs the events that happened while we were away. The spawn points only hear of the
+//result, so a zone that missed many days doesn't live through all of them.
+void SpawnConditionManager::CatchUp()
+{
 	//get our current time
 	TimeOfDay_Struct tod{};
 	zone->zone_time.GetCurrentEQTimeOfDay(&tod);
@@ -1027,9 +1043,9 @@ bool SpawnConditionManager::LoadSpawnConditions(const std::string& zone_short_na
 		catch_up.push_back({ &e, !e.strict || is_strict });
 	}
 
-	std::map<uint16, int16> saved_values;
+	std::map<uint16, int16> old_values;
 	for (const auto& c : spawn_conditions) {
-		saved_values[c.first] = c.second.value;
+		old_values[c.first] = c.second.value;
 	}
 
 	//all events together, in time order: one by one, an older event could undo a newer one
@@ -1038,12 +1054,12 @@ bool SpawnConditionManager::LoadSpawnConditions(const std::string& zone_short_na
 		ExecEvent(e, false);
 	});
 
-	//the trigger times below move on, so the next boot won't run these events again:
-	//without the new values in the DB, it would start from the old ones
-	for (const auto& c : spawn_conditions) {
-		if (c.second.value != saved_values[c.first]) {
-			UpdateSpawnCondition(zone_short_name, instance_id, c.first, c.second.value);
-		}
+	//put the old values back and change them the normal way, which saves them and tells the spawn
+	//points. The trigger times below move on, so the next boot won't run these events again.
+	for (auto& c : spawn_conditions) {
+		const int16 new_value = c.second.value;
+		c.second.value = old_values[c.first];
+		SetCondition(zone->GetShortName(), zone->GetInstanceID(), c.first, new_value);
 	}
 
 	//only write out the events that actually ran
@@ -1055,8 +1071,6 @@ bool SpawnConditionManager::LoadSpawnConditions(const std::string& zone_short_na
 
 	//now our event timers are all up to date, find our closest event.
 	FindNearestEvent();
-
-	return true;
 }
 
 void SpawnConditionManager::FindNearestEvent() {

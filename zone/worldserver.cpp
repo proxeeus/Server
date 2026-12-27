@@ -1086,6 +1086,7 @@ void WorldServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p)
 
 			eqTimeOfDay* newtime = (eqTimeOfDay*)pack->pBuffer;
 			zone->zone_time.SetCurrentEQTimeOfDay(newtime->start_eqtime, newtime->start_realtime);
+			zone->spawn_conditions.ZoneTimeReceived();
 			auto outapp = new EQApplicationPacket(OP_TimeOfDay, sizeof(TimeOfDay_Struct));
 			TimeOfDay_Struct* time_of_day = (TimeOfDay_Struct*)outapp->pBuffer;
 			zone->zone_time.GetCurrentEQTimeOfDay(time(0), time_of_day);
