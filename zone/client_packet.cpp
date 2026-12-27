@@ -8079,6 +8079,14 @@ void Client::Handle_OP_GuildBank(const EQApplicationPacket *app)
 
 void Client::Handle_OP_GuildCreate(const EQApplicationPacket *app)
 {
+	const char* name = (const char*) app->pBuffer;
+	CreateOwnGuild(std::string(name, strnlen(name, std::min<size_t>(app->size, 64))));
+}
+
+// A player founding a guild, by the Underfoot window or by #guildcreate. The
+// Guild:PlayerCreation* rules decide who may.
+void Client::CreateOwnGuild(const std::string& guild_name)
+{
 	if (IsInAGuild()) {
 		Message(Chat::Red, "You are already in a guild!");
 		return;
@@ -8100,28 +8108,16 @@ void Client::Handle_OP_GuildCreate(const EQApplicationPacket *app)
 		return;
 	}
 
-	// The Underfoot client Guild Creation window will only allow a guild name of <= around 30 characters, but the packet is 64 bytes. Sanity check the
-	// name anway.
-	//
+	const char* GuildName = guild_name.c_str();
 
-	char *GuildName = (char *)app->pBuffer;
-#ifdef DARWIN
-#if __DARWIN_C_LEVEL < 200809L
-	if (strlen(GuildName) > 60)
-#else
-	if (strnlen(GuildName, 64) > 60)
-#endif // __DARWIN_C_LEVEL
-#else
-	if (strnlen(GuildName, 64) > 60)
-#endif // DARWIN
-	{
-		Message(Chat::Red, "Guild name too long.");
+	// The 2001 client's guild list has 31 letters of room for a name.
+	if (guild_name.size() < 3 || guild_name.size() > 31) {
+		Message(Chat::Red, "A guild name has 3 to 31 letters.");
 		return;
 	}
-
-	for (unsigned int i = 0; i < strlen(GuildName); ++i) {
-		if (!isalpha(GuildName[i]) && (GuildName[i] != ' ')) {
-			Message(Chat::Red, "Invalid character in Guild name.");
+	for (char ch : guild_name) {
+		if (!isalpha(static_cast<unsigned char>(ch)) && ch != ' ' && ch != '\'') {
+			Message(Chat::Red, "A guild name can only have letters, spaces and apostrophes.");
 			return;
 		}
 	}
@@ -8148,6 +8144,7 @@ void Client::Handle_OP_GuildCreate(const EQApplicationPacket *app)
 	}
 
 	SetGuildID(new_guild_id);
+	SetGuildRank(GUILD_LEADER);
 	SendGuildList();
 	guild_mgr.MemberAdd(new_guild_id, CharacterID(), GetLevel(), GetClass(), GUILD_LEADER, GetZoneID(), GetName());
 	guild_mgr.SendToWorldSendGuildList();
@@ -8155,7 +8152,7 @@ void Client::Handle_OP_GuildCreate(const EQApplicationPacket *app)
 
 	Message(Chat::Yellow, "You are now the leader of %s", GuildName);
 
-	LogGuilds("[{}]: Creating guild [{}] with leader [{}] via UF+ GUI. It was given id [{}]",
+	LogGuilds("[{}]: Creating guild [{}] with leader [{}] It was given id [{}]",
 			  GetName(),
 			  GuildName,
 			  CharacterID(),
@@ -8319,6 +8316,12 @@ void Client::Handle_OP_GuildInvite(const EQApplicationPacket *app)
 			"Prospective guild member %s must be in zone to preform guild operations on them.",
 			gc->othername
 		);
+		return;
+	}
+
+	// One of the player's bots. It does not have to be asked twice.
+	if (invitee->IsBot()) {
+		invitee->CastToBot()->JoinOwnersGuild(this);
 		return;
 	}
 
@@ -8810,6 +8813,22 @@ void Client::Handle_OP_GuildRemove(const EQApplicationPacket *app)
 		Message(Chat::Red, "You don't have permission to remove guild members.");
 	}
 	else {
+		Mob* target = entity_list.GetMob(gc->othername);
+		if (target && target->IsBot()) {
+			Bot* bot = target->CastToBot();
+			if (bot->GetBotOwnerCharacterID() != CharacterID()) {
+				Message(Chat::Red, "%s belongs to somebody else.", bot->GetCleanName());
+			}
+			else if (!bot->IsInGuild(GuildID())) {
+				Message(Chat::Red, "%s is not in your guild.", bot->GetCleanName());
+			}
+			else {
+				bot->SetGuild(GUILD_NONE);
+				Message(Chat::White, "%s left the guild.", bot->GetCleanName());
+			}
+			return;
+		}
+
 		uint32 char_id;
 		Client* client = entity_list.GetClientByName(gc->othername);
 

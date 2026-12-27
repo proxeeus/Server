@@ -853,6 +853,7 @@ public:
 	void SendGuildTributeDonatePlatReply(GuildTributeDonatePlatRequest_Struct* in, uint32 favor);
 	void SetGuildRank(uint32 rank);
 	void SetGuildID(uint32 guild_id);
+	void CreateOwnGuild(const std::string& guild_name);
 	void SendGuildMOTD(bool GetGuildMOTDReply = false);
 	void SendGuildURL();
 	void SendGuildChannel();

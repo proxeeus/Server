@@ -2195,6 +2195,22 @@ bool Mob::HasNPCSpecialAtk(const char* parse) {
 	return HasAllAttacks;
 }
 
+// The guild tag over a PlayerBot's head. Cosmetic: no membership behind it.
+// Rolled once and kept for as long as this PlayerBot lives. Every spawn packet
+// used to roll again, so the tag changed or vanished whenever a player zoned,
+// and two players saw two different guilds on the same PlayerBot.
+uint32 NPC::GetPlayerBotGuildTag()
+{
+	if (!RuleB(PlayerBots, PlayerBotsCanBeGuilded)) {
+		return 0xFFFFFFFF;
+	}
+	if (!m_playerbot_guild_rolled) {
+		m_playerbot_guild_tag    = database.GetPlayerBotGuildId();
+		m_playerbot_guild_rolled = true;
+	}
+	return m_playerbot_guild_tag;
+}
+
 void NPC::FillSpawnStruct(NewSpawn_Struct* ns, Mob* ForWho)
 {
 	Mob::FillSpawnStruct(ns, ForWho);
@@ -2208,13 +2224,7 @@ void NPC::FillSpawnStruct(NewSpawn_Struct* ns, Mob* ForWho)
 	if (IsPlayerBotNPC()) {
 		ns->spawn.is_npc = 0;
 		ns->spawn.NPC = 0;
-		if (RuleB(PlayerBots, PlayerBotsCanBeGuilded)) {
-			auto guildId = database.GetPlayerBotGuildId();
-			ns->spawn.guildID = guildId;
-		}
-		else {
-			ns->spawn.guildID = 0xFFFFFFFF;
-		}
+		ns->spawn.guildID = GetPlayerBotGuildTag();
 		ns->spawn.runspeed = 0.7f;
 		//ns->spawn.runspeed = 1.0; // test?
 	}

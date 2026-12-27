@@ -35,9 +35,11 @@
 #include "trilogy_client.h"
 #include "zone.h"
 #include "zonedb.h"
+#include "worldserver.h"
 
 extern EntityList  entity_list;
 extern Zone       *zone;
+extern WorldServer worldserver;
 extern uint32      numclients;
 
 PlayerBotChatEngine playerbot_chat;
@@ -1402,6 +1404,7 @@ bool PlayerBotChatEngine::LoadContent(std::string &summary_out)
 		m_bad_channel_rows.size()
 	);
 
+	summary_out += ", " + LoadScenes();
 	LogInfo("[pbchat] content loaded: {}", summary_out);
 
 	// [17.1 F] Moderation rides the content load: a zone boot and a
@@ -1426,6 +1429,8 @@ void PlayerBotChatEngine::OnZoneBoot()
 	m_recent_utterances.clear();
 	m_pending.clear();
 	m_threads.clear();
+	m_live_scenes.clear();
+	m_next_guild_scene_ms     = NowMs() + 60000;
 	m_next_thread_id          = 1;
 	m_opens_this_hour         = 0;
 	m_group_opens_this_hour   = 0;
@@ -1482,6 +1487,7 @@ void PlayerBotChatEngine::Process()
 	const uint64 now = NowMs();
 
 	ExpireTransients(now);
+	ProcessScenes(now);
 
 	// Drain due emissions.  Copy them out first: Emit() feeds Overhear(),
 	// which can push new entries into m_pending mid-loop.
@@ -3101,6 +3107,9 @@ void PlayerBotChatEngine::Overhear(Mob *speaker, uint8 chan_num, const std::stri
 	// whole reason a reply never invalidates its own siblings.
 	if (chain_depth == 0) {
 		BeginWave();
+		if (speaker->IsClient() && !m_scenes.empty() && SceneHeard(speaker, chan_num, msg)) {
+			return;
+		}
 	}
 
 	DispatchToScope(speaker, chan_num, msg, chain_depth, nullptr, language);
@@ -4044,13 +4053,16 @@ void PlayerBotChatEngine::EmitChannel(Mob *talker, uint8 chan_num, const std::st
 		}
 
 		case ChatChannel_Guild: {
-			// [17.1 F] Guildmates in this zone. A bot is not a Client, so the
-			// world relay (Client-sender only) is not available; zone-local is
-			// the honest scope and matches what the engine can hear.
+			// The whole guild, in every zone, by the same road a player's line
+			// takes: world hands it back to all zones, this one included.
 			const uint32 gid = ChatGuildID(talker);
 			if (!IsRealGuild(gid)) {
 				break;
 			}
+			if (worldserver.SendGuildMessageFromName(name, gid, language, text)) {
+				break;
+			}
+			// World is away: at least the guildmates standing here.
 			for (const auto &e : entity_list.GetClientList()) {
 				Client *to = e.second;
 				if (!to || !to->Connected() || to->GuildID() != gid) {
@@ -4090,6 +4102,11 @@ void PlayerBotChatEngine::NotifySlay(Mob *killer, Mob *victim)
 	// A PlayerBot killer is deliberately NOT handled here: EVENT_NPC_SLAY is
 	// delivered to Lua as `event_slay` (ConvertLuaEvent folds the two), so
 	// Player_Bot.lua already fires for it and a second line would double up.
+	EnsureLoaded();
+	if ((killer->IsBot() || killer->IsClient()) && SceneKill(killer, victim)) {
+		NudgeMood(killer, kMoodKill);
+		return;
+	}
 	if (killer->IsBot()) {
 		killer->CastToBot()->OnChatSlay(victim);
 	}
@@ -4230,6 +4247,11 @@ void PlayerBotChatEngine::NotifyLevelUp(Client *who, uint8 new_level)
 		NudgeMood(v, kMoodDing);
 	}
 
+	if (SceneEvent(who, "ding", {{"target", who->GetCleanName()}, {"ding_level", std::to_string(new_level)}})) {
+		++m_stat_ev_ding;
+		return;
+	}
+
 	if (voices.empty() || !zone->random.Roll(kDingGratsChance)) {
 		return;
 	}
@@ -4308,6 +4330,11 @@ void PlayerBotChatEngine::NotifyGroupDeath(Mob *dead)
 	CollectGroupVoices(dead, dead, voices);
 	for (Mob *v : voices) {
 		NudgeMood(v, kMoodGroupDeath);
+	}
+
+	if ((dead->IsClient() || dead->IsBot()) && SceneEvent(dead, "death", {{"target", ChatDisplayName(dead)}})) {
+		++m_stat_ev_death;
+		return;
 	}
 
 	if (voices.empty() || !zone->random.Roll(kDeathCondolenceChance)) {
@@ -4812,6 +4839,14 @@ void PlayerBotChatEngine::SpontaneousTick(uint64 now_ms)
 
 	if (ZoneTextPressureHigh()) {
 		base_prob *= 0.5;
+	}
+
+	// Written conversations first; the stock one-liners below only fill the gaps.
+	if (SceneTick(candidates, base_prob, zone_budget_left, now_ms)) {
+		return;
+	}
+	if (!m_scenes.empty() && !zone->random.Roll(25)) {
+		return;
 	}
 
 	// [19.20] GROUP VOICE runs first and on its own budget. Boosting the

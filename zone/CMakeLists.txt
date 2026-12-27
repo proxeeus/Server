@@ -137,6 +137,7 @@ SET(zone_sources
     playerbot_chat.cpp
     playerbot_namegen.cpp
     playerbot_native.cpp
+    playerbot_scenes.cpp
     position.cpp
     qglobals.cpp
     queryserv.cpp

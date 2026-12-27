@@ -1,37 +1,39 @@
 #include "../bot_command.h"
 
+// ^guildremove [all]
 void bot_command_guildremove(Client* bot_owner, const Seperator* sep)
 {
-	if (helper_command_alias_fail(bot_owner, "bot_command_guildinvite", sep->arg[0], "guildremove"))
+	if (helper_command_alias_fail(bot_owner, "bot_command_guildremove", sep->arg[0], "guildremove")) {
 		return;
-
-	if (!bot_owner->IsInAGuild())
-	{
-		bot_owner->Message(Chat::White, "You need to belong to a guild.");
+	}
+	if (helper_is_help_or_usage(sep->arg[1])) {
+		bot_owner->Message(Chat::White, "usage: <target_bot> %s | %s all", sep->arg[0], sep->arg[0]);
 		return;
 	}
 
-	if (!bot_owner->GetTarget())
-	{
-		bot_owner->Message(Chat::White, "You need a valid target.");
+	if (!strcasecmp(sep->arg[1], "all")) {
+		for (Bot* b : entity_list.GetBotsByBotOwnerCharacterID(bot_owner->CharacterID())) {
+			if (b && b->IsInAGuild()) {
+				b->SetGuild(GUILD_NONE);
+			}
+		}
+		database.QueryDatabase(fmt::format(
+			"DELETE g FROM bot_guilds g JOIN bot_data d ON d.bot_id = g.bot_id WHERE d.owner_id = {}",
+			bot_owner->CharacterID()
+		));
+		bot_owner->Message(Chat::White, "None of your bots is in a guild now.");
 		return;
 	}
 
 	auto my_bot = ActionableBots::AsTarget_ByBot(bot_owner);
-	if (!my_bot)
-	{
-		bot_owner->Message(Chat::White, "You must target a bot that you own to use this command.");
+	if (!my_bot) {
+		bot_owner->Message(Chat::White, "Target one of your bots, or use %s all.", sep->arg[0]);
 		return;
 	}
-
-	auto query = StringFormat("select * from bot_guilds where bot_id=%i", my_bot->GetBotID());
-	auto results = database.QueryDatabase(query);
-	if (results.RowCount() == 0)
-	{
-		bot_owner->Message(Chat::White, "This Bot doesn't belong to any guild.");
+	if (!my_bot->IsInAGuild()) {
+		bot_owner->Message(Chat::White, "%s is not in a guild.", my_bot->GetCleanName());
 		return;
 	}
-
-	database.botdb.DeleteBotGuild(my_bot->GetBotID());
-	bot_owner->Message(Chat::White, "Successfully removed the Bot from your guild.");
+	my_bot->SetGuild(GUILD_NONE);
+	bot_owner->Message(Chat::White, "%s left the guild.", my_bot->GetCleanName());
 }

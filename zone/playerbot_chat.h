@@ -30,6 +30,7 @@
 
 #include "../common/types.h"
 
+class Bot;
 class Client;
 class Mob;
 
@@ -329,6 +330,50 @@ namespace PlayerBotChat {
 		std::vector<uint16> participants;
 	};
 
+	// A scene: a short conversation written in advance. See playerbot_scenes.cpp.
+	constexpr int kSceneRoles = 3;
+
+	struct SceneLine {
+		uint8       role = 0;   // 0 = A
+		std::string text;
+	};
+
+	struct Scene {
+		uint32                          id        = 0;
+		std::string                     name;
+		uint32                          channels  = 0;    // 1 << channel number
+		std::string                     event;            // empty = small talk
+		std::vector<std::string>        keywords;         // event "heard": what a player said
+		uint32                          weight    = 100;
+		uint8                           level_min = 1;
+		uint8                           level_max = 100;
+		uint32                          classes[kSceneRoles] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+		std::vector<uint16>             races[kSceneRoles];   // empty = any
+		uint8                           roles     = 0;
+		std::vector<SceneLine>          lines;
+		std::unordered_set<std::string> needs;            // placeholders in the script
+	};
+
+	struct SceneFact {
+		std::string value;
+		std::string extra;      // for a named mob, what it drops
+		uint8       level_min = 1;
+		uint8       level_max = 100;
+	};
+
+	struct LiveScene {
+		uint32                             scene_id = 0;
+		std::string                        name;
+		uint8                              channel  = 0;
+		bool                               event    = false;
+		std::vector<uint16>                cast;          // entity ids, resolved at every line
+		std::vector<SceneLine>             lines;
+		std::map<std::string, std::string> vars;
+		size_t                             next     = 0;
+		uint64                             due_ms   = 0;
+		uint8                              pauses   = 0;
+	};
+
 	struct PendingEmission {
 		uint16      listener_id = 0;     // resolved through entity_list at fire time
 		uint64      due_ms      = 0;
@@ -597,6 +642,12 @@ public:
 	// (MakeNameUnique appends digits to the entity name); never GetName().
 	static const char *ChatDisplayName(Mob *m);
 
+	// #pbchat scene. No client: PlayerBots anywhere in the zone.
+	bool ForceScene(Client *c, const char *name);
+
+	// A bot was taken into its owner's guild; the guild says hello.
+	void NotifyGuildJoin(Bot *who);
+
 	static bool IsPlayerBot(Mob *m);
 	static bool IsChatBot(Mob *m);          // PB, or Bot with chat_enabled
 
@@ -624,6 +675,37 @@ public:
 	static const char *StateBitName(uint16 bit);
 
 private:
+	// ---- scenes, playerbot_scenes.cpp ----
+	std::string LoadScenes();
+	bool CanJoinScene(Mob *m, bool in_fight_ok, uint64 now_ms) const;
+	bool ResolveSceneFacts(
+		const PlayerBotChat::Scene         &scene,
+		const std::vector<Mob *>           &cast,
+		std::map<std::string, std::string> &vars
+	);
+	bool StartScene(
+		const std::vector<Mob *>           &pool,
+		uint8                               channel,
+		const std::string                  &event,
+		uint64                              now_ms,
+		std::map<std::string, std::string>  vars  = {},
+		Mob                                *first = nullptr,
+		const std::string                  &heard = "",
+		const std::string                  &only  = ""
+	);
+	void ProcessScenes(uint64 now_ms);
+	bool SceneHeard(Mob *speaker, uint8 chan_num, const std::string &msg);
+	bool SceneTick(const std::vector<Mob *> &candidates, double base_prob, bool zone_budget_left, uint64 now_ms);
+	bool SceneEvent(Mob *who, const std::string &event, const std::map<std::string, std::string> &vars, bool guild_only = false);
+	bool SceneKill(Mob *killer, Mob *victim);
+	std::vector<Mob *> GuildVoices(uint32 guild_id) const;
+
+	std::vector<PlayerBotChat::Scene>                              m_scenes;
+	std::unordered_map<std::string, std::vector<PlayerBotChat::SceneFact>> m_facts;
+	std::vector<PlayerBotChat::LiveScene>                          m_live_scenes;
+	uint64                                                         m_next_guild_scene_ms = 0;
+	uint64                                                         m_stat_scenes         = 0;
+
 	struct Candidate {
 		Mob                           *listener = nullptr;
 		uint32                         category = 0;

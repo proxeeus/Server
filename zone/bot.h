@@ -224,6 +224,8 @@ public:
 	inline bool IsInGuild(uint32 in_gid) const { return (in_gid == _guildId && IsInAGuild()); }
 	inline uint32 GuildID() const { return _guildId; }
 	inline uint8	GuildRank()	const { return _guildRank; }
+	void JoinOwnersGuild(Client* owner); // ^guildinvite and /guildinvite, with the answers
+	void SetGuild(uint32 guild_id); // saved, and the tag changes at once; GUILD_NONE = out
 
 	// Class Methods
 	bool IsValidRaceClassCombo();
