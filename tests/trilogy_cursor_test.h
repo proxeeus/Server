@@ -42,6 +42,8 @@ public:
 		TEST_ADD(TrilogyCursorTest::ThrownWeaponSplit);
 		TEST_ADD(TrilogyCursorTest::OneDeliveryAtATime);
 		TEST_ADD(TrilogyCursorTest::RefusedDuplicateIsKept);
+		TEST_ADD(TrilogyCursorTest::BagWaitsForItsContents);
+		TEST_ADD(TrilogyCursorTest::FullBagReachesTheCursor);
 		TEST_ADD(TrilogyCursorTest::RandomMoves);
 	}
 
@@ -197,6 +199,95 @@ private:
 		TEST_ASSERT(q.RefusedDuplicate());
 		TEST_ASSERT(!q.RefusedDuplicate()); // the next {0, -1, 0} is a real destroy
 		TEST_ASSERT(q.Cleared() != nullptr);
+	}
+
+	static TrilogyCursor::Delivery Bag(uint32_t id)
+	{
+		return TrilogyCursor::Delivery{id, 1, {}, TrilogyCursor::CursorOpcode(1), true};
+	}
+
+	void BagWaitsForItsContents()
+	{
+		TrilogyCursor::DeliveryQueue q;
+		TEST_ASSERT(q.Offer(Bag(50)) == nullptr);
+		TEST_ASSERT(q.FillingBag());
+		TEST_ASSERT(q.Cleared() == nullptr); // still filling
+		const auto *d = q.Settle();
+		TEST_ASSERT(d != nullptr && d->item_id == 50 && d->opcode == 0x7921);
+		TEST_ASSERT(!q.FillingBag());
+		TEST_ASSERT(q.Settle() == nullptr); // sent once
+		q.Pulled();
+
+		// One that arrives while the cursor is full goes out when it empties.
+		TEST_ASSERT(q.Offer(Bag(51)) == nullptr);
+		TEST_ASSERT(q.Settle() == nullptr);
+		TEST_ASSERT(!q.FillingBag());
+		d = q.Cleared();
+		TEST_ASSERT(d != nullptr && d->item_id == 51);
+	}
+
+	// The client's list and the bag it puts on the cursor: 0x494884 / 0x4dd0c2,
+	// and 0x496213 for an item sent straight to the cursor bag (slots 330-339).
+	struct BagClient {
+		struct Entry { int16_t slot; uint32_t id; bool bag; };
+		std::vector<Entry>      list;
+		uint32_t                cursor = 0;
+		std::map<int, uint32_t> inside;
+		int                     errors = 0;
+
+		void Listed(int16_t slot, uint32_t id, bool bag)
+		{
+			if (id == cursor) { ++errors; return; }
+			for (auto &e : list) if (e.slot < 30000 && e.id == id) { ++errors; return; }
+			list.push_back({slot, id, bag});
+		}
+		void Direct(int16_t slot, uint32_t id)
+		{
+			if (!cursor) { ++errors; return; }
+			inside[slot - 330] = id;
+		}
+		int Tick() // the slot it answers with, or -1
+		{
+			if (cursor) return -1;
+			for (size_t i = 0; i < list.size(); ++i) {
+				const Entry b = list[i];
+				if (b.slot >= 30000) continue;
+				cursor = b.id;
+				inside.clear();
+				list.erase(list.begin() + i);
+				if (b.bag)
+					for (auto it = list.begin(); it != list.end();) {
+						const int n = it->slot - 30000;
+						if (n < 0 || n % 100 != b.slot - 10000) { ++it; continue; }
+						inside[n / 100] = it->id;
+						it = list.erase(it);
+					}
+				return b.slot;
+			}
+			return -1;
+		}
+	};
+
+	void FullBagReachesTheCursor()
+	{
+		using namespace TrilogyCursor;
+		for (int key : {0, 7, kBagKeys - 1}) {
+			BagClient c;
+			for (int i = 0; i < 10; ++i) c.Listed(BagContentWireSlot(key, i), 100 + i / 2, false);
+			TEST_ASSERT(c.Tick() == -1); // contents alone are never picked up
+			c.Listed(BagWireSlot(key), 50, true);
+			TEST_ASSERT(IsBagWireSlot(static_cast<uint32_t>(c.Tick())));
+			TEST_ASSERT(c.cursor == 50 && c.inside.size() == 10 && c.list.empty() && c.errors == 0);
+			for (int i = 0; i < 10; ++i) TEST_ASSERT(c.inside[i] == static_cast<uint32_t>(100 + i / 2));
+		}
+		TEST_ASSERT(!IsBagWireSlot(0) && !IsBagWireSlot(4000) && !IsBagWireSlot(10100));
+
+		// The bag first and its contents straight after it: they are refused.
+		BagClient c;
+		c.Listed(0, 50, true);
+		c.Direct(330, 100);
+		c.Tick();
+		TEST_ASSERT(c.cursor == 50 && c.inside.empty() && c.errors == 1);
 	}
 
 	// The client: 0x463651 / 0x4a1c7c / 0x4870ed / 0x494884 / 0x4dd0c2.

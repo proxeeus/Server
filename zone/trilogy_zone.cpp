@@ -776,6 +776,8 @@ static constexpr uint16_t ZN_OP_ClassTrainSkill  = 0x4021;
 static constexpr uint16_t ZN_OP_GMZoneRequest = 0x4f21; // /zone leg 1: 84 B, zone @0x20; reply see dispatch
 static constexpr uint16_t ZN_OP_GMZoneRequest2 = 0x0822; // /zone leg 2: zone short name, NUL-terminated
 static constexpr uint16_t ZN_OP_GMGoto        = 0x6e20; // gotoname[30]+myname[30]+unknown[48]
+static constexpr uint16_t ZN_OP_MissingReagents = 0x2f21; // both ways: MissingReagents_Struct, 208 B
+static constexpr uint16_t ZN_OP_BeneathWorld  = 0x2420; // client -> zone, 16 B: int16 spawn id, pad, float y, x, z
 static constexpr uint16_t ZN_OP_GMSummon      = 0xc520; // charname[30]+gmname[30]+...
 static constexpr uint16_t ZN_OP_GMKill        = 0x6c20; // name[30]+gmname[30]+unknown[1]
 static constexpr uint16_t ZN_OP_GMKick        = 0x6d20; // name[30]+gmname[30]+unknown[1]
@@ -3596,6 +3598,40 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				}
 			}
 		}
+		else if (opcode == ZN_OP_MissingReagents && s.trilogy_client) {
+			// The client stopped a cast because components are missing and asks
+			// what they are called.
+			if (plen >= sizeof(Trilogy::structs::MissingReagents_Struct)) {
+				Trilogy::structs::MissingReagents_Struct mr{};
+				memcpy(&mr, payload, sizeof(mr));
+				memset(mr.name, 0, sizeof(mr.name));
+				bool any = false;
+				for (int i = 0; i < 6; ++i) {
+					const auto* item = mr.item_id[i] > 0 ? database.GetItem(mr.item_id[i]) : nullptr;
+					if (!item) continue;
+					strn0cpy(mr.name[i], item->Name, sizeof(mr.name[i]));
+					any = true;
+				}
+				if (any) {
+					SendApp(addr, port, s, ZN_OP_MissingReagents,
+					        reinterpret_cast<const uint8_t*>(&mr), sizeof(mr));
+				}
+			}
+		}
+		else if (opcode == ZN_OP_BeneathWorld && s.trilogy_client) {
+			// The player fell below the zone's underworld height.  The client has
+			// already put itself back on the safe point from NewZone (0x415083 ->
+			// 0x414e9b), so only note where the hole is.
+			if (plen >= 16) {
+				float y, x, z;
+				memcpy(&y, payload + 4,  4);
+				memcpy(&x, payload + 8,  4);
+				memcpy(&z, payload + 12, 4);
+				LogInfo("[TrilogyZone] [{}] fell under the world in [{}] at x={:.1f} y={:.1f} z={:.1f}; "
+				        "the client went back to the safe point",
+				        s.char_name, s.zone_short, x, y, z);
+			}
+		}
 		else if (opcode == ZN_OP_GMSummon && s.trilogy_client)
 			HandleGMSummon(addr, port, s, payload, plen);
 		else if (opcode == ZN_OP_GMSearchCorpse && s.trilogy_client)
@@ -4556,7 +4592,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				    payload[0] | (static_cast<uint32_t>(payload[1]) << 8) |
 				    (static_cast<uint32_t>(payload[2]) << 16) | (static_cast<uint32_t>(payload[3]) << 24));
 				// Fresh loot session — reset the wire slot map + retransmit dedup.
-				// MakeLootRequestPackets will re-assign wire slots 1..N via
+				// MakeLootRequestPackets will re-assign wire slots 0..N via
 				// HandleItemPacket ItemPacketLoot's AssignLootWireSlot.
 				s.trilogy_client->ResetLootSession();
 				EQApplicationPacket lootreqpkt(OP_LootRequest, 4);
@@ -4571,9 +4607,9 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		}
 		else if (opcode == ZN_OP_LootItem && s.trilogy_client) {
 			// LootingItem_Struct (16 bytes) — compatible with EQEmu LootingItem_Struct.
-			// Wire slot is a 1-based counter (our AssignLootWireSlot in
-			// HandleItemPacket; the client side is (not yet confirmed in the
-			// client)).  Convert back to the EQEmu
+			// Wire slot is the number we gave the item (AssignLootWireSlot in
+			// HandleItemPacket); the client sends it back as is (0x457cd6,
+			// 0x45cb52).  Convert back to the EQEmu
 			// corpse slot using the per-session wire→emu map that was populated when
 			// MakeLootRequestPackets was translated outbound.
 			if (plen >= 16) {
@@ -4653,6 +4689,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				        s.trilogy_client->GetName());
 				s.trilogy_client->Handle_OP_LootItem(&lootitempkt);
 				LogInfo("[TRILOGY-LOOT] ZN_OP_LootItem: Handle_OP_LootItem returned; flushing echo");
+				s.trilogy_client->SettleCursorDeliveries(); // a bag, now that its contents are in
 				s.trilogy_client->FlushPendingLootEcho();
 				LogInfo("[TRILOGY-LOOT] ZN_OP_LootItem: echo flushed");
 			}
@@ -7405,6 +7442,8 @@ void TrilogyZoneServer::SendPlayerProfile(const std::string& addr, int port, Ses
 	// ---- character_bind (bind points) ----
 	// Trilogy PP: bind_point_zone[20] = primary, start_point_zone[4][20] = others
 	// bind_location[3][5]: [coord_type][slot], coord_type: 0=y, 1=x, 2=z
+	static_assert(offsetof(Trilogy::structs::PlayerProfile_Struct, bind_location) == 3832,
+	              "the client reads the bind point at 3832/3852/3872");
 	{
 		auto q = fmt::format(
 			"SELECT cb.`slot`, cb.`zone_id`, cb.`x`, cb.`y`, cb.`z`, cb.`heading`,"
@@ -12494,7 +12533,7 @@ void TrilogyZoneServer::HandleShopPlayerBuy(const std::string& addr, int port, S
 			s.trilogy_client->Message(Chat::Red, "Your inventory appears full now!");
 			return;
 		}
-		free_slot = 33; // EQ::invslot::slotCursor — delivered via OP_SummonedItem (0x7821)
+		free_slot = 33; // EQ::invslot::slotCursor — goes through the cursor queue
 	}
 
 	const uint64 cost = static_cast<uint64>(e.price) * static_cast<uint64>(qty);
@@ -15508,6 +15547,7 @@ void TrilogyZoneServer::Tick()
 		// Regen mana held back during a cast, loot or trade (see InputHoldActive).
 		if (s.trilogy_client) {
 			s.trilogy_client->FlushDeferredMana();
+			s.trilogy_client->SettleCursorDeliveries();
 		}
 
 		// Paced OP_SpecialMesg drain: see QueueTextPacket in trilogy_client.
@@ -17801,7 +17841,10 @@ void TrilogyZoneServer::OnMoveItem(const std::string& addr, int port, Session& s
 	const uint32_t from_wire = mi->from_slot;
 	const uint32_t to_wire   = mi->to_slot;
 
-	if (from_wire == 0 && to_wire == 0) {
+	// A bag sent with its contents answers with its own slot instead of 0.
+	const bool listed_bag = TrilogyCursor::IsBagWireSlot(from_wire);
+
+	if ((from_wire == 0 || listed_bag) && to_wire == 0) {
 		// The client took the item we sent onto its cursor (0x4dd0c2).
 		s.trilogy_client->OnClientCursorPulled();
 		s.cursor_from_db = -1;
@@ -17810,12 +17853,13 @@ void TrilogyZoneServer::OnMoveItem(const std::string& addr, int port, Session& s
 		        s.char_id, s.trilogy_client->GetCursorState().ItemId(), s.cursor_from_db);
 		return;
 	}
-	if (from_wire == 0 && to_wire == 0xFFFFFFFFu && s.trilogy_client->OnClientRefusedDuplicate()) {
+	if ((from_wire == 0 || listed_bag) && to_wire == 0xFFFFFFFFu &&
+	    s.trilogy_client->OnClientRefusedDuplicate()) {
 		LogInfo("[TrilogyZone] MoveItem char={} client refused a second item {} while holding one; "
 		        "kept for later", s.char_id, s.trilogy_client->GetCursorState().ItemId());
 		return;
 	}
-	if (from_wire == to_wire) return;
+	if (from_wire == to_wire || listed_bag) return;
 
 	HandleMoveItem(addr, port, s, payload, plen);
 	if (from_wire == 0 || to_wire == 0) SyncCursorState(s);
