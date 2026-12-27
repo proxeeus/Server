@@ -1931,7 +1931,7 @@ void SharedDatabase::LoadCharacterInspectMessage(uint32 character_id, InspectMes
 	auto results = QueryDatabase(query);
 	memset(message, '\0', sizeof(InspectMessage_Struct));
 	for (auto& row = results.begin(); row != results.end(); ++row) {
-		memcpy(message, row[0], sizeof(InspectMessage_Struct));
+		strn0cpy(message->text, row[0] ? row[0] : "", sizeof(message->text));
 	}
 }
 
