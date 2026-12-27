@@ -292,12 +292,11 @@ struct EnterWorld_Struct
 ** Direction:   login server -> client
 ** Source:      eqmain.dll 0x10021c20 case 4 (client opcode 0x0004)
 **
-** CLIENT DISAGREES: the client does not read fixed offsets.  It reads a
-** NUL-terminated session id, then a second NUL-terminated string (kept at
-** 0x10104cec), then an int32 (0x101258c8), each starting right after the
-** previous one.  The fixed layout below only lines up when session_id is
-** exactly 9 characters; with a shorter id ("ls#5") the second string and the
-** int32 are read out of the zero padding inside session_id.
+** Not used to build the packet: TrilogyNet::SessionId does (trilogy_net.h).
+** The client does not read fixed offsets.  It reads a NUL-terminated session
+** id, then a second NUL-terminated string (kept at 0x10104cec), then an int32
+** (0x101258c8), each starting right after the previous one, so the layout
+** below is only right for a session_id of exactly 9 characters.
 */
 struct SessionId_Struct
 {
@@ -525,7 +524,9 @@ struct ZoneUnavail_Struct
 **          offset 4; 0x4b03eb then builds the player from offset 4.  Confirmed
 **          there: name 5, zone 35, y/x/z/heading 56-68, guildeqid 148, class
 **          157, race 158, gender 160, level 161, walk/runspeed 236/240,
-**          Surname 280, deity 302.  The entity id is the int32 at 132.
+**          Surname 280, deity 302.  The entity id is the int32 at 132: left 0
+**          on purpose, HandleZoneInComplete's type 0x10 appearance finds the
+**          player as spawn 0 and gives it its id.
 ** Size:    312 bytes
 **
 ** Server fills this after loading PlayerProfile and sends it to spawn the
@@ -2327,9 +2328,8 @@ struct InspectAnswer_Struct
 // action (+156) set (0x4818cb, len 0xa0).  0x21ec -> 0x495d83 checks action == 1,
 // then moves the player to zoneName/y/x/z (+4, +36..+44) of the stored request.
 // The corpse entity ID drives lookup on the caster side.
-// CLIENT DISAGREES on fullGMRez: 0x495d83 applies resurrection sickness when
-// the dword at +48 is < 100 and restores full HP/mana with none when >= 100, so
-// 1 is an ordinary rez.  The server always sends 0.
+// restorePercent: 0x495d83 applies resurrection sickness when the dword at +48
+// is < 100 and restores full HP/mana with none when >= 100.
 struct Resurrect_Struct
 {
 /*000*/	uint32	corpseEntityID;                        // corpse spawn id in caster's zone
@@ -2338,7 +2338,7 @@ struct Resurrect_Struct
 /*036*/	float	y;                                     // corpse position
 /*040*/	float	x;
 /*044*/	float	z;
-/*048*/	uint32	fullGMRez;                             // 1 = full-XP GM rez
+/*048*/	uint32	restorePercent;                        // 100 = full restore, no sickness
 /*052*/	char	targetName[PC_MAX_NAME_LENGTH];        // corpse owner's char name (drives popup)
 /*082*/	uint8	unknown082[6];
 /*088*/	char	casterName[PC_MAX_NAME_LENGTH];        // caster's char name (shown in popup)

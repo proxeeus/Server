@@ -37,6 +37,7 @@
 #include "../common/crc32.h"
 #include "../common/compression.h"
 #include "../common/eqemu_logsys.h"
+#include "../common/patches/trilogy_net.h"
 #include "../common/patches/trilogy_structs.h"
 #include "../common/eq_packet_structs.h"
 #include "../common/eq_constants.h"
@@ -2571,12 +2572,10 @@ void TrilogyZoneServer::OnDatagram(const std::string& addr, int port, Session& s
 				// retry on the next Tick.
 			}
 		}
-		o += 2;
 	}
-	if (hdr1 & 0x10)       { if (o + 1 > size - 4) return; o += 1; }
-	if (hdr1 & 0x20)       { if (o + 2 > size - 4) return; o += 2; }
-	if (hdr1 & 0x40)       { if (o + 4 > size - 4) return; o += 4; }
-	if (hdr1 & 0x80)       { if (o + 8 > size - 4) return; o += 8; }
+	// Past the ack and its mask bytes.  Only the 0x04 form above is cumulative.
+	o += TrilogyNet::AckBytes(hdr1);
+	if (o > size - 4) return;
 
 	uint16_t cli_arq = 0;
 	bool     has_arq = (hdr0 & HDR0_ARQ) != 0;
@@ -17133,7 +17132,7 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 		constexpr uint64_t WINDOW_MS       = 100;
 		constexpr size_t   QUEUE_HARD_CAP  = 10000;  // ~10MB worst case; #repop ≈ 3000
 
-		const int  frags        = static_cast<int>(plen >> 9);
+		const int  frags        = TrilogyNet::ExtraFragments(plen);
 		const bool ratelimitable = !s.draining_outbound
 		                        && s.state == CONNECTED
 		                        && opcode != ZN_OP_MobUpdate
@@ -17200,7 +17199,7 @@ void TrilogyZoneServer::SendApp(const std::string& addr, int port, Session& s,
 	bool first = !s.seq_sent;
 	s.seq_sent = true;
 
-	int frags = static_cast<int>(plen >> 9);
+	const int frags = TrilogyNet::ExtraFragments(plen);
 
 	if (frags > 0) {
 		// Fragment path always uses ARQ (fire-and-forget packets should never fragment).

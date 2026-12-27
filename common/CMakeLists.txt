@@ -664,6 +664,7 @@ SET(common_headers
     patches/trilogy.h
     patches/trilogy_crypto.h
     patches/trilogy_limits.h
+    patches/trilogy_net.h
     patches/trilogy_ops.h
     patches/trilogy_structs.h
     patches/trilogy_weapon_models.h
@@ -756,6 +757,7 @@ SOURCE_GROUP(Patches FILES
     patches/trilogy.h
     patches/trilogy_crypto.h
     patches/trilogy_limits.h
+    patches/trilogy_net.h
     patches/trilogy_ops.h
     patches/trilogy_structs.h
     patches/trilogy_weapon_models.h

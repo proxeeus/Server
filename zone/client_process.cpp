@@ -1094,7 +1094,7 @@ void Client::OPRezzAnswer(uint32 Action, uint32 SpellID, uint16 ZoneID, uint16 I
 			}
 
 			SpellOnTarget(resurrection_sickness_spell_id, this);
-		} else if (SpellID == SPELL_DIVINE_REZ) {
+		} else if (SpellID == SPELL_DIVINE_REZ || SpellID == SPELL_CUSTOMER_SERVICE_REZ) {
 			if (RuleB(Spells, BuffsFadeOnDeath)) {
 				BuffFadeNonPersistDeath();
 			}

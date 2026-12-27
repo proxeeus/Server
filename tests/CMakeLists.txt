@@ -26,6 +26,7 @@ SET(tests_headers
 	guild_war_test.h
 	soulmarks_test.h
 	trilogy_motion_test.h
+	trilogy_net_test.h
 	trilogy_rebind_test.h
 )
 
