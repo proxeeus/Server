@@ -21,6 +21,7 @@
 #include "client.h"
 #include "trilogy_appearance.h"
 #include "trilogy_cursor.h"
+#include "trilogy_loot.h"
 #include "trilogy_swings.h"
 #include "../common/eq_stream_intf.h"
 #include "../common/patches/trilogy_structs.h"
@@ -154,6 +155,7 @@ public:
 	~TrilogyClient() override = default;
 
 	bool IsTrilogyClient() const override { return true; }
+	bool SendSensedTrap(float x, float y) override;
 
 	// Kick (override) — put the kick on the wire before flipping client_state.
 	//
@@ -392,7 +394,11 @@ public:
 	// EnqueueOrSendSummonedItem, which sends one item at a time.  The
 	// OnClientCursor* calls come from TrilogyZoneServer::OnMoveItem and from the
 	// few places where the server empties the cursor itself.
-	void EnqueueOrSendSummonedItem(uint32_t item_id, int16_t charges, const uint8_t* wire, uint32_t size);
+	void EnqueueOrSendSummonedItem(uint16_t opcode, uint32_t item_id, int16_t charges,
+	                               const uint8_t* wire, uint32_t size);
+	// Sends a bag that was waiting for its contents.  Called every tick, and
+	// after a loot so the bag goes out before the loot echo.
+	void SettleCursorDeliveries();
 	void OnClientCursorPulled();
 	void OnClientCursorHolding(uint32_t item_id, int16_t charges);
 	void OnClientCursorCleared();
@@ -420,7 +426,7 @@ public:
 	// outbound ItemPacketLoot, assign the next sequential wire index (1..30) and store
 	// the mapping wire_slot → emu_slot on TrilogyClient.  Inbound OP_LootItem uses the
 	// reverse lookup to recover the correct emu slot for Handle_OP_LootItem dispatch.
-	// Resets on every OP_LootRequest so each corpse open starts fresh at counter=1.
+	// Resets on every OP_LootRequest so each corpse open starts fresh at slot 0.
 	//
 	// Also tracks the last processed LootingItem to dedupe ARQ retransmits — v29c's
 	// EQNetwork will re-send OP_LootItem if it thinks the server didn't ACK in time,
@@ -432,7 +438,7 @@ public:
 	// LootingItem packets at the Trilogy dispatch prevents the cooldown from tripping.
 
 	// Assign the next wire slot for an outbound corpse-item packet.  Called by
-	// HandleItemPacket for ItemPacketLoot.  Returns 0 (drops the item) if we've
+	// HandleItemPacket for ItemPacketLoot.  Returns -1 (drops the item) if we've
 	// already assigned 30 slots for the current loot session.
 	int16_t AssignLootWireSlot(int16_t emu_slot);
 
@@ -715,12 +721,11 @@ private:
 	// What is on the client's cursor and what is waiting for it.
 	TrilogyCursor::DeliveryQueue m_cursor_queue;
 	void SendCursorDelivery(const TrilogyCursor::Delivery* d);
+	bool SendCursorBagContents(uint32_t bag_item_id, int key);
+	int  m_cursor_bag_key = 0;
 
 	// Corpse loot slot renumbering state — see AssignLootWireSlot / ResetLootSession.
-	// v29c corpse UI is a 30-entry array indexed by 1-based wire slot.
-	static constexpr int kLootWireSlots = 30;
-	int16_t m_loot_wire_to_emu[kLootWireSlots] = {}; // wire slot 1..30 → EQEmu slot; 0 = unassigned
-	int16_t m_next_loot_wire_slot            = 1;    // 1..30; increments on assign
+	TrilogyLoot::SlotMap m_loot_slots;
 
 	// LootItem retransmit dedup — see IsDuplicateLootItem.  ARQ retransmits from the
 	// v29c client would otherwise trip Corpse::LootCorpseItem's cooldown check and

@@ -291,6 +291,7 @@ SET(zone_headers
     trilogy_appearance.h
     trilogy_cursor.h
     trilogy_inspect.h
+    trilogy_loot.h
     trilogy_motion.h
     trilogy_rebind.h
     trilogy_swings.h

@@ -20,6 +20,7 @@ SET(tests_headers
 	trilogy_appearance_test.h
 	trilogy_cursor_test.h
 	trilogy_inspect_test.h
+	trilogy_loot_test.h
 	trilogy_motion_test.h
 	trilogy_rebind_test.h
 )

@@ -13832,6 +13832,11 @@ void Client::Handle_OP_SenseTraps(const EQApplicationPacket *app)
 		{
 			auto diff = trap->m_Position - glm::vec3(GetPosition());
 
+			if ((diff.x != 0 || diff.y != 0) && SendSensedTrap(trap->m_Position.x, trap->m_Position.y)) {
+				trap->detected = true;
+				return;
+			}
+
 			if (diff.x == 0 && diff.y == 0)
 				Message(Chat::Skills, "You sense a trap right under your feet!");
 			else if (diff.x > 10 && diff.y > 10)

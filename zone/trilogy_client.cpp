@@ -1442,9 +1442,9 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 			// byte @12 slot, int16 @16 icon.  Bytes 4-7 are the ground object's
 			// id: stored at state+0x1014, it closes the window once the player
 			// walks away from that object (0x40c30a) and echoes it as dword 1 of
-			// its own 0xd720 close packet (0x4176a0).  CLIENT DISAGREES: we
-			// memset to zero and write ONLY player_id, open, type, slot, icon_nr,
-			// so drop_id goes out as 0 (no walk-away close, close echo carries 0).
+			// its own 0xd720 close packet (0x4176a0).  It is the number the object
+			// was spawned with (HandleGroundSpawn), and the 20 units the client
+			// closes at are the same 20 it lets the player click from (0x4cba05).
 			//
 			// CRITICAL: translate the EQEmu server-side entity ID to the wire
 			// spawn ID v29c knows the player by (m_player_spawn_id).  The
@@ -1452,6 +1452,7 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 			// player_id matches its own self-ID — sending the raw EQEmu GetID()
 			// makes v29c think the packet is for some other player and ignore it.
 			out.player_id  = TranslateId(in->player_id);
+			out.drop_id    = in->drop_id;
 			out.open       = static_cast<uint8_t>(in->open);
 			out.type       = static_cast<uint8_t>(in->type);
 			out.slot       = 0x0a; // always 10 slots
@@ -6931,19 +6932,10 @@ void TrilogyClient::HandleOutgoingLootItem(const EQApplicationPacket* app)
 	const uint32_t tr_looter = TranslateId(in_looter);
 
 	// Reverse the emu→wire loot slot mapping so the echo carries the same wire
-	// slot the client sent us.  Scan the small (30-entry) map; emu_slot=0 sentinel
-	// means unmapped so we fall back to slot_id-22 for the (rare) case where the
-	// echo runs for a slot we never emitted (shouldn't happen, but defensive).
-	int16_t echo_wire_slot = -1;
-	for (int i = 0; i < kLootWireSlots; ++i) {
-		if (m_loot_wire_to_emu[i] == emu->slot_id) {
-			echo_wire_slot = static_cast<int16_t>(i + 1);
-			break;
-		}
-	}
-	if (echo_wire_slot < 0) {
-		echo_wire_slot = static_cast<int16_t>(emu->slot_id - 22);
-	}
+	// slot the client sent us.  A slot we never sent stays -1, which the client
+	// reads as "you may not loot that item" (0x4960f2) instead of removing
+	// another one from the window.
+	const int16_t echo_wire_slot = m_loot_slots.WireSlot(static_cast<int16_t>(emu->slot_id));
 
 	m_pending_echo_out = {};
 	m_pending_echo_out.lootee    = static_cast<int32_t>(tr_lootee);
@@ -6986,28 +6978,81 @@ void TrilogyClient::FlushPendingLootEcho()
 // ============================================================
 // v29c cursor — deliveries, and the cursor rows behind them.
 //
-// The client keeps a list of its own for items sent with 0x7821, but destroys
-// one whose id is already on the cursor or on that list (0x494884).  Two of the
-// same gem bought in a row lost the second one that way.  So we hold them and
-// send the next when the cursor is empty; see trilogy_cursor.h.
+// The client keeps a list of its own for items sent with 0x7821 (0x7921 for a
+// bag, 0x7a21 for a book), but destroys one whose id is already on the cursor or
+// on that list (0x494884).  Two of the same gem bought in a row lost the second
+// one that way.  So we hold them and send the next when the cursor is empty; see
+// trilogy_cursor.h.
 // ============================================================
+
+bool BuildClassicItemFromInst(const EQ::ItemInstance* inst,
+                              Trilogy::structs::ClassicItem_Struct& ci, int16_t equip_slot);
+
+// What is in the bag about to be sent, if it is the front cursor row: only that
+// one can hold anything (BagContentBase).  True if something was sent.
+bool TrilogyClient::SendCursorBagContents(uint32_t bag_item_id, int key)
+{
+	auto r = database.QueryDatabase(fmt::format(
+	    "SELECT c.`slotid`, c.`itemid`, c.`charges` FROM `inventory` c "
+	    "INNER JOIN `inventory` b ON b.`charid`=c.`charid` AND b.`slotid`={} AND b.`itemid`={} "
+	    "WHERE c.`charid`={} AND c.`slotid` BETWEEN {} AND {} ORDER BY c.`slotid`",
+	    TrilogyCursor::kCursorSlot, bag_item_id, CharacterID(),
+	    TrilogyCursor::kCursorBagBase, TrilogyCursor::kCursorBagBase + 9));
+	if (!r.Success()) return false;
+
+	bool any = false;
+	for (auto row = r.begin(); row != r.end(); ++row) {
+		const int   index   = Strings::ToInt(row[0]) - TrilogyCursor::kCursorBagBase;
+		const int16 charges = static_cast<int16>(Strings::ToInt(row[2]));
+		auto*       inst    = database.CreateItem(Strings::ToUnsignedInt(row[1]), charges);
+		if (!inst) continue;
+		if (charges == 0x7FFF)                        inst->SetCharges(-1);
+		else if (charges == 0 && inst->IsStackable()) inst->SetCharges(1);
+
+		Trilogy::structs::ClassicItem_Struct ci{};
+		if (BuildClassicItemFromInst(inst, ci, TrilogyCursor::BagContentWireSlot(key, index))) {
+			m_tzs->SendToSession(m_session_key, TrilogyCursor::CursorOpcode(ci.itemclass),
+			                     reinterpret_cast<const uint8_t*>(&ci), static_cast<uint32_t>(sizeof(ci)));
+			LogInfo("[TRILOGY-LOOT] Cursor bag {}: sent content item_id={} index={} key={}",
+			        bag_item_id, inst->GetItem()->ID, index, key);
+			any = true;
+		}
+		safe_delete(inst);
+	}
+	return any;
+}
 
 void TrilogyClient::SendCursorDelivery(const TrilogyCursor::Delivery* d)
 {
 	if (!d) return;
-	LogInfo("[TRILOGY-LOOT] Cursor free — sending OP_SummonedItem item_id={} charges={} ({} bytes); waiting={}",
-	        d->item_id, d->charges, d->wire.size(), m_cursor_queue.Waiting());
-	m_tzs->SendToSession(m_session_key, 0x7821, d->wire.data(),
-	                     static_cast<uint32_t>(d->wire.size()));
+	LogInfo("[TRILOGY-LOOT] Cursor free — sending op=0x{:04x} item_id={} charges={} ({} bytes); waiting={}",
+	        d->opcode, d->item_id, d->charges, d->wire.size(), m_cursor_queue.Waiting());
+
+	std::vector<uint8_t> wire = d->wire;
+	if (d->opcode == TrilogyCursor::CursorOpcode(1) &&
+	    wire.size() == sizeof(Trilogy::structs::ClassicItem_Struct) &&
+	    SendCursorBagContents(d->item_id, m_cursor_bag_key)) {
+		reinterpret_cast<Trilogy::structs::ClassicItem_Struct*>(wire.data())->equipslot =
+		    TrilogyCursor::BagWireSlot(m_cursor_bag_key);
+		m_cursor_bag_key = (m_cursor_bag_key + 1) % TrilogyCursor::kBagKeys;
+	}
+	m_tzs->SendToSession(m_session_key, d->opcode, wire.data(), static_cast<uint32_t>(wire.size()));
 }
 
-void TrilogyClient::EnqueueOrSendSummonedItem(uint32_t item_id, int16_t charges,
+void TrilogyClient::SettleCursorDeliveries()
+{
+	SendCursorDelivery(m_cursor_queue.Settle());
+}
+
+void TrilogyClient::EnqueueOrSendSummonedItem(uint16_t opcode, uint32_t item_id, int16_t charges,
                                               const uint8_t* wire, uint32_t size)
 {
 	if (!wire || size == 0) return;
 
-	const auto* now = m_cursor_queue.Offer({item_id, charges, std::vector<uint8_t>(wire, wire + size)});
-	if (!now) {
+	const bool  is_bag = opcode == TrilogyCursor::CursorOpcode(1);
+	const auto* now    = m_cursor_queue.Offer(
+	    {item_id, charges, std::vector<uint8_t>(wire, wire + size), opcode, is_bag});
+	if (!now && !is_bag) {
 		LogInfo("[TRILOGY-LOOT] Cursor busy (item_id={}) — holding OP_SummonedItem item_id={}; waiting={}",
 		        m_cursor_queue.ItemId(), item_id, m_cursor_queue.Waiting());
 	}
@@ -7118,8 +7163,7 @@ void TrilogyClient::RebuildCursorFromDB()
 
 void TrilogyClient::ResetLootSession()
 {
-	for (int i = 0; i < kLootWireSlots; ++i) m_loot_wire_to_emu[i] = 0;
-	m_next_loot_wire_slot = 1;
+	m_loot_slots.Reset();
 	m_last_loot_lootee    = 0;
 	m_last_loot_wire_slot = -1;
 	m_last_loot_ts_ms     = 0;
@@ -7127,22 +7171,18 @@ void TrilogyClient::ResetLootSession()
 
 int16_t TrilogyClient::AssignLootWireSlot(int16_t emu_slot)
 {
-	if (m_next_loot_wire_slot > kLootWireSlots) {
+	const int16_t wire = m_loot_slots.Assign(emu_slot);
+	if (wire == TrilogyLoot::kNone) {
 		LogInfo("[TRILOGY-LOOT] AssignLootWireSlot: v29c 30-slot corpse array full, "
 		        "dropping emu_slot={} (over-cap items are invisible to the client)",
 		        emu_slot);
-		return 0;
 	}
-	const int16_t wire = m_next_loot_wire_slot++;
-	m_loot_wire_to_emu[wire - 1] = emu_slot;
 	return wire;
 }
 
 int16_t TrilogyClient::LookupLootEmuSlot(int16_t wire_slot) const
 {
-	if (wire_slot < 1 || wire_slot > kLootWireSlots) return -1;
-	const int16_t emu = m_loot_wire_to_emu[wire_slot - 1];
-	return (emu == 0) ? -1 : emu;
+	return m_loot_slots.EmuSlot(wire_slot);
 }
 
 bool TrilogyClient::IsDuplicateLootItem(uint32_t lootee, int16_t wire_slot)
@@ -7261,6 +7301,21 @@ int TrilogyClient::MaterializeCursorForBotTrade()
 void TrilogyClient::FinalizeCursorAfterBotTrade(int src_db)
 {
 	if (m_tzs) m_tzs->FinalizeCursorAfterBotTrade(this, src_db);
+}
+
+// ============================================================
+// SendSensedTrap — Sense Traps found something (0xf421)
+//
+// The client (0x496060) turns the player to face the spot and prints "You sense
+// a trap in this direction".  8 bytes, Y first: it hands them to its heading
+// routine 0x4a47f9 after the player's own Y and X.
+// ============================================================
+bool TrilogyClient::SendSensedTrap(float x, float y)
+{
+	const float spot[2] = { y, x };
+	m_tzs->SendToSession(m_session_key, 0xf421,
+	                     reinterpret_cast<const uint8_t*>(spot), sizeof(spot));
+	return true;
 }
 
 // ============================================================
@@ -8721,8 +8776,8 @@ bool BuildClassicItemFromInst(const EQ::ItemInstance* inst,
 // const void* inst; } — inst is a live pointer to EQ::ItemInstance.
 //
 // We extract the pointer, build a ClassicItem_Struct, and send it:
-//   ItemPacketLoot      → 0x5220 (OP_ItemOnCorpse), slot_id = loot slot
-//   ItemPacketLimbo     → itemclass opcode (6421/6521/6621), slot 0 (cursor)
+//   ItemPacketLoot      → 0x5220 item / 0x5320 bag / 0x5620 book, slot_id = loot slot
+//   ItemPacketLimbo     → 0x7821 item / 0x7921 bag / 0x7a21 book (the cursor)
 //   ItemPacketCharInventory → itemclass opcode, translated slot
 // ============================================================
 
@@ -8749,6 +8804,8 @@ void TrilogyClient::HandleItemPacket(const EQApplicationPacket* app)
 	// Trilogy loot slots pass through; cursor (limbo) is slot 0 in v29c.
 	int16_t equip_slot;
 	uint16_t wire_opcode;
+	bool to_cursor = false;
+	const int itemclass = inst->GetItem() ? inst->GetItem()->ItemClass : 0;
 
 	switch (pkt_type) {
 	case ItemPacketLoot: {
@@ -8759,15 +8816,15 @@ void TrilogyClient::HandleItemPacket(const EQApplicationPacket* app)
 		// translation would give the v29c client wire slots 1-8, 11, 12-32, 34 with
 		// gaps and a lone slot 34 that overflows the client's 30-entry corpse array.
 		//
-		// Renumber to sequential 1..30 (the client's 0x5220 handler, 0x496743
+		// Renumber to sequential 0..29 (the client's 0x5220 handler, 0x496743
 		// compare 0x2052, keeps a 30-entry list and takes a slot >= 30 as bag
 		// content of slot (n-30)/10) — the wire → emu mapping is stored
 		// on TrilogyClient so ZN_OP_LootItem's inbound handler can recover the
 		// correct emu slot for Handle_OP_LootItem.  Reset per LootRequest.
 		const int16_t wire = AssignLootWireSlot(slot_id);
-		if (wire == 0) return; // over-cap; dropped by AssignLootWireSlot
+		if (wire < 0) return; // over-cap; dropped by AssignLootWireSlot
 		equip_slot   = wire;
-		wire_opcode  = 0x5220; // OP_ItemOnCorpse
+		wire_opcode  = TrilogyCursor::LootOpcode(itemclass);
 		LogInfo("[TRILOGY-LOOT] HandleItemPacket ItemPacketLoot: emu_slot={} → wire_slot={} item_id={}",
 		        slot_id, equip_slot,
 		        inst->GetItem() ? inst->GetItem()->ID : 0);
@@ -8775,10 +8832,10 @@ void TrilogyClient::HandleItemPacket(const EQApplicationPacket* app)
 	}
 	case ItemPacketLimbo:
 		// Cursor delivery when cursor was already occupied (pre-RoF path in PutLootInInventory).
-		// Treat identically to ItemPacketTrade at slotCursor: send OP_SummonedItem (0x7821)
-		// so the v29c client receives the item on cursor.
+		// Treat identically to ItemPacketTrade at slotCursor.
 		equip_slot  = 0;
-		wire_opcode = 0x7821; // OP_SummonedItem — cursor delivery
+		wire_opcode = TrilogyCursor::CursorOpcode(itemclass);
+		to_cursor   = true;
 		break;
 	case ItemPacketTrade:
 		// Looted item delivery.  Same slot translation as ItemPacketCharInventory and
@@ -8790,8 +8847,11 @@ void TrilogyClient::HandleItemPacket(const EQApplicationPacket* app)
 		// bag (n-30)/10, index (n-30)%10, where bag 30 means the cursor.
 		// Using slot_id-1 for equipment slots would put an item in the wrong worn slot
 		// (e.g. slotPrimary=13 → 12=hands) and overwrite whatever is displayed there.
-		// • slotCursor (33): cursor delivery via OP_SummonedItem (0x7821), equip_slot=0.
-		// • cursor bag content (EQEmu 351-360): OP_ItemTradeIn (0x3120) at wire 330-339
+		// • slotCursor (33): cursor delivery (CursorOpcode), equip_slot=0.
+		// • cursor bag content (EQEmu 351-360), when the bag was just queued for
+		//   the cursor: nothing here.  SendCursorDelivery reads the contents from
+		//   the inventory and sends them ahead of the bag.
+		// • cursor bag content otherwise: OP_ItemTradeIn (0x3120) at wire 330-339
 		//   — the client files wire slots 330-339 into the cursor bag
 		//   ((n-30)/10 == 30 → cursor, 0x496213), but EQEmu
 		//   internally addresses cursor bag content at invbag::CURSOR_BAG_BEGIN (351).
@@ -8809,9 +8869,11 @@ void TrilogyClient::HandleItemPacket(const EQApplicationPacket* app)
 		if (slot_id >= 2000 && slot_id <= 2110) return;
 		if (slot_id == EQ::invslot::slotCursor) {
 			equip_slot  = 0;
-			wire_opcode = 0x7821; // OP_SummonedItem — cursor delivery
+			wire_opcode = TrilogyCursor::CursorOpcode(itemclass);
+			to_cursor   = true;
 		} else if (slot_id >= EQ::invbag::CURSOR_BAG_BEGIN &&
 		           slot_id <= EQ::invbag::CURSOR_BAG_END) {
+			if (m_cursor_queue.FillingBag()) return;
 			// Server 351..360 → wire 330..339 (the client's cursor-bag range,
 			// 0x496213).
 			equip_slot  = static_cast<int16_t>(slot_id - 21);
@@ -8842,7 +8904,7 @@ void TrilogyClient::HandleItemPacket(const EQApplicationPacket* app)
 		// item.equipSlot as 0..9 (below the station's slot count).  The 4000-4009 wire range only shows up in
 		// OP_MoveItem traffic (handled in TrilogyZoneServer::HandleMoveItem).
 		equip_slot  = slot_id;
-		wire_opcode = 0xfb20; // OP_StationItem
+		wire_opcode = TrilogyCursor::StationOpcode(itemclass);
 		LogInfo("[TRILOGY-TS] HandleItemPacket ItemPacketWorldContainer: bag_idx={} item_id={}",
 		        slot_id, inst->GetItem() ? inst->GetItem()->ID : 0);
 		break;
@@ -8974,10 +9036,9 @@ void TrilogyClient::HandleItemPacket(const EQApplicationPacket* app)
 	}
 
 	// Cursor deliveries go out one at a time, or the client destroys a second
-	// item of the same id (see trilogy_cursor.h).  ItemPacketLimbo, ItemPacketTrade@slotCursor, and
-	// (via ItemPacketLoot) OP_SummonedItem all share opcode 0x7821 wire-side.
-	if (wire_opcode == 0x7821) {
-		EnqueueOrSendSummonedItem(inst->GetItem() ? inst->GetItem()->ID : 0, inst->GetCharges(),
+	// item of the same id (see trilogy_cursor.h).
+	if (to_cursor) {
+		EnqueueOrSendSummonedItem(wire_opcode, inst->GetItem() ? inst->GetItem()->ID : 0, inst->GetCharges(),
 		                          reinterpret_cast<const uint8_t*>(&ci),
 		                          static_cast<uint32_t>(sizeof(ci)));
 	} else {

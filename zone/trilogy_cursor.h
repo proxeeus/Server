@@ -37,6 +37,9 @@
 //   0x4dd0c2  with the cursor empty, the next listed item is put on it, and
 //             the client says so: {slot, 0, 0}.  We send slot 0, so that
 //             arrives as {0, 0, 0} and means "the cursor is now FULL".
+//             A bag is emptied as it is put there, then filled from the list:
+//             bag slot 10000 + key, its contents 30000 + index * 100 + key.
+//             So the contents have to be on the list BEFORE the bag is taken.
 //
 // So after a drop from the cursor there can still be something on it: the item
 // that was displaced, or the rest of a stack.  ExecuteMove returns its slot.
@@ -84,6 +87,28 @@ inline int BagContentBase(int slot)
 	if (IsStageSlot(slot))            return kStageBagBegin + (slot - kStageBegin) * 10;
 	return -1;
 }
+
+// The client has one packet per kind of item (items.itemclass: 0 common, 1 bag,
+// 2 book), for its cursor, the loot window and a world container.  The last has
+// none for a bag.
+inline uint16_t CursorOpcode(int itemclass)
+{
+	return itemclass == 1 ? 0x7921 : itemclass == 2 ? 0x7a21 : 0x7821;
+}
+inline uint16_t LootOpcode(int itemclass)
+{
+	return itemclass == 1 ? 0x5320 : itemclass == 2 ? 0x5620 : 0x5220;
+}
+inline uint16_t StationOpcode(int itemclass) { return itemclass == 2 ? 0xfc20 : 0xfb20; }
+
+// Slots that tie a bag on the client's list to its contents (0x4dd0c2).
+constexpr int kBagKeys = 100;
+inline int16_t BagWireSlot(int key) { return static_cast<int16_t>(10000 + key); }
+inline int16_t BagContentWireSlot(int key, int index)
+{
+	return static_cast<int16_t>(30000 + index * 100 + key);
+}
+inline bool IsBagWireSlot(uint32_t wire) { return wire >= 10000 && wire < 10000 + kBagKeys; }
 
 struct Stack {
 	uint32_t item_id   = 0; // 0 = empty slot
@@ -227,6 +252,10 @@ struct Delivery {
 	uint32_t             item_id = 0;
 	int16_t              charges = 0;
 	std::vector<uint8_t> wire;
+	uint16_t             opcode = 0x7821;
+	// A bag whose contents may still be on their way into the inventory.  It
+	// waits for Settle, because the client needs the contents first.
+	bool                 filling = false;
 };
 
 // Follows what is on the client's cursor and releases one item at a time.  An
@@ -242,6 +271,16 @@ public:
 		m_pending.push_back(std::move(d));
 		return Release();
 	}
+
+	// Every bag has its contents by now.
+	const Delivery *Settle()
+	{
+		for (auto &d : m_pending) d.filling = false;
+		return Release();
+	}
+
+	// True while the last bag offered is still being filled.
+	bool FillingBag() const { return !m_pending.empty() && m_pending.back().filling; }
 
 	// {0, 0, 0}: the client moved the item we sent onto its cursor.
 	void Pulled()
@@ -295,7 +334,7 @@ public:
 private:
 	const Delivery *Release()
 	{
-		if (m_held || m_sent || m_pending.empty()) return nullptr;
+		if (m_held || m_sent || m_pending.empty() || m_pending.front().filling) return nullptr;
 		m_sent = std::move(m_pending.front());
 		m_pending.pop_front();
 		return &*m_sent;

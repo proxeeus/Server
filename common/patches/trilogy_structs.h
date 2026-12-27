@@ -587,10 +587,10 @@ struct ServerZoneEntry_Struct
 **          sky 330 and minclip/maxclip 364/368 from there.
 ** Size:    372 bytes
 **
-** CLIENT DISAGREES on the safe point: 0x414e9b moves the player to it by
-** copying 344 into the player's Y and 348 into X (the slots /loc prints first
-** and second, 0x4a93b9), so 344 is safe Y and 348 safe X.  The fields below
-** are named the other way round and the server writes the DB safe_x into 344.
+** The safe point is Y first: 0x414e9b moves the player to it by copying 344
+** into the player's Y and 348 into X (the slots /loc prints first and second,
+** 0x4a93b9).  The client goes there by itself when the player drops below
+** underworld (0x415083); 0x2420 only reports it.
 */
 struct NewZone_Struct
 {
@@ -610,8 +610,8 @@ struct NewZone_Struct
 /*330*/	int8	sky;
 /*331*/	float	unknown331;
 /*335*/	int8	unknown335[9];
-/*344*/	float	safe_x;
-/*348*/	float	safe_y;
+/*344*/	float	safe_y;
+/*348*/	float	safe_x;
 /*352*/	float	safe_z;
 /*356*/	int8	unknown356[4];
 /*360*/	float	underworld;
@@ -1161,9 +1161,9 @@ struct PlayerProfile_Struct
 /*2864*/	char	start_point_zone[4][20];
 /*2944*/	ItemProperties_Struct	bankinvitemproperties[8];
 /*3024*/	ItemProperties_Struct	bankbagitemproperties[80];
-/*3824*/	int8	unknown3824[4];
-/*3828*/	float	bind_location[3][5];		// [coord][slot], coord y=0,x=1,z=2 (20-byte rows).  eqgame.exe only ever touches [0..2][1] (profile-object +0xef4/+0xf08/+0xf1c = PP 3832/3852/3872): char-create 0x47f019 seeds them together with bind_point_zone, and the 0x0622 handler 0x495996 (0x496743 case 0x2206) moves the player there for spells 0x536/0x58e.  CLIENT DISAGREES: the server writes the primary bind (character_bind slot 0) to [0..2][0], so the coordinates the client uses are slot 1's.
-/*3888*/	int8	unknown3888[24];
+/*3824*/	int8	unknown3824[8];
+/*3832*/	float	bind_location[3][5];		// [coord][slot], coord y=0,x=1,z=2 (20-byte rows); slot 0 goes with bind_point_zone, 1-4 with start_point_zone.  Char-create 0x47f019 fills all 15 floats from profile-object +0xef4 (= PP 3832).  The client goes to slot 0 when it gates (0x420505), dies (0x48048e) or takes a translocate to bind (0x495996).
+/*3892*/	int8	unknown3892[20];
 /*3912*/	int32	bankinvitemPointers[8];		// zero-fill: client-side pointers
 /*3944*/	int8	unknown3944[12];
 /*3956*/	int32	time1;						// Purpose unknown; eqgame.exe 0x47eb8e (builds a fresh profile object) stores time(NULL) (0x5213e9) at profile-object +0xf70 = PP 3956, and no client read of it was found.  NOT birthday — 2026-08-15 sigil probe wrote 946684800 (2000-01-01) here and /played displayed "Character created: Jan 1, 2005" (from time2), confirming this slot is not read by /played.
@@ -2157,6 +2157,25 @@ struct ClickObjectAck_Struct
 };
 
 /*
+** MissingReagents_Struct
+** Opcode:  0x2f21 (client 0x212f)
+** Direction: both.  The client checks a spell's components itself and, when
+**          some are missing, never sends the cast: it sends this list of item
+**          ids (0x423edb) and waits for the names.
+** Source:  eqgame.exe 0x423edb (send, 0xd0 bytes, unused ids are -1) and
+**          0x49231b (prints every name that isn't empty, "Missing spell
+**          components: a, b.")
+** Size:    208 bytes
+*/
+struct MissingReagents_Struct
+{
+/*000*/	int16	item_id[6];
+/*012*/	char	name[6][32];
+/*204*/	int32	kind;			// 1 = spell components, 2 = instrument
+/*208*/
+};
+
+/*
 ** TeleportPC_Struct
 ** Opcode:  OP_TeleportPC = 0x4d21
 ** Direction: zone server -> client
@@ -2580,6 +2599,8 @@ static_assert(sizeof(ZoneServerInfo_Struct)   == 130,
 static_assert(sizeof(ServerZoneEntry_Struct)  == 312,
 	"Trilogy ServerZoneEntry_Struct must be 312 bytes");
 
+static_assert(sizeof(MissingReagents_Struct)  == 208,
+              "MissingReagents_Struct must be 208 bytes");
 static_assert(sizeof(NewZone_Struct)          == 372,
 	"Trilogy NewZone_Struct must be 372 bytes");
 

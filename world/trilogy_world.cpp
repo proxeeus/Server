@@ -1072,7 +1072,9 @@ void TrilogyWorldServer::HandleDeleteCharacter(const std::string& addr, int port
 	if (owner_id != s.account_id) {
 		LogInfo("[TrilogyWorld] DeleteCharacter REJECTED | account [{}] id [{}] tried to delete [{}] (owned by account_id [{}]) from {}:{}",
 		        s.account_name, s.account_id, char_name, owner_id, addr, port);
-		if (s.ack_due) SendAck(addr, port, s);
+		// The client locked its screen when it asked (0x4d2f41) and only a new
+		// character list unlocks it (0x4923c8).
+		SendCharSelect(addr, port, s);
 		return;
 	}
 
