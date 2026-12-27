@@ -19,6 +19,7 @@
 #include "guild_base.h"
 #include "database.h"
 #include "../common/rulesys.h"
+#include "../common/repositories/data_buckets_repository.h"
 #include "../common/repositories/guilds_repository.h"
 #include "../common/repositories/guild_ranks_repository.h"
 #include "../common/repositories/guild_permissions_repository.h"
@@ -598,6 +599,11 @@ bool BaseGuildManager::UpdateDbDeleteGuild(uint32 guild_id, bool local_delete, b
 			GuildRanksRepository::DeleteWhere(*m_db, where_filter);
 			GuildPermissionsRepository::DeleteWhere(*m_db, where_filter);
 			GuildMembersRepository::DeleteWhere(*m_db, where_filter);
+			// its wars, see zone/guild_war.h
+			DataBucketsRepository::DeleteWhere(
+				*m_db,
+				fmt::format("`key` REGEXP '^guild_war_({0}_[0-9]+|[0-9]+_{0})$'", guild_id)
+			);
 			LogGuilds("Deleted guild [{}] from the database", guild_id);
 		}
 	}

@@ -1191,9 +1191,43 @@ void Client::FastQueuePacket(EQApplicationPacket** app, bool ack_req, CLIENT_CON
 	return;
 }
 
+void Client::SetGMMuted(bool on)
+{
+	m_gm_muted = on;
+	if (on) SetBucket("gm_muted", "1");
+	else    DeleteBucket("gm_muted");
+	SendGMRestrictions();
+	Message(Chat::Red, on ? "A GM has muted you." : "You may talk again.");
+}
+
+void Client::SetGMNoAttack(bool on)
+{
+	m_gm_no_attack = on;
+	if (on) SetBucket("gm_no_attack", "1");
+	else    DeleteBucket("gm_no_attack");
+	if (on && auto_attack) {
+		EQApplicationPacket off(OP_AutoAttack, 4); // zeroed: attack off
+		Handle_OP_AutoAttack(&off);
+	}
+	SendGMRestrictions();
+	Message(Chat::Red, on ? "A GM has forbidden you to attack." : "You may attack again.");
+}
+
+void Client::LoadGMRestrictions()
+{
+	m_gm_muted     = !GetBucket("gm_muted").empty();
+	m_gm_no_attack = !GetBucket("gm_no_attack").empty();
+	if (m_gm_muted || m_gm_no_attack) SendGMRestrictions();
+}
+
 void Client::ChannelMessageReceived(uint8 chan_num, uint8 language, uint8 lang_skill, const char* orig_message, const char* targetname, bool is_silent) {
 	char message[4096];
 	strn0cpy(message, orig_message, sizeof(message));
+
+	if (m_gm_muted && message[0] != COMMAND_CHAR) {
+		Message(Chat::Red, "A GM has muted you.");
+		return;
+	}
 
 	LogDebug("Client::ChannelMessageReceived() Channel:[{}] message:[{}]", chan_num, message);
 

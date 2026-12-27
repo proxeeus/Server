@@ -101,7 +101,11 @@ void Perl_Client_SetGM(Client* self, bool on) // @categories Account and Charact
 
 void Perl_Client_SetPVP(Client* self, bool on) // @categories Account and Character
 {
-	self->SetPVP(on);
+	if (on) {
+		self->AskPVP();
+	} else {
+		self->SetPVP(false);
+	}
 }
 
 bool Perl_Client_GetPVP(Client* self) // @categories Account and Character, Stats and Attributes

@@ -117,7 +117,11 @@ void Lua_Client::SetGM(bool v) {
 
 void Lua_Client::SetPVP(bool v) {
 	Lua_Safe_Call_Void();
-	self->SetPVP(v);
+	if (v) {
+		self->AskPVP();
+	} else {
+		self->SetPVP(false);
+	}
 }
 
 void Lua_Client::SendToGuildHall() {

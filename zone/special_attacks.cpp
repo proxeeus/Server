@@ -356,6 +356,7 @@ void Client::OPCombatAbility(const CombatAbility_Struct *ca_atk)
 		IsStunned() ||
 		IsMezzed() ||
 		DivineAura() ||
+		IsGMNoAttack() ||
 		dead
 	) {
 		return;

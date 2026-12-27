@@ -2440,8 +2440,12 @@ void Bot::AI_Process()
 	// With a camp, our place on it is our follow point: idle casting,
 	// meditating and the out-of-combat cast interrupt all measure from it.
 	// Without one, our place in the formation behind the player is.
+	// On a ferry with the player we stand where we were put.
 	glm::vec3 camp_slot;
-	if (TacticsCampSlot(camp_slot)) {
+	if (IsOnDeck()) {
+		fm_distance = 0.0f;
+	}
+	else if (TacticsCampSlot(camp_slot)) {
 		fm_distance = DistanceSquared(glm::vec3(m_Position), camp_slot);
 	}
 	else if (NOT_GUARDING && TacticsFormationSlot(follow_mob, camp_slot)) {
@@ -2858,7 +2862,9 @@ void Bot::AI_Process()
 		if (TryNonCombatMovementChecks(bot_owner, follow_mob, Goal)) {
 			return;
 		}
-		TacticsIdleFidget(leash_owner); // now and then: glance at the player, look around
+		if (!IsOnDeck()) {
+			TacticsIdleFidget(leash_owner); // now and then: glance at the player, look around
+		}
 		if (TacticsCannibalize()) { // standing still between fights: health for mana
 			return;
 		}
@@ -2884,6 +2890,11 @@ bool Bot::TryBardMovementCasts() {// Basically, bard bots get a chance to cast i
 bool Bot::TryMoveToCast(Client* leash_owner, float leash_distance)
 {
 	if (!m_cast_range_target_id) {
+		return false;
+	}
+
+	if (IsOnDeck()) {
+		ClearCastRangeIntent();
 		return false;
 	}
 
@@ -2991,6 +3002,10 @@ bool Bot::TryMoveToCast(Client* leash_owner, float leash_distance)
 }
 
 bool Bot::TryNonCombatMovementChecks(Client* bot_owner, const Mob* follow_mob, glm::vec3& Goal) {// Non-engaged movement checks
+
+	if (IsOnDeck()) {
+		return false;
+	}
 
 	// Walked away to make a cast: don't get pulled back before it lands.
 	if (IsHoldingCastPosition()) {

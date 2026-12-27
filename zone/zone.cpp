@@ -38,6 +38,7 @@
 
 #include "expedition.h"
 #include "guild_mgr.h"
+#include "guild_war.h"
 #include "map.h"
 #include "npc.h"
 #include "object.h"
@@ -1220,6 +1221,7 @@ bool Zone::Init(bool is_static) {
 	petition_list.ReadDatabase();
 
 	guild_mgr.LoadGuilds();
+	GuildWar::Reload(false);
 
 	// Zone objects are reused inside one process, so the chat engine has to
 	// drop the previous zone's cooldowns/threads and reload content here.
@@ -1537,6 +1539,7 @@ bool Zone::Process() {
 	spawn_conditions.Process();
 
 	if (spawn2_timer.Check()) {
+		GuildWar::Process();
 
 		LinkedListIterator<Spawn2 *> iterator(spawn2_list);
 

@@ -157,6 +157,31 @@ public:
 	bool IsTrilogyClient() const override { return true; }
 	bool SendSensedTrap(float x, float y) override;
 
+	// GM tools; see trilogy_gm.cpp
+	void        SendGMRestrictions() override;
+	bool        SetSnooper(Client* gm) override;
+	std::string GetSnooper() const override { return m_snooper; }
+	void        HandleSnoopedChat(const uint8_t* payload, uint32_t plen);
+	void        SyncCarriedItems() override;
+	void        SendEmptySlot(int16 slot_id) override;
+	bool        SendSkillsOf(Client* other) override;
+	void        PrintPopup(const EQApplicationPacket* app);
+	void        SendBankItemsGone(const std::set<uint32>& refnums) override;
+
+	void HandleSoulmarks(uint16_t opcode, const uint8_t* payload, uint32_t plen); // trilogy_soulmarks.cpp
+
+	void HandleGuildWar(uint16_t opcode, const uint8_t* payload, uint32_t plen); // trilogy_guild_war.cpp
+
+	// PvP offered by a quest: open the client's own "ARE YOU SURE" (0xcf21) and
+	// go PvP only when it answers Yes with the same packet.
+	void AskPVP() override;
+	void HandlePVPAnswer();
+
+	// The client reports its own death (0x4a20); `type` is what killed it.
+	void DieFromClient(Mob* killer, int32_t damage, uint8_t type);
+	// Lava, Drowning or Falling while such a death is being sent, else 0.
+	uint8_t EnvDeathType() const { return m_env_death; }
+
 	// Kick (override) — put the kick on the wire before flipping client_state.
 	//
 	// Client::Kick only sets CLIENT_KICKED.  That works for a Daybreak client
@@ -484,7 +509,7 @@ public:
 	// to the stock Client::Handle_OP_EnvDamage so Trilogy gets the same GM /
 	// invulnerability / fall-into-water / EnvironmentDamageMulipliter /
 	// EVENT_ENVIRONMENTAL_DAMAGE / Death() behaviour as every other client.
-	void HandleEnvDamage(uint8_t dmgtype, int32_t damage);
+	void HandleEnvDamage(uint8_t dmgtype, int32_t damage, int16_t detail);
 
 	// ---- Bot ^invgive cursor materialization ----
 	// Bridge methods that delegate to TrilogyZoneServer.  See trilogy_zone.h
@@ -733,6 +758,10 @@ private:
 	// The discipline the client was last told about; it starts each zone at 0.
 	uint32_t m_sent_discipline = 0;
 
+	uint8_t  m_env_death    = 0;  // see EnvDeathType
+	uint64_t m_pvp_asked_ms = 0;  // when AskPVP opened the question, 0 = not open
+	int      m_sent_sky     = -1; // last sky type sent by OP_NewZone
+
 	// Weather: 0 clear, 1 rain, 2 snow.
 	uint8_t m_weather_want  = 0;
 	uint8_t m_weather_shown = 0;
@@ -869,6 +898,14 @@ private:
 	// its local appearance byte is 102 and needs the 0xb020 release packet to
 	// be told the lock is over; see HandleOutgoingSpawnAppearance.
 	bool m_control_lost = false;
+
+	std::string m_snooper; // the GM who listens to this player's chat
+
+	uint32 m_soulmark_account = 0; // whose soulmarks this GM has open
+
+	void AskGuildWar(bool war, const std::string& name, int days);
+	void AnswerGuildWar(bool war, int32_t result);
+	void SendGuildWar(uint16_t opcode, const char* sender, int32_t guild, int32_t days, int32_t result);
 
 	// Last guild MOTD text delivered to this client.  Client::SendGuildMOTD is
 	// called on zone-in and on every guild refresh world pushes, most of which
@@ -1079,6 +1116,16 @@ public:
 	void InferRunMode(int8_t anim, int32_t dx, int32_t dy);
 	void NoteRunModeAnnounced() { m_run_mode_announced = true; }
 
+	// Our bots and pets on a ferry with us (trilogy_deck.cpp)
+	void NoteBoardBoat(const std::string& wire_name);
+	void NoteLeaveBoat();
+	void NoteDeckPosition(int8_t anim); // after every position our client reports
+	void ProcessDeck();                 // every Tick
+	uint16 GetDeckBoatID() const { return m_deck_boat_id; }
+	// Where our client has this place on our boat right now: under way its boat
+	// is up to a second away from the server's, but we stand on it.
+	BoatDeck::Point DeckPlaceNow(const BoatDeck::Ride& ride) const;
+
 	bool GetSelfReportedDelta(uint64_t now_ms, int32_t& dx, int32_t& dy, int32_t& dz,
 	                          uint64_t max_age_ms = 1500) const {
 		dx = dy = dz = 0;
@@ -1093,6 +1140,31 @@ public:
 private:
 	bool     m_linkdead        = false;
 	bool     m_run_mode_announced = false;
+
+	// What our client told us since we came into this zone.  It says so when it
+	// steps on or off a boat, but not again after a crossing.
+	enum class DeckSays : uint8 { Nothing, Aboard, Ashore };
+	DeckSays    m_deck_says       = DeckSays::Nothing;
+	std::string m_deck_boat_name;                 // the boat it named
+	uint16      m_deck_boat_id    = 0;            // the ferry we are on, 0 = none
+	uint32      m_deck_since_ms   = 0;            // ...since
+	uint32      m_deck_rest_ms    = 0;            // ...it lies still since, 0 = under way
+	bool        m_deck_settled    = false;        // ...and this stop's places are given out
+	uint32      m_deck_still_ms   = 0;            // we stand still since
+	uint32      m_deck_level_ms   = 0;            // our height has not changed since
+	uint32      m_deck_ground_ms  = 0;            // ground of the zone under our feet since, 0 = none
+	glm::vec3   m_deck_last       = glm::vec3(0.0f); // our last reported position
+	uint32      m_deck_tick_ms    = 0;
+	uint32      m_deck_check_ms   = 0;
+	BoatDeck::Spot              m_deck_at;        // our own place, taken while the boat lay still...
+	bool                        m_deck_at_ok = false; // ...and we have not walked since
+	std::vector<BoatDeck::Spot> m_deck_spots;     // where we have stood on it
+
+	bool DeckBoatAtRest(uint32 now) const { return m_deck_rest_ms && now - m_deck_rest_ms >= 1500; }
+	Mob* FindDeckBoat(Mob* current, uint32 now);
+	std::vector<Mob*> DeckParty();
+	bool MayRideDeck(Mob* m);
+	void LeaveDeckAll(Mob* boat);
 	int8_t   m_self_anim_type   = 0;
 	uint64_t m_self_anim_set_ms = 0;
 	uint64_t m_last_heading_change_ms = 0;

@@ -27,6 +27,7 @@
 #include "position.h"
 #include "aa_ability.h"
 #include "aa.h"
+#include "boat_deck.h"
 #include "../common/light_source.h"
 #include "../common/emu_constants.h"
 #include "combat_record.h"
@@ -710,6 +711,13 @@ public:
 	bool GetIsBoat() const { return is_boat; } // Set on instantiation for speed
 	void SetIsBoat(bool boat) { is_boat = boat; }
 	bool IsControllableBoat() const;
+
+	// Standing on a ferry with the player it belongs to (trilogy_deck.cpp)
+	bool IsOnDeck() const;
+	const BoatDeck::Ride& GetDeckRide() const { return m_deck_ride; }
+	void PutOnDeck(const Mob* boat, const BoatDeck::Spot& at, bool loose);
+	void CarryOnDeck(const Mob* boat);
+	void LeaveDeck() { m_deck_ride = BoatDeck::Ride{}; }
 	inline const bool AlwaysAggro() const { return always_aggro; }
 	inline int32 GetHeroicStrikethrough() const  { return heroic_strikethrough; }
 	inline const bool GetKeepsSoldItems() const { return keeps_sold_items; }
@@ -1802,6 +1810,8 @@ protected:
 	int16 m_grounded_y    = 0;
 	float m_grounded_from = -1.0e6f; // ...from this height...
 	float m_grounded_z    = 0.0f;    // ...the answer
+
+	BoatDeck::Ride m_deck_ride;
 
 	CombatRecord m_combat_record{};
 

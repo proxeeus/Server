@@ -818,6 +818,7 @@ RULE_INT(Bots, RingErrandSeconds, 172800, "Ring contracts: free time (while camp
 RULE_INT(Bots, RingSkipCost, 10000, "Ring contracts: platinum that skips the errands (^ring pay). 0 = free")
 RULE_INT(Bots, ShawlErrandSeconds, 345600, "Shawl contracts: free time (while camped) a bot needs for its errands, in seconds. 0 = ready for the fight at once. Default 96 hours")
 RULE_INT(Bots, ShawlSkipCost, 20000, "Shawl contracts: platinum that skips the errands (^shawl pay). 0 = free")
+RULE_BOOL(Bots, RideBoats, true, "Bots and pets stand on the ferry with their player and sail along. Off: they run after the ferry, as before")
 RULE_REAL(Bots, ManaTwitchThreshold, 90.0, "Threshold for mana twitch spells (ie: Necros) to be used, default is 90%")
 RULE_CATEGORY_END()
 

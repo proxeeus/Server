@@ -1579,6 +1579,10 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		};
 		const uint32_t wire_slot = emu_to_wire(del->from_slot);
 
+		// Both client handlers know only worn and carried slots, 0-339.  For a bank
+		// slot they follow a pointer from an unrelated part of the profile.
+		if (wire_slot > 339u) break;
+
 		if (app->GetOpcode() == OP_MoveItem) {
 			Trilogy::structs::MoveItem_Struct mv{};
 			mv.from_slot       = wire_slot;
@@ -2061,13 +2065,18 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		// Client::Handle_OP_GMKick answers a GM's /kick against an in-zone target
 		// by broadcasting the packet to EVERY client in the zone
 		// (entity_list.QueueClients) and relying on each client to notice its own
-		// name and disconnect itself.  A Trilogy client does no such thing — the
-		// opcode has no v29c equivalent at all — so the kick silently did nothing
-		// unless it happened to route through world (ServerOP_KickPlayer ->
-		// WorldKick), which is only the case when the target is in another zone.
+		// name and disconnect itself.  Do the name match here and turn it into a
+		// real kick.  Kick() is the single chokepoint that reaches the wire.
 		//
-		// Do the name match here and turn it into a real kick.  Kick() is the
-		// single chokepoint that now reaches the wire, so this is all it takes.
+		// v29c has the packet too (0x6d20): it prints "Thou hast been expelled by
+		// the gods" and closes its connection.
+		uint8_t expelled[61] = {};
+		strn0cpy(reinterpret_cast<char*>(expelled), GetName(), 30);
+
+		if (app->size == 0) { // #kick, which calls Kick() itself
+			m_tzs->SendToSession(m_session_key, 0x6d20, expelled, sizeof(expelled));
+			break;
+		}
 		if (app->size < sizeof(::GMKick_Struct)) break;
 		const auto* gmk = reinterpret_cast<const ::GMKick_Struct*>(app->pBuffer);
 		char target[sizeof(gmk->name) + 1]   = {};
@@ -2075,7 +2084,33 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		strn0cpy(target,  gmk->name,   sizeof(target));
 		strn0cpy(gm_name, gmk->gmname, sizeof(gm_name));
 		if (strcmp(target, GetName()) != 0) break; // broadcast to the whole zone; not us
+		m_tzs->SendToSession(m_session_key, 0x6d20, expelled, sizeof(expelled));
 		Kick(fmt::format("Kicked by {}", gm_name[0] ? gm_name : "a GM"));
+		break;
+	}
+	case OP_GMKill: {
+		// Broadcast like OP_GMKick, each client looking for its own name.  v29c
+		// (0x6c20) prints "%s HAS BEEN STRUCK DOWN BY THE GODS" and drops its hit
+		// points, but only an 0x4a20 kills it, so the server does the killing.
+		if (app->size < sizeof(::GMKill_Struct) || m_is_zoning) break;
+		const auto* gmk = reinterpret_cast<const ::GMKill_Struct*>(app->pBuffer);
+		if (strncmp(gmk->name, GetName(), sizeof(gmk->name)) != 0) break;
+		uint8_t struck[61] = {};
+		strn0cpy(reinterpret_cast<char*>(struck), GetName(), 30);
+		m_tzs->SendToSession(m_session_key, 0x6c20, struck, sizeof(struck));
+		Kill();
+		break;
+	}
+	case OP_NewZone: {
+		// The modern way to change a zone's header while people are in it.  v29c
+		// reads its own only when it zones in, but can change the sky (0x21e2).
+		if (app->size < sizeof(::NewZone_Struct) || m_is_zoning) break;
+		const int sky = reinterpret_cast<const ::NewZone_Struct*>(app->pBuffer)->sky;
+		if (sky == m_sent_sky) break;
+		m_sent_sky = sky;
+		const uint32_t out = static_cast<uint32_t>(sky);
+		m_tzs->SendToSession(m_session_key, 0xe221,
+		                     reinterpret_cast<const uint8_t*>(&out), sizeof(out));
 		break;
 	}
 	case OP_CancelSneakHide:
@@ -2090,6 +2125,9 @@ void TrilogyClient::TranslateAndSend(const EQApplicationPacket* app)
 		// client stayed hidden while everyone else could see it, and `hidden`
 		// never cleared server-side either.
 		m_tzs->SendToSession(m_session_key, 0x5a21, nullptr, 0);
+		break;
+	case OP_OnLevelMessage:
+		PrintPopup(app);
 		break;
 	default:
 		// Opcodes without a Trilogy translation are silently dropped.
@@ -2818,6 +2856,8 @@ void TrilogyClient::HandleClientUpdate(const EQApplicationPacket* app)
 		        GetCleanName());
 	}
 	if (dist_sq_client_update > kCullSq) return;
+
+	if (m->IsOnDeck()) return; // on a ferry: TrilogyZoneServer::SendDeckRows
 
 	// Per-mob throttle.  EXPERIMENT 2026-06-27: dropped 2000 → 250 ms now
 	// that SendMobHeartbeat skips moving NPCs entirely.  The previous
@@ -6183,7 +6223,8 @@ void TrilogyClient::HandleDamage(const EQApplicationPacket* app)
 	// NOTE: FlushPendingCastOn runs even when the event is too far to
 	// broadcast — the CastOn buff state must be cleared regardless of
 	// whether the damage packet itself is going on the wire.
-	if (emu->spellid != 0 && emu->spellid != 0xFFFF)
+	if (emu->spellid != 0 && emu->spellid != 0xFFFF &&
+	    emu->type < EQ::constants::EnvironmentalDamage::Lava)
 		FlushPendingCastOn(true);
 
 	// Combat-event visibility filter — drop damage events where neither
@@ -6196,6 +6237,18 @@ void TrilogyClient::HandleDamage(const EQApplicationPacket* app)
 	out.target = static_cast<int32_t>(TranslateId(emu->target));
 	out.source = static_cast<int32_t>(TranslateId(emu->source));
 	out.type   = static_cast<int8_t>(emu->type);
+
+	// Another player burning, drowning, falling or in a trap (HandleEnvDamage).
+	// The spell field is the kind of trap, and nobody flinches.
+	if (emu->type >= EQ::constants::EnvironmentalDamage::Lava &&
+	    emu->type <= EQ::constants::EnvironmentalDamage::Trap) {
+		out.spell  = static_cast<int16_t>(emu->spellid);
+		out.damage = static_cast<int32_t>(emu->damage);
+		QueueTextPacket(0x5820, reinterpret_cast<const uint8_t*>(&out),
+		                static_cast<uint32_t>(sizeof(out)));
+		return;
+	}
+
 	// Same ceiling as HandleAction — a spell id the client has no record for
 	// goes out as the melee "no spell" sentinel instead of an index off the end
 	// of its spell table.  The damage number itself is unaffected, which is what
@@ -6501,6 +6554,17 @@ void TrilogyClient::HandleDeath(const EQApplicationPacket* app)
 	out.killer_id    = static_cast<int32_t>(TranslateId(emu->killer_id));
 	out.corpseid     = static_cast<int32_t>(TranslateId(emu->corpseid));
 	out.attack_skill = static_cast<int8_t>(emu->attack_skill);
+
+	// "has burned / choked / fallen to death" (0x4c555f) goes by this byte.
+	Client* const victim = entity_list.GetClientByID(static_cast<uint16>(emu->spawn_id));
+	if (victim && victim->IsTrilogyClient()) {
+		const uint8_t env = static_cast<TrilogyClient*>(victim)->EnvDeathType();
+		if (env) {
+			out.attack_skill = static_cast<int8_t>(env);
+			out.killer_id    = 0;
+		}
+	}
+
 	out.damage       = static_cast<int16_t>(
 	    emu->damage > static_cast<uint32_t>(INT16_MAX) ? INT16_MAX : emu->damage);
 
@@ -7385,7 +7449,7 @@ bool TrilogyClient::IsDuplicateEnvDamage(uint8_t dmgtype, int32_t damage)
 // the UNHANDLED logger, the server's HP never moved, and the player only died
 // because the CLIENT tracked its own HP locally and eventually sent OP_Death.
 // ============================================================
-void TrilogyClient::HandleEnvDamage(uint8_t dmgtype, int32_t damage)
+void TrilogyClient::HandleEnvDamage(uint8_t dmgtype, int32_t damage, int16_t detail)
 {
 	const uint64_t now_ms = static_cast<uint64_t>(
 	    std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -7428,7 +7492,51 @@ void TrilogyClient::HandleEnvDamage(uint8_t dmgtype, int32_t damage)
 	LogInfo("[TrilogyEnvDmg] char='{}' dmgtype={} damage={} hp_before={}/{}",
 	        GetCleanName(), dmgtype, damage, GetHP(), GetMaxHP());
 
+	const int64 hp_before = GetHP();
+	m_env_death = dmgtype < EQ::constants::EnvironmentalDamage::Trap ? dmgtype : 0;
 	Handle_OP_EnvDamage(&pkt);
+	m_env_death = 0;
+
+	// Show it to those nearby: "X was injured by falling."  Not when the damage
+	// was absorbed (1 HP is taken then, see above), and a death says it itself.
+	const int64 taken = hp_before - GetHP();
+	if (dead || GetHP() <= 0 || taken <= 0 || (taken == 1 && damage > 1)) return;
+
+	EQApplicationPacket hit(OP_Damage, sizeof(CombatDamage_Struct));
+	auto* cd    = reinterpret_cast<CombatDamage_Struct*>(hit.pBuffer);
+	cd->target  = GetID();
+	cd->source  = 0;
+	cd->type    = dmgtype;
+	cd->spellid = static_cast<uint16>(detail); // the kind of trap, or 0
+	cd->damage  = static_cast<uint32>(taken);
+	entity_list.QueueCloseClients(this, &hit, true, RuleI(Range, DamageMessages));
+}
+
+void TrilogyClient::DieFromClient(Mob* killer, int32_t damage, uint8_t type)
+{
+	m_env_death = type >= EQ::constants::EnvironmentalDamage::Lava &&
+	              type <  EQ::constants::EnvironmentalDamage::Trap ? type : 0;
+	Death(killer, damage, UINT16_MAX, EQ::skills::SkillHandtoHand, KilledByTypes::Killed_NPC);
+	m_env_death = 0;
+}
+
+// The client asks for 20 seconds, prints "You are now player kill and follow the
+// ways of Discord" on Yes, and says nothing on No.
+void TrilogyClient::AskPVP()
+{
+	if (GetPVP() || m_is_zoning) {
+		SetPVP(true);
+		return;
+	}
+	m_pvp_asked_ms = SwingClock();
+	m_tzs->SendToSession(m_session_key, 0xcf21, nullptr, 0);
+}
+
+void TrilogyClient::HandlePVPAnswer()
+{
+	const bool open = m_pvp_asked_ms && SwingClock() - m_pvp_asked_ms < 30000;
+	m_pvp_asked_ms = 0;
+	if (open) SetPVP(true, false);
 }
 
 // ============================================================

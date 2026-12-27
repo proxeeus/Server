@@ -84,6 +84,12 @@ public:
 	void SendAllRankNames(uint32 guild_id, uint32 char_id);
 	BaseGuildManager::GuildInfo* GetGuildByGuildID(uint32 guild_id);
 
+	// every zone reads the list of guild wars again
+	void SendGuildWarChange(uint32 guild_a, uint32 guild_b) {
+		SendGuildRefresh(guild_a, false, false, false, true);
+		SendGuildRefresh(guild_b, false, false, false, true);
+	}
+
 protected:
 	virtual void SendGuildRefresh(uint32 guild_id, bool name, bool motd, bool rank, bool relation);
 	virtual void SendCharRefresh(uint32 old_guild_id, uint32 guild_id, uint32 charid);

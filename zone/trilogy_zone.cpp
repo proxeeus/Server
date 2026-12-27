@@ -196,7 +196,8 @@ static constexpr uint16_t ZN_OP_Death          = 0x4a20; // client -> zone: Deat
 // never treat it as damage — it carries the same type and amount, so applying
 // both would charge the player twice.
 static constexpr uint16_t ZN_OP_EnvDamage      = 0x5820; // client -> zone: Action_Struct (28 bytes)
-static constexpr uint16_t ZN_OP_EnvDamage2     = 0x1e20; // client -> zone: 36 bytes, rebroadcast only
+static constexpr uint16_t ZN_OP_EnvDamage2     = 0x1e20; // client -> zone: 36 bytes, a copy of 0x5820
+static constexpr uint16_t ZN_OP_AskPVP         = 0xcf21; // zone -> client: PvP "ARE YOU SURE"; back on Yes, both empty
 static constexpr uint16_t ZN_OP_AutoAttack     = 0x5121; // client -> zone: 4 bytes, [0]=0 off / 1 on
 static constexpr uint16_t ZN_OP_AutoAttack2    = 0x6021; // client -> zone: same as above (dual-wield follow-up)
 static constexpr uint16_t ZN_OP_ClientTarget   = 0x6221; // client -> zone: ClientTarget_Struct (4 bytes)
@@ -372,8 +373,7 @@ static constexpr uint16_t ZN_OP_DuelFinished  = 0x5e21;
 //   0x0322 OP_GuildMOTD         548 B  name + guild id + text    client -> zone
 //   0x9521 OP_GuildLeader        var   bare null-terminated name
 //   0x1a21 OP_GuildDelete        var   payload unused
-//   0x6f21 OP_GuildWar           var   never implemented in this era
-//   0x9121 OP_GuildPeace         var   never implemented in this era
+//   0x6f21, 0x9121 ask for war / peace, 0x9321, 0x9421 the answers: 72 B, see guild_war.h
 //   0x2821 OP_GetGuildsList       4 B  guild id the client cannot resolve
 static constexpr uint16_t ZN_OP_GuildInvite       = 0x1721;
 static constexpr uint16_t ZN_OP_GuildInviteAccept = 0x1821;
@@ -383,6 +383,8 @@ static constexpr uint16_t ZN_OP_GuildLeader       = 0x9521;
 static constexpr uint16_t ZN_OP_GuildDelete       = 0x1a21;
 static constexpr uint16_t ZN_OP_GuildWar          = 0x6f21;
 static constexpr uint16_t ZN_OP_GuildPeace        = 0x9121;
+static constexpr uint16_t ZN_OP_GuildWarAnswer    = 0x9321;
+static constexpr uint16_t ZN_OP_GuildPeaceAnswer  = 0x9421;
 // Client -> zone, 4 B: "I have a guild id I cannot resolve, send me the table."
 // The client sends it (eqgame.exe 0x49286e, 4 bytes) with a spawn's guild id
 // when its guild lookup 0x4dfe8d returns -1; also seen live — it arrived with
@@ -662,6 +664,9 @@ static constexpr uint16_t ZN_OP_PetitionDelete      = 0xa021;
 static constexpr uint16_t ZN_OP_PetitionLogBug      = 0xa121;
 static constexpr uint16_t ZN_OP_PetitionLogFeedback = 0xa221;
 static constexpr uint16_t ZN_OP_PetitionLogGuide    = 0xa321;
+static constexpr uint16_t ZN_OP_SoulmarkLookup      = 0xd021; // the guide screen's soulmarks, soulmarks.h
+static constexpr uint16_t ZN_OP_SoulmarkSave        = 0xd121;
+static constexpr uint16_t ZN_OP_SoulmarkAdd         = 0xd221;
 static constexpr uint16_t ZN_OP_BugReport           = 0xb320;
 static constexpr uint16_t ZN_OP_Feedback            = 0x3c21;
 
@@ -791,8 +796,10 @@ static constexpr uint16_t ZN_OP_GMNameChange   = 0xcb20; // /name, 94 B both way
 static constexpr uint16_t ZN_OP_GMEmoteZone    = 0xe321; // /emotezone, 512 B text
 static constexpr uint16_t ZN_OP_GMDelCorpse    = 0xe921; // /delcorpse, 61 B {corpse[30]; gm[30]; ?}
 static constexpr uint16_t ZN_OP_GMToggle       = 0xde21; // /toggletell, 36 B, u32 on/off @0x20
+static constexpr uint16_t ZN_OP_SnoopedChat    = 0x3321; // a line of a snooped player's chat, both ways
 static constexpr uint16_t ZN_OP_GMApproval     = 0xef21; // /approval, 36 B; resent every zone-in — swallowed
 static constexpr uint16_t ZN_OP_GMNameApproval = 0x8c20; // GM-console name approval answer — no EQEmu queue, swallowed
+static constexpr uint16_t ZN_OP_BankItemGone   = 0xb621; // 36 B, the answer to our 0xb421 — swallowed
 static constexpr uint16_t ZN_OP_MoveLog        = 0xe421; // /movelog yes, 0 B (server transfer) — swallowed
 
 // Corpse recovery: /corpse, /searchcorpse and the drag-permission line.
@@ -1528,7 +1535,7 @@ void TrilogyZoneServer::SendBotMoves(const std::string& addr, int port, Session&
 	};
 
 	for (Bot* bot : entity_list.GetBotList()) {
-		if (!bot || !bot->IsMoving() || bot->turning || bot->GetMoveSpeed() <= 0) continue;
+		if (!bot || !bot->IsMoving() || bot->turning || bot->IsOnDeck() || bot->GetMoveSpeed() <= 0) continue;
 
 		const float x = bot->GetX(), y = bot->GetY();
 		const float dx = x - s.pos_x, dy = y - s.pos_y;
@@ -1563,6 +1570,110 @@ void TrilogyZoneServer::SendBotMoves(const std::string& addr, int port, Session&
 
 		RecordRow(s, upd, now_ms);
 		if (++n == kRowsPerPkt) flush();
+	}
+	flush();
+}
+
+// ============================================================
+// SendDeckRows -- the rows of bots and pets on a ferry (trilogy_deck.cpp).
+//
+// The client carries them itself.  A row with anim 0 for a player-type spawn
+// that stands on a boat only turns it (0x4a3717 returns before the position), so
+// a new place goes out as two rows: anim 1, which puts it there, and anim 0,
+// which stops it again before the next frame.  Pets are type 1: every row puts
+// them somewhere, so they get few.
+//
+// Sent right after the client reported its own position: under way its boat is
+// up to a second away from the server's (~100 units), and that report is the
+// only thing that says where the deck is for this client.
+// ============================================================
+void TrilogyZoneServer::SendDeckRows(const std::string& addr, int port, Session& s)
+{
+	TrilogyClient* me = s.trilogy_client;
+	if (!me || me->IsZoning()) return;
+
+	const uint64_t now_ms = static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+	static constexpr int      kRepeat      = 3;
+	static constexpr uint64_t kRefreshMs   = 3000; // the client stops looking after a spawn at 12 s (0x40c30a)
+	static constexpr float    kCullSq      = 600.0f * 600.0f; // as SendMobHeartbeat
+	static constexpr int32_t  kRowsPerPkt  = 24;   // even: the two rows of a place stay together
+
+	uint8_t pkt[4 + kRowsPerPkt * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct)];
+	int32_t n = 0;
+	auto flush = [&]() {
+		if (n == 0) return;
+		memcpy(pkt, &n, 4);
+		SendApp(addr, port, s, ZN_OP_MobUpdate,
+		        pkt, static_cast<uint32_t>(4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct)),
+		        /*ack_req=*/false);
+		n = 0;
+	};
+	auto add = [&](Mob* m, const BoatDeck::Point& p, bool place) {
+		if (n + 2 > kRowsPerPkt) flush();
+		for (int8_t anim : { static_cast<int8_t>(1), static_cast<int8_t>(0) }) {
+			if (anim != 0 && !place) continue;
+			auto* upd = reinterpret_cast<Trilogy::structs::SpawnPositionUpdate_Struct*>(
+			                pkt + 4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct));
+			memset(upd, 0, sizeof(*upd));
+			upd->spawn_id  = static_cast<int16_t>(m->GetID());
+			upd->anim_type = anim;
+			upd->heading   = ToWireHeading(m->GetHeading());
+			upd->x_pos     = ToWireCoord(p.x);
+			upd->y_pos     = ToWireCoord(p.y);
+			upd->z_pos     = ToWireCoord(p.z * 10.0f);
+			RecordRow(s, upd, now_ms);
+			++n;
+		}
+	};
+
+	for (const auto& kv : entity_list.GetMobList()) {
+		Mob* m = kv.second;
+		if (!m || !m->IsOnDeck()) continue;
+
+		const auto& ride = m->GetDeckRide();
+		const float dx = m->GetX() - s.pos_x, dy = m->GetY() - s.pos_y;
+		if (dx * dx + dy * dy > kCullSq) continue;
+
+		auto& row = s.deck_rows[static_cast<uint16_t>(m->GetID())];
+		if (row.seq != ride.seq) {
+			row.seq   = ride.seq;
+			row.again = kRepeat;
+			row.off   = false;
+		}
+		const int8_t heading = ToWireHeading(m->GetHeading());
+		if (row.again == 0 && row.heading == heading && now_ms - row.sent_ms < kRefreshMs) continue;
+
+		const bool same_boat = me->GetDeckBoatID() != 0 && me->GetDeckBoatID() == ride.boat_id;
+		add(m, same_boat ? me->DeckPlaceNow(ride) : BoatDeck::Point{ m->GetX(), m->GetY(), m->GetZ() },
+		    row.again > 0 && m->IsBot());
+		row.heading = heading;
+		row.sent_ms = now_ms;
+		if (row.again > 0) --row.again;
+	}
+
+	// Off the deck: the client still has it there and would ignore the row of a
+	// bot that stands.  One on the move gets rows that count (SendBotMoves).
+	for (auto it = s.deck_rows.begin(); it != s.deck_rows.end();) {
+		Mob* m = entity_list.GetMob(it->first);
+		if (m && m->IsOnDeck()) {
+			++it;
+			continue;
+		}
+		auto& row = it->second;
+		if (!row.off) {
+			row.off   = true;
+			row.again = kRepeat;
+		}
+		if (!m || m->IsMoving() || row.again == 0) {
+			it = s.deck_rows.erase(it);
+			continue;
+		}
+		const int16_t x = ToWireCoord(m->GetX()), y = ToWireCoord(m->GetY());
+		add(m, { m->GetX(), m->GetY(), GroundedWireZ(m, x, y) / 10.0f }, m->IsBot());
+		--row.again;
+		++it;
 	}
 	flush();
 }
@@ -3645,6 +3756,14 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 						s.trilogy_client->SetTarget(mob);
 						command_dispatch(s.trilogy_client, "#kill", false);
 						s.trilogy_client->SetTarget(old_target);
+					} else if (s.trilogy_client->GetGM()) {
+						// Not here: Handle_OP_GMKill asks the other zones.
+						EQApplicationPacket pkt(OP_GMKill, sizeof(::GMKill_Struct));
+						auto* gmk = reinterpret_cast<::GMKill_Struct*>(pkt.pBuffer);
+						strn0cpy(gmk->name, target, sizeof(gmk->name));
+						strn0cpy(gmk->gmname, s.trilogy_client->GetName(), sizeof(gmk->gmname));
+						s.trilogy_client->Handle_OP_GMKill(&pkt);
+						s.trilogy_client->Message(Chat::White, "'%s' is not in this zone, trying the others.", target);
 					} else {
 						s.trilogy_client->Message(Chat::Red, "Target '%s' not found in zone.", target);
 					}
@@ -3669,12 +3788,14 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		          opcode == ZN_OP_GMEmoteZone || opcode == ZN_OP_GMDelCorpse   ||
 		          opcode == ZN_OP_GMToggle    || opcode == ZN_OP_GMSurname     ||
 		          opcode == ZN_OP_GMApproval  || opcode == ZN_OP_GMNameApproval ||
-		          opcode == ZN_OP_MoveLog))
+		          opcode == ZN_OP_MoveLog     || opcode == ZN_OP_BankItemGone))
 			HandleGMToolPacket(addr, port, s, opcode, payload, plen);
 		else if (opcode == ZN_OP_Surname && s.trilogy_client)
 			HandleSurname(addr, port, s, payload, plen);
 		else if (opcode == ZN_OP_SocialText && s.trilogy_client)
 			HandleSocialText(addr, port, s, payload, plen);
+		else if (opcode == ZN_OP_SnoopedChat && s.trilogy_client)
+			s.trilogy_client->HandleSnoopedChat(payload, plen);
 		else if (opcode == ZN_OP_SocialAction && s.trilogy_client)
 			HandleSocialAction(addr, port, s, payload, plen);
 		else if (opcode == ZN_OP_RezzAnswer && s.trilogy_client)
@@ -3763,6 +3884,14 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		{
 			HandlePetitionAdmin(addr, port, s, opcode, payload, plen);
 		}
+		else if (s.trilogy_client &&
+		         (opcode == ZN_OP_SoulmarkLookup || opcode == ZN_OP_SoulmarkSave ||
+		          opcode == ZN_OP_SoulmarkAdd))
+		{
+			if (s.trilogy_client->Admin() >= AccountStatus::QuestTroupe) {
+				s.trilogy_client->HandleSoulmarks(opcode, payload, plen);
+			}
+		}
 		else if (opcode == 0xd820) {
 			// OP_SendExpZonein arriving a second time, after the handshake has
 			// already finished.  CONNECTING5 answers the first one in
@@ -3792,10 +3921,15 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 		         (opcode == ZN_OP_GuildInvite  || opcode == ZN_OP_GuildInviteAccept ||
 		          opcode == ZN_OP_GuildRemove  || opcode == ZN_OP_GuildMOTD ||
 		          opcode == ZN_OP_GuildLeader  || opcode == ZN_OP_GuildDelete ||
-		          opcode == ZN_OP_GuildWar     || opcode == ZN_OP_GuildPeace ||
 		          opcode == ZN_OP_GetGuildsList))
 		{
 			HandleGuildCommand(addr, port, s, opcode, payload, plen);
+		}
+		else if (s.trilogy_client &&
+		         (opcode == ZN_OP_GuildWar       || opcode == ZN_OP_GuildPeace ||
+		          opcode == ZN_OP_GuildWarAnswer || opcode == ZN_OP_GuildPeaceAnswer))
+		{
+			s.trilogy_client->HandleGuildWar(opcode, payload, plen);
 		}
 		else if (opcode == ZN_OP_CastSpell && s.trilogy_client)
 			HandleCastSpell(addr, port, s, payload, plen);
@@ -4008,6 +4142,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				static constexpr int kJitRefreshThresholdUnits = 20;
 				if (tgt_mob && lb_it_tgt != s.last_broadcast.end() &&
 				    static_cast<uint16_t>(tgt32) != s.driving_boat_id &&
+				    !tgt_mob->IsOnDeck() &&
 				    client_gap >= kJitRefreshThresholdUnits) {
 					Trilogy::structs::SpawnPositionUpdate_Struct upd{};
 					upd.spawn_id = static_cast<int16_t>(tgt32);
@@ -4714,11 +4849,8 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 				Mob* killer = nullptr;
 				if (td->killer_id != 0)
 					killer = entity_list.GetMob(static_cast<uint16_t>(td->killer_id));
-				s.trilogy_client->Death(killer,
-				                        static_cast<int64>(td->damage),
-				                        UINT16_MAX,
-				                        EQ::skills::SkillHandtoHand,
-				                        KilledByTypes::Killed_NPC);
+				s.trilogy_client->DieFromClient(killer, td->damage,
+				                                static_cast<uint8_t>(td->attack_skill));
 			}
 		}
 		else if (opcode == ZN_OP_EnvDamage && s.trilogy_client) {
@@ -4753,41 +4885,17 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					        damage, dmgtype, s.char_id);
 				}
 				else {
-					s.trilogy_client->HandleEnvDamage(dmgtype, damage);
+					s.trilogy_client->HandleEnvDamage(dmgtype, damage, ta->spell);
 				}
 			}
 		}
-		else if (opcode == ZN_OP_EnvDamage2 && s.trilogy_client) {
-			// The 36-byte sibling the client emits in the same call as 0x5820
-			// (eqgame.exe 0x4247f0 sends 0x1e20 first, then 0x5820).
-			// We relay it verbatim so bystanders see the hit (server-side
-			// choice) and never read a damage value out of it:
-			// it repeats the type and amount from 0x5820, so
-			// treating both as damage would charge the player twice.
-			//
-			// Relayed per-session rather than through entity_list because this is
-			// a raw v29c wire format with no modern opcode behind it — only other
-			// Trilogy clients can parse it.  We skip the sender:
-			// it generated the packet and renders its own hit locally, and the
-			// acknowledgement it actually waits for is the HP update that
-			// Handle_OP_EnvDamage already sent.
-			//
-			// The spawn id is overwritten with the sender's own rather than
-			// trusted, so a modified client cannot paint damage onto someone else.
-			if (plen >= 4) {
-				std::vector<uint8_t> relay(payload, payload + plen);
-				const uint32_t my_id = s.trilogy_client->GetID();
-				memcpy(relay.data(), &my_id, sizeof(my_id));
-
-				const uint64_t my_key = SessionKey(addr, port);
-				for (const auto& kv : m_sessions) {
-					if (kv.first == my_key || kv.second.state != CONNECTED) {
-						continue;
-					}
-					SendToSession(kv.first, ZN_OP_EnvDamage2,
-					              relay.data(), static_cast<uint32_t>(relay.size()));
-				}
-			}
+		else if (opcode == ZN_OP_EnvDamage2) {
+			// The 36-byte sibling the client sends just before 0x5820 (0x4247f0),
+			// with the same type and amount.  No client reads this opcode, so there
+			// is nothing to relay: HandleEnvDamage shows the hit to others.
+		}
+		else if (opcode == ZN_OP_AskPVP && s.trilogy_client) {
+			s.trilogy_client->HandlePVPAnswer();
 		}
 		else if (opcode == 0x2e20) {
 			// ── DIAGNOSTIC (CLIENTBANK): decode the client's OWN uploaded PlayerProfile ──
@@ -4944,6 +5052,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			memcpy(wire_name, payload, ncopy);
 			wire_name[ncopy] = '\0';
 			LogInfo("[TrilogyBoat] board char=[{}] name='{}'", s.char_name, wire_name);
+			s.trilogy_client->NoteBoardBoat(wire_name);
 		}
 		else if (opcode == ZN_OP_LeaveBoat && s.trilogy_client) {
 			// Stepping off.  Empty payload — the client does not say which hull,
@@ -4954,6 +5063,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 			// release if the boat is actually attacking us (SetTarget is doing
 			// double duty as a hate target there), matching the stock
 			// OP_LeaveBoat guard.
+			s.trilogy_client->NoteLeaveBoat();
 			if (s.driving_boat_id != 0) {
 				Mob* boat = entity_list.GetMob(s.driving_boat_id);
 				if (boat != nullptr && boat->GetTarget() == s.trilogy_client &&
@@ -7831,6 +7941,7 @@ void TrilogyZoneServer::SendNewZone(const std::string& addr, int port, Session& 
 		nz.fog_maxclip[3] = Strings::ToFloat(row[20]);
 
 		nz.sky       = static_cast<int8_t>(Strings::ToInt(row[21]));
+		if (zone) nz.sky = static_cast<int8_t>(zone->newzone_data.sky); // as it is now, #set zone sky included
 		nz.safe_x    = Strings::ToFloat(row[22]);
 		nz.safe_y    = Strings::ToFloat(row[23]);
 		nz.safe_z    = Strings::ToFloat(row[24]);
@@ -8130,6 +8241,8 @@ void TrilogyZoneServer::HandleClientUpdate(const std::string& addr, int port, Se
 		}
 
 		s.trilogy_client->TrilogyPositionUpdate(x, y, z, heading);
+		s.trilogy_client->NoteDeckPosition(upd.anim_type);
+		SendDeckRows(addr, port, s);
 
 		// Flush deferred bank-bag-content per-item packets now that the 3D world is up.
 		// These were stashed by SendInventoryItems (CONNECTING3) because sending them
@@ -8891,6 +9004,8 @@ void TrilogyZoneServer::HandleGMToolPacket(const std::string& addr, int port, Se
 		// The console's answer to a 0x8c20 name-approval request we never send.
 	case ZN_OP_MoveLog:
 		// /movelog yes (server transfer) — nothing on this server.
+	case ZN_OP_BankItemGone:
+		// The client confirms a bank item it dropped because we said so.
 		return;
 	default:
 		break;
@@ -10821,19 +10936,6 @@ void TrilogyZoneServer::HandleGuildCommand(const std::string& addr, int port, Se
 		break;
 	}
 
-	// ------------------------------------------------------------------
-	// Guild wars never shipped in this era.  We answer with a message (a
-	// server-side choice) rather than leaving the command silent, and a
-	// silent command reads as a broken client.
-	// ------------------------------------------------------------------
-	case ZN_OP_GuildWar:
-	case ZN_OP_GuildPeace: {
-		LogInfo("[TrilogyGuild] char={} {} - not implemented",
-		        s.char_name, opcode == ZN_OP_GuildWar ? "/guildwar" : "/guildpeace");
-		tc->Message(Chat::Red, "Guild wars are not implemented on this server.");
-		break;
-	}
-
 	default:
 		break;
 	}
@@ -11172,6 +11274,19 @@ void TrilogyZoneServer::OnServerClearedCursor(TrilogyClient* tc)
 	if (!tc) return;
 	if (Session* sp = FindSessionByEntityId(static_cast<uint16_t>(tc->GetID()))) sp->cursor_from_db = -1;
 	tc->OnClientCursorCleared();
+}
+
+// Bags, bank and cursor from the database; worn slots are kept in step already.
+void TrilogyZoneServer::ReloadCarriedItems(TrilogyClient* tc)
+{
+	Session* sp = tc ? FindSessionByEntityId(static_cast<uint16_t>(tc->GetID())) : nullptr;
+	if (!sp) return;
+	std::vector<int> slots{TrilogyCursor::kCursorSlot};
+	for (int i = 0; i < 8; ++i) {
+		slots.push_back(23 + i);
+		slots.push_back(2000 + i);
+	}
+	ResyncMInvForRefund(*sp, slots);
 }
 
 int TrilogyZoneServer::HeldToCursorFront(Session& s)
@@ -15571,6 +15686,9 @@ void TrilogyZoneServer::Tick()
 
 		// After the flush: a bot that stopped and set off again in this Tick ends
 		// up moving.
+		if (s.trilogy_client) {
+			s.trilogy_client->ProcessDeck();
+		}
 		SendBotMoves(s.source_addr, s.source_port, s);
 
 		// Server-authoritative movement tick hook — currently only resets
@@ -16328,6 +16446,8 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 		if (s.driving_boat_id != 0 &&
 		    npc->GetID() == s.driving_boat_id) continue;
 
+		if (npc->IsOnDeck()) continue; // a pet on a ferry: SendDeckRows
+
 		auto* upd = reinterpret_cast<Trilogy::structs::SpawnPositionUpdate_Struct*>(
 		                pkt + 4 + n * sizeof(Trilogy::structs::SpawnPositionUpdate_Struct));
 		memset(upd, 0, sizeof(*upd));
@@ -16615,7 +16735,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 	// Without this loop, Bot positions freeze at zone-in and the v29c staleness
 	// timer eventually drops them entirely from the client's render.
 	for (Bot* bot : entity_list.GetBotList()) {
-		if (!bot) continue;
+		if (!bot || bot->IsOnDeck()) continue; // on a ferry: SendDeckRows
 
 		float dx = bot->GetX() - s.pos_x;
 		float dy = bot->GetY() - s.pos_y;
@@ -16796,6 +16916,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				ghosts.push_back(spawn_id);
 				continue;
 			}
+			if (m->IsOnDeck()) continue; // SendDeckRows
 
 			auto lb_it = s.last_broadcast.find(spawn_id);
 			if (lb_it == s.last_broadcast.end()) continue;
