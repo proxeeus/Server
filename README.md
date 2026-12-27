@@ -1,124 +1,220 @@
-# EQEmulator Core Server
-| Drone (Linux x64) | Drone (Windows x64)   |
-|:---:|:---:|
-|[![Build Status](http://drone.akkadius.com/api/badges/EQEmu/Server/status.svg)](http://drone.akkadius.com/EQEmu/Server)   |[![Build Status](http://drone.akkadius.com/api/badges/EQEmu/Server/status.svg)](http://drone.akkadius.com/EQEmu/Server)   |
+<div align="center">
 
-***
+# EQEmu for the EverQuest Trilogy client
 
-**EQEmulator is a custom completely from-scratch open source server implementation for EverQuest built mostly on C++**
- * MySQL/MariaDB is used as the database engine (over 200+ tables)
- * Perl and LUA are both supported scripting languages for NPC/Player/Quest oriented events
- * Open source database (Project EQ) has content up to expansion OoW (included in server installs)
-  * Game server environments and databases can be heavily customized to create all new experiences
- * Hundreds of Quests/events created and maintained by Project EQ
+**An EverQuest server made for one client: the original game, as it was in August 2001.**<br>
+Classic, Kunark and Velious, with the login, the stone interface and the rules of the time.
 
-## Server Installs
-| |Windows|Linux|
-|:---:|:---:|:---:|
-|**Install Count**|![Windows Install Count](http://analytics.akkadius.com/?install_count&windows_count)|![Linux Install Count](http://analytics.akkadius.com/?install_count&linux_count)| 
-### > Windows 
+![Client: 21 August 2001](https://img.shields.io/badge/client-21%20August%202001-c8942b)
+![Eras: Classic, Kunark, Velious](https://img.shields.io/badge/eras-Classic%20%C2%B7%20Kunark%20%C2%B7%20Velious-6e7fa8)
+![C++](https://img.shields.io/badge/C%2B%2B-with%20Lua%20and%20Perl%20quests-555555)
+[![Built on EQEmu](https://img.shields.io/badge/built%20on-EQEmu-4a7a5c)](https://github.com/EQEmu/Server)
+[![Licence: GPLv3](https://img.shields.io/badge/licence-GPLv3-7a5c3a)](LICENSE)
 
-* [Install Guide](https://docs.eqemu.io/server/installation/server-installation-windows/)
+[Screenshots](#screenshots) · [What it is](#what-it-is) · [What it does](#what-it-does) · [Get it running](#get-it-running) · [State](#state) · [How it works](#how-it-works) · [The other repositories](#the-other-repositories) · [Thanks to EQEmu](#thanks-to-eqemu)
 
-### > Debian/Ubuntu/CentOS/Fedora
+<a href="docs/screens/world-combat.webp"><img src="docs/screens/world-combat.webp" width="820" alt="A fight in the forest at night in the 2001 client: a garter snake bites, a groupmate casts, and the chat scroll fills up"></a>
 
-* [Install Guide](https://docs.eqemu.io/server/installation/server-installation-linux/)
+</div>
 
-* You can use curl or wget to kick off the installer (whichever your OS has)
-> curl -O https://raw.githubusercontent.com/EQEmu/Server/master/utils/scripts/linux_installer/install.sh install.sh && chmod 755 install.sh && ./install.sh
+This is a fork of [EQEmu](https://github.com/EQEmu/Server), the open source EverQuest server. EQEmu supports clients from
+Titanium on. This fork goes further back, to the Trilogy client, and everything done here is done for that client.
 
-> wget --no-check-certificate https://raw.githubusercontent.com/EQEmu/Server/master/utils/scripts/linux_installer/install.sh -O install.sh && chmod 755 install.sh && ./install.sh 
+> [!IMPORTANT]
+> **No game files are in this repository, and none may be added.** You need your own copy of the Trilogy client.
 
-## Supported Clients
+## Screenshots
 
-|Titanium Edition|Secrets of Faydwer|Seeds of Destruction|Underfoot|Rain of Fear|
-|:---:|:---:|:---:|:---:|:---:|
-|<img src="http://i.imgur.com/hrwDxoM.jpg" height="150">|<img src="http://i.imgur.com/cRDW5tn.png" height="150">|<img src="http://i.imgur.com/V48kuVn.jpg" height="150">|<img src="http://i.imgur.com/IJQ0XMa.jpg" height="150">|<img src="http://i.imgur.com/OMpHkKa.png" height="100">|
+The 2001 client, here in its [native Mac version](https://github.com/proxeeus/everquest-trilogy-mac). Click one to enlarge it.
 
-**This fork additionally supports the original EverQuest _Trilogy_ client (v29c, build `8-09-2001 14:25`)** — a client that predates every officially-supported EQEmu client. See [Trilogy Client Support](#trilogy-client-support-this-fork) below.
+<table>
+<tr>
+<td align="center" width="33%"><a href="docs/screens/login.webp"><img src="docs/screens/login.webp" alt="The login screen"></a><br><sub>Login</sub></td>
+<td align="center" width="33%"><a href="docs/screens/server-select.webp"><img src="docs/screens/server-select.webp" alt="The server list, with one server and its number of players"></a><br><sub>Server select</sub></td>
+<td align="center" width="33%"><a href="docs/screens/create-race-class.webp"><img src="docs/screens/create-race-class.webp" alt="Creating an iksar monk"></a><br><sub>Race, class and abilities</sub></td>
+</tr>
+<tr>
+<td align="center" width="33%"><a href="docs/screens/create-city.webp"><img src="docs/screens/create-city.webp" alt="The map of Norrath, with Cabilis picked as the starting city"></a><br><sub>Choosing a starting city</sub></td>
+<td align="center" width="33%"><a href="docs/screens/character-select.webp"><img src="docs/screens/character-select.webp" alt="Character select, with an iksar monk in East Cabilis"></a><br><sub>Character select</sub></td>
+<td align="center" width="33%"><a href="docs/screens/world-group.webp"><img src="docs/screens/world-group.webp" alt="Sitting in the forest with a groupmate who casts buffs"></a><br><sub>In the world, in a group</sub></td>
+</tr>
+</table>
 
-## Trilogy Client Support (this fork)
+## What it is
 
-This fork extends the upstream EQEmu server with support for the pre-Daybreak Verant Trilogy client (`v29c` / `v30`). All upstream client support (Titanium through RoF2) is preserved and continues to work alongside the Trilogy path — Trilogy players and modern-client players coexist in the same zones, groups, and raids.
+| | |
+|---|---|
+| **The client** | EverQuest Trilogy: `eqgame.exe`, built 21 August 2001 (protocol version `8-09-2001 14:25`, also known as v29c) |
+| **The reference** | That same client, decompiled. When a packet, a formula or a limit is in question, what the client does is the answer |
+| **The base** | EQEmu's world, zones, combat, spells, database and quest engines |
 
-### Screenshots
+> [!NOTE]
+> EQEmu's code for later clients is still in the tree, but this project is not about them. To play with Titanium or
+> anything newer, use [EQEmu itself](https://github.com/EQEmu/Server).
 
-<em>Click any screenshot to view full size.</em>
+## What it does
 
-|   |   |   |   |   |   |
-|:---:|:---:|:---:|:---:|:---:|:---:|
-| <a href="docs/screenshots/trilogy/trilogy-01.png"><img src="docs/screenshots/trilogy/trilogy-01.png" height="150"></a> | <a href="docs/screenshots/trilogy/trilogy-02.png"><img src="docs/screenshots/trilogy/trilogy-02.png" height="150"></a> | <a href="docs/screenshots/trilogy/trilogy-03.png"><img src="docs/screenshots/trilogy/trilogy-03.png" height="150"></a> | <a href="docs/screenshots/trilogy/trilogy-04.png"><img src="docs/screenshots/trilogy/trilogy-04.png" height="150"></a> | <a href="docs/screenshots/trilogy/trilogy-05.png"><img src="docs/screenshots/trilogy/trilogy-05.png" height="150"></a> | <a href="docs/screenshots/trilogy/trilogy-06.png"><img src="docs/screenshots/trilogy/trilogy-06.png" height="150"></a> |
+**It speaks the client's own language.** The 2001 client has a different network protocol, login and packet format from
+every client EQEmu knows. This server handles all of it: login, server list, character creation and select, zoning, and
+play. After a short network drop, the client carries on where it was.
 
-**Highlights**
- - Full in-zone gameplay: movement, combat, spells (256-slot spellbook, 15 buffs), grouping/raids, merchants, banking, tradeskills/combines, doors, boats, corpses/loot, trades (PC↔PC and PC↔NPC), quests, and zone transitions.
- - Char select, character create, and world→zone handoff on the Verant login/world protocol.
- - Coexistence with modern clients (visibility, aggro, groups, raids, chat).
- - Bot integration (including Trilogy-aware `^botlist`, `^raidshow`, `^rosterlist`).
+**It plays by the rules of 2001.** Spells come from the client's own spell file. Class abilities, skill caps and many
+combat formulas follow the client, and the documented rules of the era where the client has no answer.
 
-Note: this is still very much a **work in progress**, there will be bugs and stuff maybe not implemented.
+**It looks right.** Faces, sizes, armor, weapon models, attack animations and movement are sent the way this client
+draws them.
 
-**Architecture (short version)**
- - A standard EQEmu **patch translation layer** at [common/patches/trilogy*](common/patches/) handles struct/opcode translation (see the sibling `titanium.*` files for the template).
- - A bespoke **EQNetwork session layer** — `TrilogyLoginServer`, `TrilogyWorldServer`, `TrilogyZoneServer`, and `TrilogyClient` — speaks the pre-Daybreak Verant UDP protocol (SEQSTART / ARQ / ARSP / fragment reassembly / CRC). Raw datagrams the normal `EQStream` stack can't identify are routed into these handlers via `OnUnknownPacket`.
- - `TrilogyClient : public Client` plugs into the existing entity system, so `entity_list`, aggro/hate, groups/raids, and cross-client visibility all work unchanged.
+**The world isn't empty.** PlayerBots roam the zones: they hunt, trade, talk and die, even when you are the only one
+logged in. Recruit one with `^invite` and it follows, fights, heals and buffs for you.
 
-**Where to read more**
- - [CLAUDE.md](CLAUDE.md) — architectural overview, the client-patch layer, the EQNetwork session layer, and the current list of Trilogy gotchas.
+| With bots you can | How |
+|---|---|
+| Play alone in a full group | Bots pull, tank, heal, mez and rest by themselves |
+| Lead a raid of up to 72 | `^createraid` turns your bots into one |
+| Give orders | Plain words in chat, or commands that start with `^` |
+| Earn their epics | `^epic`: errands, then the fight for it |
+| Earn the 10th Coldain ring and the last prayer shawl | `^ring` and `^shawl` |
 
-**Companion repositories (this fork)**
- - [proxeeus/VisualEQ](https://github.com/proxeeus/VisualEQ) — work-in-progress 3D zone editor for spawns, zonelines, grids, etc.
- - [proxeeus/quests](https://github.com/proxeeus/quests) — quest scripts (Perl/Lua) used with this server.
- - [proxeeus/lua_modules](https://github.com/proxeeus/lua_modules) — shared Lua modules loaded by quest scripts.
- - [proxeeus/plugins](https://github.com/proxeeus/plugins) — Perl quest plugins.
- - [proxeeus/eqemu_db](https://github.com/proxeeus/eqemu_db) — the associated database.
+## Get it running
 
-**Credits / references**
- - The decompiled EverQuest Trilogy client (`eqgame.exe`, August 2001) — the reference for opcodes, struct layouts and client behaviour.
- - The upstream [EQEmu](https://github.com/EQEmu/Server) project, on top of which all of this is built.
+**The easy way** is [eqemu-docker](https://github.com/proxeeus/eqemu-docker). It compiles this server, downloads a database
+with all the game content, adds the quests and maps, and starts everything:
 
-## Bug Reports <img src="http://i.imgur.com/daf1Vjw.png" height="20">
-* Please use the [issue tracker](https://github.com/EQEmu/Server/issues) provided by GitHub to send us bug
-reports or feature requests.
-* The [EQEmu Forums](http://www.eqemulator.org/forums/) are also a place to submit and get help with bugs.
+```bash
+git clone https://github.com/proxeeus/eqemu-docker.git
+cd eqemu-docker
+cp .env.example .env
+./eqctl build
+docker compose up -d
+```
 
-## Contributions <img src="http://image.flaticon.com/icons/png/512/25/25231.png" width="20">
+Fill in `.env` before you build. The [full steps](https://github.com/proxeeus/eqemu-docker#first-time-setup) are there, with
+the spell file patch for the client.
 
-* The preferred way to contribute is to fork the repo and submit a pull request on
-GitHub. If you need help with your changes, you can always post on the forums or
-try Discord. You can also post unified diffs (`git diff` should do the trick) on the
-[Server Code Submissions](http://www.eqemulator.org/forums/forumdisplay.php?f=669)
-forum, although pull requests will be much quicker and easier on all parties.
+**Then point the client at your server**, in the `eqhost.txt` of its folder:
 
-## Contact <img src="http://gamerescape.com/wp-content/uploads/2015/06/discord.png" height="20">
+```
+[Registration Servers]
+{
+"192.168.1.XX:9000"
+}
+[Login Servers]
+{
+"192.168.1.XX:5996"
+}
+```
 
- - Discord Channel: https://discord.gg/QHsm7CD
- - **User Discord Channel**: `#general`
- - **Developer Discord Channel**: `#eqemucoders`
+| Play on | With |
+|---|---|
+| Windows | your Trilogy client |
+| A Mac with Apple silicon | [everquest-trilogy-mac](https://github.com/proxeeus/everquest-trilogy-mac), which turns your copy into a native app |
 
-## Resources
-- [EQEmulator Forums](http://www.eqemulator.org/forums)
-- [EQEmulator Wiki](https://docs.eqemu.io/)
+<details>
+<summary><b>Building it yourself</b></summary>
 
-## Related Repositories
-* [ProjectEQ Quests](https://github.com/ProjectEQ/projecteqquests)
-* [Maps](https://github.com/Akkadius/EQEmuMaps)
-* [Installer Resources](https://github.com/Akkadius/EQEmuInstall)
-* [Zone Utilities](https://github.com/EQEmu/zone-utilities) - Various utilities and libraries for parsing, rendering and manipulating EQ Zone files.
+```bash
+git clone --recurse-submodules https://github.com/proxeeus/Server.git
+cd Server
+mkdir build && cd build
+cmake -G "Unix Makefiles" -DEQEMU_BUILD_LOGIN=ON ..
+make
+```
 
-## Other License Info
+The libraries it needs, and the Windows steps, are in [BUILD.md](BUILD.md). You also need a MySQL or MariaDB database:
+use [our own](https://github.com/proxeeus/eqemu_db), as a standard EQEmu database lacks the tables made for this client.
 
-* The server code and utilities are released under **GPLv3**
-* We also include some small libraries for convienence that may be under different licensing
-  * SocketLib - GPL LibXML
-  * zlib - zlib license
-  * MariaDB/MySQL - GPL
-  * GPL Perl - GPL / ActiveState (under the assumption that this is a free project)
-  * CPPUnit - GLP StringUtilities - Apache
-  * LUA - MIT
+</details>
 
-## Contributors
+<details>
+<summary><b>Ports</b></summary>
 
-<a href="https://github.com/EQEmu/server/graphs/contributors">
-  <img src="https://contributors-img.firebaseapp.com/image?repo=EQEmu/server" />
+| Port | Use |
+|---|---|
+| UDP 5996 | Login for the Trilogy client (`trilogy_port` in the login server's settings) |
+| UDP 9000 | World |
+| UDP, a range you choose | Zones |
+
+</details>
+
+## State
+
+A work in progress: expect some bugs.
+
+| ✅ Works | 🚧 Has gaps | ❌ Missing |
+|---|---|---|
+| Login, character creation and select, zoning | Bags and books arrive as plain items on the cursor and in loot | Guild wars |
+| Combat, skills, spells and buffs | Guild messages | Giving an item by hand to another player |
+| Groups, raids, chat, `/who`, inspect | Some skill result messages | Many of the client's GM tools |
+| Inventory, loot, trade, merchants, bank, tradeskills | | |
+| Doors, corpses, duels, petitions, quests | | |
+
+[Client support](https://github.com/proxeeus/eqemu-docker/tree/main/client-support) goes through all 325 of the client's
+opcodes, one by one.
+
+## How it works
+
+The client's packets go to code written for them, and come out as a normal EQEmu player:
+
+| Part | Where | What it does |
+|---|---|---|
+| `TrilogyLoginServer` | `loginserver/trilogy_ls.*` | Login and the server list |
+| `TrilogyWorldServer` | `world/trilogy_world.*` | Character select, and the way into a zone |
+| `TrilogyZoneServer` | `zone/trilogy_zone.*` | The connection during play, and what the client sends |
+| `TrilogyClient` | `zone/trilogy_client.*` | The player. It is a real EQEmu `Client`, so aggro, groups and raids work as usual, and it translates what the server sends |
+| Packet layouts and limits | `common/patches/trilogy*` | 256 spells in the book, 15 buffs, and the rest of the client's sizes |
+
+The bots are in `zone/bot*` and `zone/playerbot*`.
+
+Before changing something, read [CLAUDE.md](CLAUDE.md): it explains the protocol, and the traps that cost us the most time.
+
+## The other repositories
+
+| Repository | What it is |
+|---|---|
+| [eqemu-docker](https://github.com/proxeeus/eqemu-docker) | The whole server in Docker, web tools included |
+| [everquest-trilogy-mac](https://github.com/proxeeus/everquest-trilogy-mac) | The client as a native Mac app, from your own copy |
+| [VisualEQ](https://github.com/proxeeus/VisualEQ) | 3D editor for NPCs, routes, zone lines and doors |
+| [eqemu_db](https://github.com/proxeeus/eqemu_db) | The database: game content, no player data |
+| [quests](https://github.com/proxeeus/quests), [plugins](https://github.com/proxeeus/plugins), [lua_modules](https://github.com/proxeeus/lua_modules) | Quest scripts and what they use |
+| [maps](https://github.com/proxeeus/maps) | Zone maps for the server |
+
+## Contributing
+
+Pull requests for the Trilogy client are welcome here. Problems with this fork are ours: please report them in
+[eqemu-docker](https://github.com/proxeeus/eqemu-docker/issues), not to the EQEmu team.
+
+## Thanks to EQEmu
+
+None of this would exist without the [EQEmulator project](https://www.eqemulator.org/). Its developers wrote an EverQuest
+server from scratch and have kept it open for more than twenty years. The world, zones, combat, spells and quest engines
+that the Trilogy client plays on are their work, and so is much of what surrounds them:
+
+- [EQEmu/Server](https://github.com/EQEmu/Server), the server this one is built on
+- [ProjectEQ](https://github.com/ProjectEQ/projecteqquests), for the quests and the world's content
+- [Zone Utilities](https://github.com/EQEmu/zone-utilities), for reading and handling zone files
+- Akkadius, for the maps and the installer
+- The [EQEmulator forums](http://www.eqemulator.org/forums), [Discord](https://discord.gg/QHsm7CD) and
+  [documentation](https://docs.eqemu.dev/), the places to go for EQEmu itself
+
+**The EQEmu contributors:**
+
+<a href="https://github.com/EQEmu/Server/graphs/contributors">
+  <img src="https://contributors-img.firebaseapp.com/image?repo=EQEmu/server" alt="The contributors to EQEmu">
 </a>
 
+## Licence
+
+The server code and utilities are released under the [GPLv3](LICENSE), like EQEmu. It includes some small libraries that
+may be under different licences:
+
+- SocketLib - GPL
+- LibXML
+- zlib - zlib license
+- MariaDB/MySQL - GPL
+- GPL Perl - GPL / ActiveState (under the assumption that this is a free project)
+- CPPUnit - LGPL
+- StringUtilities - Apache
+- Lua - MIT
+
+EverQuest and its files belong to their owners. This project is not connected with or endorsed by them. The screenshots show
+the game's artwork, which belongs to its owners too. They are here only to show the client running.
