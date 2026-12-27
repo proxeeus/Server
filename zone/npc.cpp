@@ -42,6 +42,7 @@
 #include "npc.h"
 #include "string_ids.h"
 #include "spawn2.h"
+#include "trilogy_motion.h"
 #include "zone.h"
 #include "quest_parser_collection.h"
 #include "water_map.h"
@@ -3558,6 +3559,14 @@ void NPC::ApplyPlayerBotProfile(
 	// Same special case SendIllusionPacket applies to PlayerBots: texture 0,
 	// or the body renders the npc_types plate chest under the real gear.
 	texture = 0;
+
+	// It moves like a player: at a player's speeds, and running, wherever it goes
+	// (Mob::WalkTo).  Mob::Mob's 28 was 0.7 on the scale of the npc_types speeds,
+	// about half of what a player's client makes of 0.7.
+	base_runspeed  = TrilogyMotion::ServerSpeed(TrilogyMotion::kPlayerRunSpeed);
+	base_walkspeed = TrilogyMotion::ServerSpeed(TrilogyMotion::kPlayerWalkSpeed);
+	base_fearspeed = base_runspeed;
+	SetRunning(true);
 
 	if (sitting) {
 		_appearance = eaSitting;

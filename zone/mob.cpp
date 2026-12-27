@@ -848,7 +848,7 @@ int Mob::_GetRunSpeed() const {
 
 	if (!has_horse && movemod != 0)
 	{
-		if (IsClient() || IsBot())
+		if (IsClient() || IsBot() || IsPlayerBotNPC())
 		{
 			speed_mod += (speed_mod * movemod / 100);
 		} else {

@@ -1369,6 +1369,13 @@ bool TrilogyZoneServer::IsNpcWireType(Mob* m)
 	       static_cast<uint32_t>(RuleI(PlayerBots, PlayerBotId));
 }
 
+int TrilogyZoneServer::MovingSpeed(Mob* m)
+{
+	if (m->IsFeared()) return m->GetFearSpeed();
+	// IsRunning: PlayerBots, and quest NPCs told to run, do so out of a fight too.
+	return m->IsEngaged() || m->IsRunning() ? m->GetRunspeed() : m->GetWalkspeed();
+}
+
 float TrilogyZoneServer::ClientDeadReckonSpeed(int8_t anim_type, bool npc_wire_type)
 {
 	return TrilogyMotion::UpsPerByte(npc_wire_type) *
@@ -3993,10 +4000,7 @@ void TrilogyZoneServer::OnOpcode(const std::string& addr, int port, Session& s,
 					upd.x_pos    = ToWireCoord(tgt_mob->GetX());
 					upd.z_pos    = GroundedWireZ(tgt_mob, upd.x_pos, upd.y_pos);
 					if (tgt_mob->IsMoving()) {
-						const int eqemu_speed = tgt_mob->IsEngaged()
-						                            ? tgt_mob->GetRunspeed()
-						                            : tgt_mob->GetWalkspeed();
-						upd.anim_type = EncodeTrilogyAnim(tgt_mob, eqemu_speed);
+						upd.anim_type = EncodeTrilogyAnim(tgt_mob, MovingSpeed(tgt_mob));
 						EncodeWalkDelta(&upd, tgt_mob);
 					}
 
@@ -14718,6 +14722,12 @@ void TrilogyZoneServer::SendZoneSpawns(const std::string& addr, int port, Sessio
 		// any threshold so walking animation should remain correct.
 		sp.walkspeed = ToTrilogySpeed(npc->GetBaseWalkspeed()) * 1.5f;
 		sp.runspeed  = ToTrilogySpeed(npc->GetBaseRunspeed());
+		// PlayerBots move like players.  The client runs a spawn's legs when it
+		// is faster than the walk speed it got here (0x490082).
+		if (npc->IsPlayerBotNPC()) {
+			sp.walkspeed = kTrilogyPlayerWalkSpeed;
+			sp.runspeed  = kTrilogyPlayerRunSpeed;
+		}
 		sp.heading   = static_cast<int8_t>(static_cast<uint8_t>(npc->GetHeading() / 2.0f));
 		sp.y_pos     = static_cast<int16_t>(npc->GetY());
 		sp.x_pos     = static_cast<int16_t>(npc->GetX());
@@ -16484,7 +16494,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 			// Priority: fleeing/feared → GetFearSpeed() (HP-ratio scaled at
 			// mob.cpp:929-938: 1/3 walk at <5% HP, 1/2 walk at <15%,
 			// walk+1 at <25%, 82% at <50%, full fearspeed >=50%).  Engaged
-			// but not feared → runspeed.  Idle → walkspeed.
+			// or told to run, not feared → runspeed.  Else walkspeed: MovingSpeed.
 			//
 			// IsFeared() at mob.h:1221 = (spellbonuses.IsFeared || flee_mode),
 			// so this covers both fear-spell victims and combat low-HP fleers.
@@ -16501,17 +16511,11 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 			// producing the "sudden fast burst, briefly hittable, resume slow-
 			// but-unhittable" loop.  Regression from PR#24 which removed the
 			// moving-mob early-exit from SendMobHeartbeat.
-			auto pick_speed = [&](Mob* n) -> int {
-				if (n->IsFeared())  return n->GetFearSpeed();
-				if (n->IsEngaged()) return n->GetRunspeed();
-				return n->GetWalkspeed();
-			};
-
 			if (npc->IsControllableBoat()) {
 				// A race-141 rowboat has no self-propulsion.  It moves only
 				// while a player is at the tiller, and that client is
 				// authoritative for it — so it must never be broadcast with a
-				// walk animation or a walk speed, which is what pick_speed +
+				// walk animation or a walk speed, which is what MovingSpeed +
 				// EncodeTrilogyAnim would give it the moment we reposition the
 				// hull (observed: anim=5, 11.6 eq/s for a boat nobody was
 				// pushing).  Both make every observer dead-reckon the hull
@@ -16534,7 +16538,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				// animation" symptom.
 				upd->anim_type = 0;
 			} else {
-				upd->anim_type = EncodeTrilogyAnim(npc, pick_speed(npc));
+				upd->anim_type = EncodeTrilogyAnim(npc, MovingSpeed(npc));
 			}
 
 			// The velocity the client itself gives a spawn at this byte: without
@@ -16960,10 +16964,7 @@ void TrilogyZoneServer::SendMobHeartbeat(const std::string& addr, int port, Sess
 				upd.x_pos     = ToWireCoord(m->GetX());
 				upd.z_pos     = GroundedWireZ(m, upd.x_pos, upd.y_pos);
 				if (m->IsMoving()) {
-					const int eqemu_speed = m->IsEngaged()
-					                            ? m->GetRunspeed()
-					                            : m->GetWalkspeed();
-					upd.anim_type = EncodeTrilogyAnim(m, eqemu_speed);
+					upd.anim_type = EncodeTrilogyAnim(m, MovingSpeed(m));
 					EncodeWalkDelta(&upd, m);
 				}
 

@@ -614,7 +614,8 @@ float Mob::CalculateDistance(Mob* mob) {
 
 void Mob::WalkTo(float x, float y, float z)
 {
-	mMovementManager->NavigateTo(this, x, y, z, MovementWalking);
+	// players run
+	mMovementManager->NavigateTo(this, x, y, z, IsPlayerBotNPC() ? MovementRunning : MovementWalking);
 }
 
 void Mob::RunTo(float x, float y, float z)
