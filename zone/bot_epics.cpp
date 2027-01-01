@@ -486,7 +486,7 @@ void BotEpics::TellBoss(Bot* bot, const Contract& contract) const
 void BotEpics::TellTurnIn(Bot* bot, const Contract& contract, const ClassDef& def) const
 {
 	if (!def.turnin_npc_id || OwnerDidClass(contract.owner_id, contract.class_id)) {
-		Tell(bot, "I have everything, and I know the way. Say ^epic finish and I will go and complete my epic.");
+		Tell(bot, "I have everything, and I know the way. Say ^epic finish and I will complete my epic on my own.");
 	} else {
 		Tell(bot, fmt::format("I have everything for my epic. Take me to {}. Then say ^epic finish.", def.turnin_where));
 	}
@@ -605,7 +605,7 @@ void BotEpics::Status(Client* c, Bot* bot)
 
 	const uint8 state_before = contract.state;
 	Advance(bot, contract, 0);
-	if (contract.state != state_before) {
+	if (contract.state != state_before || Travel(bot, contract, *def, 0)) {
 		return; // it has just told everything
 	}
 
@@ -629,6 +629,20 @@ void BotEpics::Status(Client* c, Bot* bot)
 		case Killed:
 			TellTurnIn(bot, contract, *def);
 			break;
+		case Trip: {
+			const uint32 total = RuleSeconds(RuleI(Bots, EpicTripSeconds));
+			if (total > contract.errand_seconds) { // if not, it has said what went wrong
+				Tell(
+					bot,
+					fmt::format(
+						"I am on my way to finish my epic with {}. I need {} more of free time, while I am camped.",
+						def->turnin_where,
+						About(total - contract.errand_seconds)
+					)
+				);
+			}
+			break;
+		}
 		default:
 			if (!RestoreMissing(bot, *def, held)) {
 				Tell(bot, "I have earned my epic.");
@@ -953,9 +967,15 @@ void BotEpics::Finish(Client* c, Bot* bot)
 		return;
 	}
 
+	const bool knows_way = OwnerDidClass(contract.owner_id, contract.class_id);
+	if (const uint32 trip = knows_way ? RuleSeconds(RuleI(Bots, EpicTripSeconds)) : 0) {
+		Depart(bot, contract, *def, trip);
+		return;
+	}
+
 	NPC* npc    = nullptr;
 	bool called = false;
-	if (def->turnin_npc_id && !OwnerDidClass(contract.owner_id, contract.class_id)) {
+	if (def->turnin_npc_id && !knows_way) {
 		const float range = RuleI(Range, Say);
 
 		auto near_both = [&](Mob* m) {
@@ -995,6 +1015,72 @@ void BotEpics::Finish(Client* c, Bot* bot)
 		}
 	}
 
+	Complete(bot, contract, *def, npc);
+}
+
+// The owner knows the quest NPC from an earlier bot: this one goes alone, in
+// its free time.
+void BotEpics::Depart(Bot* bot, const Contract& contract, const ClassDef& def, uint32 trip_seconds)
+{
+	auto results = database.QueryDatabase(
+		fmt::format(
+			"UPDATE `bot_epic_contracts` SET `state` = {}, `errand_seconds` = 0, `credited_at` = {} "
+			"WHERE `bot_id` = {} AND `state` = {}",
+			static_cast<int>(Trip),
+			Now(),
+			contract.bot_id,
+			static_cast<int>(Killed)
+		)
+	);
+	if (!results.Success() || results.RowsAffected() != 1) {
+		Tell(bot, "Something went wrong. Ask me again later.");
+		return;
+	}
+
+	LogInfo("[BotEpics] [{}] goes to finish its epic alone", bot->GetCleanName());
+	Tell(
+		bot,
+		fmt::format(
+			"I know who to see: {}. I will go when you camp me, and I need {} of free time. I will still be there for every raid.",
+			def.turnin_where,
+			About(trip_seconds)
+		)
+	);
+}
+
+bool BotEpics::Travel(Bot* bot, Contract& contract, const ClassDef& def, uint32 free_seconds)
+{
+	if (contract.state != Trip) {
+		return false;
+	}
+
+	// Saved before the epic is given: if that fails, ^epic tries again.
+	if (free_seconds) {
+		const uint32 travelled = static_cast<uint32>(
+			std::min<uint64>(static_cast<uint64>(contract.errand_seconds) + free_seconds, UINT32_MAX)
+		);
+		auto results = database.QueryDatabase(
+			fmt::format(
+				"UPDATE `bot_epic_contracts` SET `errand_seconds` = {}, `credited_at` = {} WHERE `bot_id` = {} AND `state` = {}",
+				travelled,
+				Now(),
+				contract.bot_id,
+				static_cast<int>(Trip)
+			)
+		);
+		if (!results.Success()) {
+			return false;
+		}
+		contract.errand_seconds = travelled;
+		contract.credited_at    = Now();
+	}
+
+	return contract.errand_seconds >= RuleSeconds(RuleI(Bots, EpicTripSeconds)) && Complete(bot, contract, def, nullptr);
+}
+
+// The epic goes into the vault. npc: who it was finished with, if he is here.
+bool BotEpics::Complete(Bot* bot, const Contract& contract, const ClassDef& def, NPC* npc)
+{
 	// All or nothing: the state and every item.
 	std::vector<std::pair<uint32, uint32>> given;
 	database.TransactionBegin();
@@ -1005,12 +1091,12 @@ void BotEpics::Finish(Client* c, Bot* bot)
 			static_cast<int>(Done),
 			Now(),
 			contract.bot_id,
-			static_cast<int>(Killed)
+			static_cast<int>(contract.state)
 		)
 	);
 
 	bool ok = results.Success() && results.RowsAffected() == 1;
-	for (const auto item_id : def->items) {
+	for (const auto item_id : def.items) {
 		uint32 vault_id = 0;
 		ok = ok && GiveToVault(bot, item_id, vault_id);
 		given.emplace_back(item_id, vault_id);
@@ -1020,17 +1106,19 @@ void BotEpics::Finish(Client* c, Bot* bot)
 		database.TransactionRollback();
 		LogError("[BotEpics] [{}] could not finish its epic; nothing was changed", bot->GetCleanName());
 		Tell(bot, "Something went wrong, and I changed nothing. Ask me again later.");
-		return;
+		return false;
 	}
 
 	LogInfo("[BotEpics] [{}] has finished its epic", bot->GetCleanName());
 
-	if (npc && !def->npc_text.empty()) {
+	if (npc && !def.npc_text.empty()) {
 		npc->FaceTarget(bot);
-		npc->Say("%s", def->npc_text.c_str());
+		npc->Say("%s", def.npc_text.c_str());
 	}
-	Tell(bot, def->finish_text);
+	Tell(bot, def.finish_text);
 	TellHowToEquip(bot, given);
+
+	return true;
 }
 
 // The epics that have to be clicked (bot_epic_clicks.cpp).
@@ -1209,8 +1297,9 @@ void BotEpics::List(Client* c)
 		fmt::format(
 			"SELECT b.`name`, e.`class`, e.`state`, e.`errand_seconds`, e.`credited_at`, b.`last_spawn`, e.`boss_npc_id`, e.`bot_id` "
 			"FROM `bot_epic_contracts` e JOIN `bot_data` b ON b.`bot_id` = e.`bot_id` "
-			"WHERE e.`owner_id` = {} ORDER BY e.`state`, e.`started_at`, e.`bot_id`",
-			c->CharacterID()
+			"WHERE e.`owner_id` = {} ORDER BY e.`state` = {}, e.`state`, e.`started_at`, e.`bot_id`",
+			c->CharacterID(),
+			static_cast<int>(Done)
 		)
 	);
 
@@ -1221,16 +1310,20 @@ void BotEpics::List(Client* c)
 		std::string where    = "epic earned";
 
 		switch (Strings::ToUnsignedInt(row[2])) {
-			case Errands: {
-				const uint32 total = RuleSeconds(RuleI(Bots, EpicErrandSeconds));
+			case Errands:
+			case Trip: {
+				const bool   trip  = Strings::ToUnsignedInt(row[2]) == Trip;
+				const uint32 total = RuleSeconds(trip ? RuleI(Bots, EpicTripSeconds) : RuleI(Bots, EpicErrandSeconds));
 				uint32       done  = Strings::ToUnsignedInt(row[3]);
 				if (!entity_list.GetBotByBotID(Strings::ToUnsignedInt(row[7]))) {
 					const uint32 since = std::max(Strings::ToUnsignedInt(row[4]), Strings::ToUnsignedInt(row[5]));
 					done += Now() > since ? Now() - since : 0;
 				}
-				where = done >= total ?
-					"errands done; call it to hear the rest" :
-					fmt::format("on errands, {} of free time to go", About(total - done));
+				if (done >= total) {
+					where = trip ? "back from its trip; call it to get its epic" : "errands done; call it to hear the rest";
+				} else {
+					where = fmt::format("{}, {} of free time to go", trip ? "away to finish its epic" : "on errands", About(total - done));
+				}
 				break;
 			}
 			case Ready: {
@@ -1294,7 +1387,7 @@ void BotEpics::OnBotSpawn(Bot* bot)
 		return;
 	}
 
-	if (contract.state != Errands) {
+	if (contract.state != Errands && contract.state != Trip) {
 		Remind(bot, contract, *def, !Remaining(bot->GetLastSeenInWorld(), kZoningSeconds));
 		return;
 	}
@@ -1305,7 +1398,13 @@ void BotEpics::OnBotSpawn(Bot* bot)
 	const uint32 since     = std::max(last_seen, contract.credited_at);
 	const uint32 now       = Now();
 
-	Advance(bot, contract, last_seen && now > since ? now - since : 0);
+	const uint32 free_time = last_seen && now > since ? now - since : 0;
+
+	if (contract.state == Trip) {
+		Travel(bot, contract, *def, free_time);
+	} else {
+		Advance(bot, contract, free_time);
+	}
 }
 
 // A bot that falls while fighting its boss keeps its claim. The note is kept on

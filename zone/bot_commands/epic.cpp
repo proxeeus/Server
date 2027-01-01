@@ -20,7 +20,7 @@ void bot_command_epic(Client* c, const Seperator* sep)
 		c->Message(Chat::White, "  ^epic start - it starts to earn the epic of its class");
 		c->Message(Chat::White, "  ^epic pay - it buys its pieces with your platinum, and skips its errands");
 		c->Message(Chat::White, "  ^epic summon - calls the boss, if that boss has to be called");
-		c->Message(Chat::White, "  ^epic finish - it completes its epic, at the quest NPC");
+		c->Message(Chat::White, "  ^epic finish - it completes its epic: with you at the quest NPC, or alone if you were there with another bot of its class");
 		c->Message(Chat::White, "  ^epic swap - warriors: two swords to two-hander, and back");
 		c->Message(Chat::White, "  ^epic use on | off - it uses its epic by itself (on), or only when you tell it to");
 		c->Message(Chat::White, "  ^epic list - all your bots with an epic, or on the way to one");
