@@ -7,7 +7,8 @@
 -- goes into that bot's vault and never to the player. zone/bot_epics.cpp.
 --
 --   bot_epic_contracts  one row per bot. state: 0 errands, 1 ready for the
---                       boss, 2 boss killed, 3 done. Times are unix times.
+--                       boss, 2 boss killed, 3 done, 4 on its way to finish alone
+--                       (after 2). Times are unix times.
 --   bot_epic_classes    per class: the epic and where it is finished. A class
 --                       without a row (or enabled = 0) has no contract yet.
 --   bot_epic_bosses     the bosses, in order. class 0 = the pool every class

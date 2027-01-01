@@ -31,8 +31,9 @@
  *   2. ready: it names one boss. A triggered one is started with ^epic summon.
  *   3. killed: the boss died, the bot had fought it (falling in that fight
  *      counts), and its owner's side made the kill.
- *   4. done: finished at the quest NPC, or anywhere once the owner has done
- *      that class before.
+ *   4. done: finished at the quest NPC, together with the owner. Once the owner
+ *      has done a class, its other bots go alone (trip): ^epic finish sends them
+ *      off, and it takes free time, counted like that of the errands.
  *
  * The epic only ever goes into the bot's vault, without the owner-gift tag, so
  * it cannot be handed to a player. Contracts live in the database alone; only
@@ -86,6 +87,7 @@ private:
 		Ready   = 1,
 		Killed  = 2,
 		Done    = 3,
+		Trip    = 4, // between Killed and Done; the numbers are in the database
 	};
 
 	struct Contract {
@@ -93,7 +95,7 @@ private:
 		uint32 owner_id       = 0;
 		uint8  class_id       = 0;
 		uint8  state          = Errands;
-		uint32 errand_seconds = 0;
+		uint32 errand_seconds = 0; // free time collected; from zero again for the trip
 		uint32 credited_at    = 0;
 		uint8  steps_told     = 0;
 		uint32 boss_npc_id    = 0;
@@ -135,6 +137,9 @@ private:
 
 	bool LoadContract(uint32 bot_id, Contract& contract) const;
 	void Advance(Bot* bot, Contract& contract, uint32 free_seconds);
+	void Depart(Bot* bot, const Contract& contract, const ClassDef& def, uint32 trip_seconds);
+	bool Travel(Bot* bot, Contract& contract, const ClassDef& def, uint32 free_seconds); // true = it is back, and has told so
+	bool Complete(Bot* bot, const Contract& contract, const ClassDef& def, NPC* npc);
 	bool OwnerDidClass(uint32 owner_id, uint8 class_id) const;
 	bool PlayerFinishedClass(Client* c, uint8 class_id, const ClassDef& def) const;
 	uint32 BossCooldownLeft(uint32 owner_id, uint32 npc_type_id) const;
